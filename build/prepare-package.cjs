@@ -50,6 +50,13 @@ function runtimeUnpackPatterns(project) {
 const runtimeAssetUnpackPatterns = ['assets/skills/halo-video-subtitles/**'];
 module.exports = function preparePackage(context) {
   const project = path.resolve(context.packager.projectDir);
+  if (context.electronPlatformName === 'win32') {
+    const winapp = path.join(project, 'node_modules', '@microsoft', 'winappcli');
+    for (const file of ['LICENSE', 'bin/win-x64/winapp.exe', 'bin/win-x64/libHarfBuzzSharp.dll',
+      'bin/win-x64/libSkiaSharp.dll', 'bin/win-x64/WinApp.DevTools.Managed.dll', 'bin/win-x64/WinApp.DevTools.Native.dll']) {
+      if (!fs.existsSync(path.join(winapp, file))) throw Error(`Missing WinApp CLI build input: ${file}. Run npm ci with optional dependencies enabled.`);
+    }
+  }
   prepareInstaller();
   const patterns = [...runtimeUnpackPatterns(project), 'src/main/windows-proxy.ps1', 'src/main/store-proxy.ps1', ...runtimeAssetUnpackPatterns];
   context.packager.config.asarUnpack = patterns;

@@ -13,6 +13,7 @@ import { spawnPi } from '../../src/main/pi-command.mjs';
 
 const useElectron = process.argv.includes('--electron');
 const mode = useElectron ? 'source' : 'packaged';
+const desktopExpected = process.platform === 'win32';
 const exe = path.resolve(useElectron ? 'node_modules/electron/dist/electron.exe' : process.env.HALO_PACKAGED_EXE || 'dist/win-unpacked/Pi Halo.exe');
 const fileContent = 'bundled-pi-ok\n' + '中文与转义 " \\ 🍉\n'.repeat(2048);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-bundled-pi-'));
@@ -27,7 +28,8 @@ const server = http.createServer(async (req, res) => {
   const body = JSON.parse(raw); calls.push(body);
   const completed = body.messages.filter(m => m.role === 'tool').length;
   const action = completed === 0 ? { name: 'write', arguments: JSON.stringify({ path: 'engine-check.txt', content: fileContent }) }
-    : completed === 1 ? { name: 'powershell', arguments: JSON.stringify({ command: "Get-Content -LiteralPath './engine-check.txt' -TotalCount 1" }) } : null;
+    : completed === 1 ? { name: 'powershell', arguments: JSON.stringify({ command: "Get-Content -LiteralPath './engine-check.txt' -TotalCount 1" }) }
+    : completed === 2 && desktopExpected ? { name: 'desktop_control', arguments: JSON.stringify({ action: 'list' }) } : null;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   if (action) {
@@ -110,7 +112,7 @@ try {
   assert.equal(result.ok, true, JSON.stringify(result));
   console.log(`PASS ${mode} write/PowerShell turn in ${Math.round(performance.now() - promptStartedAt)}ms (deadline ${promptDeadline}ms)`);
   assert.equal(fs.readFileSync(path.join(workspace, 'engine-check.txt'), 'utf8'), fileContent);
-  assert.equal(calls.length, 3, 'Real SDK must execute both local tools before the final answer');
+  assert.equal(calls.length, desktopExpected ? 4 : 3, 'Real SDK must execute all requested tools before the final answer');
   assert.ok(calls[0].tools.some(t => t.function.name === 'powershell'));
   assert.ok(!calls[0].tools.some(t => t.function.name === 'bash'));
   const policy = fs.readFileSync('assets/delivery-policy.md', 'utf8');
@@ -134,6 +136,13 @@ try {
   console.log(`PASS ${mode} provider payload preserves delivery policy, custom agent, project rules and all six bundled skills`);
   const toolResults = calls.at(-1).messages.filter(m => m.role === 'tool');
   assert.ok(toolResults.some(m => String(m.content).includes('bundled-pi-ok')), 'Native PowerShell read must succeed');
+  if (desktopExpected) {
+    assert.ok(calls[0].tools.some(t => t.function.name === 'desktop_control'));
+    const message = toolResults.find(m => m.tool_call_id === 'tool-2');
+    const windows = JSON.parse(typeof message?.content === 'string' ? message.content : message?.content[0]?.text);
+    assert.ok(Array.isArray(windows), 'WinApp CLI must enumerate windows with an isolated Windows user directory');
+    console.log(`PASS ${mode} desktop control using the included WinApp CLI`);
+  }
   await sleep(300);
   assert.ok(await evaluate('document.querySelector("#messages").textContent.includes("BUNDLED_PI_READY")'), 'Streamed response should render');
   const cliPath = useElectron

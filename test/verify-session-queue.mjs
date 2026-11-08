@@ -12,6 +12,7 @@ let release;
 const gate = new Promise(resolve => { release = resolve; });
 const context = vm.createContext({
   handle: (name, fn) => handlers.set(name, fn),
+  desktop: { revoke() {} },
   bridge: {
     openSession: async () => { order.push('open-start'); await gate; order.push('open-end'); },
     deleteSession: async () => { order.push('delete'); throw Error('busy'); },

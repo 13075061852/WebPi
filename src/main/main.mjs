@@ -16,6 +16,7 @@ import { createStartupLifecycle } from './startup-lifecycle.mjs';
 import { restoreWindowState } from './window-state.mjs';
 import { inspectPreview } from "./preview-inspection.mjs";
 import { createPreviewControl } from './preview-control.mjs';
+import { createDesktopControl } from './desktop-control.mjs';
 import { createArtifactFileInspector } from './artifact-files.mjs';
 import { createCompletionNotifications } from './completion-notifications.mjs';
 import { windowsAppUserModelId } from './app-identity.mjs';
@@ -448,6 +449,13 @@ function bootstrap() {
   let previewTouch = false;
   const previewGuests = new Set();
   bridge.controlPreview = createPreviewControl({getWindow:()=>mainWin, getGuests:()=>previewGuests, getSessionId:()=>bridge.session?.sessionId});
+  const desktop = createDesktopControl({
+    appExecutable: path.extname(DIST) === '.asar'
+      ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
+      : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
+    getSessionId: () => bridge.session?.sessionId,
+  });
+  bridge.controlDesktop = desktop.control;
   bridge.inspectPreview = options => inspectPreview({...options, guests:previewGuests, previews:servers.previews.values()});
   /* 预览触摸模拟 / 滚动条美化脚本：独立文件注入（src/main/inject/），
    * 平板/手机模式隐藏滚动条 + 按住拖动滚动 + 松手惯性 + 拖动后抑制误点击 */
@@ -766,7 +774,10 @@ function bootstrap() {
   handle("halo:followUp", (text, attachments) => bridge.followUp(text, attachments));
   handle("halo:queue-promote", (request) => bridge.promoteQueued(request));
   handle("halo:queue-remove", (request) => bridge.removeQueued(request));
-  handle("halo:abort", () => bridge.abort());
+  handle("halo:abort", () => {
+    desktop.revoke();
+    return bridge.abort();
+  });
   handle("halo:compact", (instructions) => bridge.compact(instructions));
   handle("halo:list-models", () => bridge.listModels());
   handle("halo:default-model-get", async () => store.data.defaultModel || "");
@@ -797,6 +808,7 @@ function bootstrap() {
   let sessionSwitchQueue = Promise.resolve();
   const switchSession = (action) => {
     const result = sessionSwitchQueue.then(async () => {
+      desktop.revoke();
       // Startup may still be warming the first runtime when the UI restores a project.
       if (bridge.startingPromise) await bridge.startingPromise;
       return action();

@@ -1,6 +1,6 @@
 {
   "name": "pi-halo",
-  "version": "1.0.27",
+  "version": "1.0.28",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
@@ -45,11 +45,22 @@
       "src/main/store-proxy.ps1"
     ],
     "beforePack": "./build/prepare-package.cjs",
+    "extraResources": [
+      {
+        "from": "node_modules/@microsoft/winappcli/bin/win-x64",
+        "to": "desktop-tools/winapp-0.8.0"
+      },
+      {
+        "from": "node_modules/@microsoft/winappcli/LICENSE",
+        "to": "desktop-tools/winapp-0.8.0/LICENSE"
+      }
+    ],
     "files": [
       "src/**/*",
       "assets/**/*",
       "!assets/themes/**/*",
       "!node_modules/pdfkit/.yarn/**/*",
+      "!node_modules/@microsoft/winappcli/**/*",
       "package.json",
       "!tmp/**/*",
       "!test/**/*",
@@ -129,5 +140,8 @@
     "exceljs": {
       "uuid": "11.1.1"
     }
+  },
+  "optionalDependencies": {
+    "@microsoft/winappcli": "0.8.0"
   }
 }

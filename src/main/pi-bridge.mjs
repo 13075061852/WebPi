@@ -24,6 +24,7 @@ import { officeSkillsRoot, officeTool } from "./office/tools.mjs";
 import { iconLibraryTool } from './icon-library.mjs';
 import { filterBuiltinSkills, builtinDeliveryPolicy } from './builtin-skills.mjs';
 import { previewControlTool } from './preview-control.mjs';
+import { desktopControlTool } from './desktop-control.mjs';
 import { UsageSessionReader } from "./usage-session-reader.mjs";
 import { usageSummary } from "./usage-summary.mjs";
 import { resolvePiEntry } from "./pi-runtime.mjs";
@@ -982,7 +983,9 @@ async _doStart() {
       this.services = services;
       return {
         ...(await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent,
-          customTools: [ iconLibraryTool(), previewControlTool((args, signal) => {
+          customTools: [ iconLibraryTool(), ...(process.platform === 'win32' && this.controlDesktop
+            ? [desktopControlTool((args, signal) => this.controlDesktop(sessionManager.getSessionId(), args, signal))]
+            : []), previewControlTool((args, signal) => {
             if (!this.controlPreview) throw Error("预览操作接口不可用");
             return this.controlPreview(sessionManager.getSessionId(), args, signal);
           }), {name:'preview_inspect',label:'查看实时预览',description:'读取此会话服务器当前已登录预览的正文、视口和滚动区域。需要视觉验证时 screenshot=true 返回当前页面截图；不导出登录凭据。',parameters:{type:'object',properties:{screenshot:{type:'boolean'}}},execute:async (_id,args,signal)=>{

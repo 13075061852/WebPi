@@ -34,9 +34,11 @@ try {
 
   const source = fs.readFileSync('src/main/main.mjs', 'utf8');
   const handlers = new Map();
+  let desktopRevocations = 0;
   let selection = { canceled: false, filePaths: [b] };
   const context = vm.createContext({
     bridge, store: bridge.store, fs, path, mainWin: {},
+    desktop: { revoke: () => { desktopRevocations++; } },
     normP: PiBridge.normPath,
     dialog: { showOpenDialog: async () => selection },
     handle: (name, handler) => handlers.set(name, handler),
@@ -82,6 +84,7 @@ try {
   assert.equal(bridge.session, sa);
 
   // Restoring a workspace must wait for startup, then share ordering with add-project.
+  const revocationsBeforeQueue = desktopRevocations;
   let finishStartup;
   bridge.startingPromise = new Promise(resolve => { finishStartup = resolve; });
   const adding = handlers.get('halo:project-add')({ dir: b });
@@ -92,6 +95,7 @@ try {
   await Promise.all([adding, restoring]);
   bridge.startingPromise = null;
   assert.equal(bridge.session, sc, 'The last queued project selection wins');
+  assert.equal(desktopRevocations - revocationsBeforeQueue, 2, 'Queued project switches revoke desktop access');
   assert.ok(sa.isStreaming && sc.isStreaming);
   assert.equal(aborts, 0);
 

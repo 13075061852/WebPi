@@ -1,6 +1,12 @@
 // Snapshot of public releases; live history is merged when available.
 export const bundledReleases = [
   {
+  "version": "1.0.27",
+  "date": "2026-11-06T07:09:00Z",
+  "body": "## Pi Halo 1.0.27\n\n- 修复安装进度条中途归零、重复加载的问题：独立显示整体安装进度，按实际解压字节推进，切换阶段和重试时不回退，关键文件验证通过后才完成。\n- Pi 内核升级至 1.5.0，改善大型工具调用的流式解析性能，包含上下文压缩鉴权及 Windows 路径识别修复。\n- 验证工具参数校验、消息介入与撤回、压缩后队列、中文大文件写入、PowerShell 和项目对话恢复。\n\nWindows x64：下载 Pi-Halo-Setup-1.0.27.exe 安装，或在软件内检查更新。\r\n",
+  "url": "https://github.com/13075061852/WebPi/releases/tag/v1.0.27"
+},
+  {
   "version": "1.0.26",
   "date": "2026-11-06T05:13:25Z",
   "body": "## Pi Halo 1.0.26\n\n- 上传附件改为文件卡片，显示文件名、类型图标和实际大小；生成文件与待发送文件也补齐大小。\n- 支持点击附件预览 Word、Excel、PPT、PDF、图片、文本及音视频，恢复历史消息时仍可预览当前对话的外部附件。\n- 文件预览随窗口尺寸、预览模式和布局变化自动适配，无需重新点击；保留现有文档与阅读位置，取消附件卡片点击缩放动效。\n- 左侧文件夹增加外部打开操作，使用系统文件管理器打开所在目录。\n\nWindows x64：下载 Pi-Halo-Setup-1.0.26.exe 安装，或在软件内检查更新。\r\n",
