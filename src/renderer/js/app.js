@@ -36,6 +36,12 @@ import { wireToolDetails, setToolDetailsOpen } from './tool-details.mjs';
 import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
 import { starterPrompts } from './starter-prompts.mjs';
+import { portKey as serverPortKey, createServerUI } from './server-ui.mjs';
+import { formatQuotaShort, createQuotaUI } from './quota-ui.mjs';
+import { FOLDER_IC, createFileTree } from './file-tree.mjs';
+import { createAuthModal } from './auth-modal.mjs';
+import { createSettingsModels } from './settings-models.mjs';
+import { createUsagePanel } from './usage-panel.mjs';
 /* ============================================================
    Pi Halo — app orchestration (v2, hardened)
    Maps pi SDK session events onto the celestial UI.
@@ -55,7 +61,6 @@ const sessionPreviewState = createSessionPreviewState(localStorage);
 let environmentSettings;
 let videoSettings;
 let proxySettings;
-let videoUsage;
 let digitalHuman;
 let gitRepositoriesUI;
 let projectRows = [];
@@ -65,11 +70,14 @@ const CONFIRM_RESET_MS = 2600;        // 两步删除确认：未二次确认时
 const TRUNC_TOOL_ARG = 120;           // 工具参数展示截断长度
 const IMG_DOWNSCALE = { maxBytes: 400 * 1024, maxEdge: 1600, quality: 0.85 }; // 附件图片降采样阈值
 
-// 预览帧触摸脚本回报滚动位置（调试/验证用）
+// 预览帧触摸脚本回报滚动位置（仅接受当前活动预览 iframe 的消息）
 window.addEventListener("message", (e) => {
+  const frame = document.querySelector("#pvBody iframe");
+  if (!frame || e.source !== frame.contentWindow) return;
   const d = e.data;
-  if (d && d.__haloScroll) window.__haloTouchState = d.__haloScroll;
-  if (d && d.__haloOs) window.__haloOs = d.__haloOs;
+  if (!d || typeof d !== "object") return;
+  if (d.__haloScroll) window.__haloTouchState = d.__haloScroll;
+  if (d.__haloOs) window.__haloOs = d.__haloOs;
 });
 
 const S = {
@@ -227,11 +235,7 @@ async function refreshAll() {
 /* ============================================================
    state application
    ============================================================ */
-let serverListRequest = 0;
-let draggedServer = null;
-const collapsedServers = new Set();
-let browsingServerId = null, portServerId = null, portRequest = 0, portPreviewRequest = 0;
-const portCache = new Map();
+let browsingServerId = null, portPreviewRequest = 0;
 let selectedPortKey = null;
 let previewService = null;
 async function openWebsite(value, { reveal = true } = {}) {
@@ -319,261 +323,33 @@ function refreshCompletedPreview({event, sessionId, serverId}) {
     void setPreview(S.previewFile, true, { reveal: false });
   }
 }
-const portKey = (id, item) => JSON.stringify([id, item.protocol, item.address, item.port]);
-function updatePortSelection() {
-  $$("#serverPorts .port-row").forEach(row => {
-    const selected = row.dataset.portKey === selectedPortKey;
-    row.classList.toggle("active", selected);
-    row.setAttribute("aria-pressed", String(selected));
-  });
-}
-function syncServerPorts(selected, items) {
-  const remote = document.querySelector('.nav-item.active')?.dataset.tab === "skills";
-  const id = remote ? (browsingServerId || selected) : null;
-  const server = items.find(s => s.id === id);
-  $("#wsPath").textContent = remote ? (server ? server.name + ' · 远程服务' : '选择服务器') : (S.treeData?.root || '');
-  $("#wsPath").title = $("#wsPath").textContent;
-  const next = server?.id || null;
-  $("#wsTree").hidden = remote;
-  $("#serverPorts").hidden = !remote;
-  $("#btnNewFile").hidden = $("#btnNewDir").hidden = remote;
-  $("#sideFilesTitle").textContent = next ? "监听端口 · " + server.name : remote ? "监听端口" : "文件";
-  if (remote && !next) $("#serverPorts").innerHTML = '<div class="res-empty">选择服务器查看监听端口</div>';
-  $("#treeRefresh").title = next ? "刷新服务器端口" : "刷新文件树";
-  if (portServerId !== next) { portPreviewRequest++; portServerId = next; portRequest++; if (next) loadServerPorts(); }
-}
-async function loadServerPorts(force = false) {
-  const id = portServerId; if (!id) return;
-  const seq = ++portRequest, box = $("#serverPorts");
-  box.innerHTML = '<div class="res-empty">正在读取监听端口…</div>';
-  const cached = portCache.get(id);
-  const result = !force && cached && Date.now()-cached.updated < 15000 ? { ok: true, data: cached } : await window.halo.serverPorts(id);
-  if (seq !== portRequest || id !== portServerId) return;
-  box.replaceChildren();
-  if (!result.ok) { const error = document.createElement("div"); error.className = "res-empty"; error.textContent = result.error + "，点击刷新重试"; box.appendChild(error); return; }
-  portCache.set(id, result.data);
-  const meta = document.createElement("div"); meta.className = "port-meta"; meta.textContent = result.data.items.length + " 个监听项 · " + new Date(result.data.updated).toLocaleTimeString(); box.appendChild(meta);
-  for (const item of result.data.items) {
-    const row = document.createElement("div"); row.className = "port-row"; row.dataset.portKey = portKey(id, item);
-    row.tabIndex = 0; row.setAttribute("role", "button"); row.title = "点击预览端口 " + item.port;
-    const open = async () => {
-      if (window.innerWidth < 1120 && !await ensurePreviewWidth()) return;
-      if (id !== portServerId) return;
-      setPreviewCollapsed(false);
-      const key = portKey(id, item), body = $("#pvBody");
-      const sameService = selectedPortKey === key && previewService?.kind === "service" && previewService.serverId === id;
-      // Keep pending tunnel work and the current browser, including navigation and form state.
-      if (sameService && ((previewService.status === "opening" && previewService.request === portPreviewRequest) ||
-          (["loading", "loaded"].includes(previewService.status) && $("webview", body)?.isConnected))) {
-        updatePortSelection();
-        return;
-      }
-      const request = ++portPreviewRequest;
-      selectedPortKey = key; updatePortSelection();
-      previewService = {kind:"service", serverId:id, port:item.port, protocol:item.protocol, address:item.address, process:item.process, status:"opening", request};
-      S.previewFile = null; fileEditor.detach(); $("#btnOpenFile").hidden = true; $("#pvMode").hidden = true;
-      const serverLabel = document.querySelector('.server-group[data-server-id="' + CSS.escape(id) + '"] .server-group-toggle span')?.textContent || "服务器";
-      $("#pvName").textContent = serverLabel + " · " + item.port;
-      body.innerHTML = '<div class="pv-empty"><p>正在连接网页服务…</p></div>';
-      const result = await window.halo.serverPreview(id, item);
-      if (request !== portPreviewRequest || id !== portServerId) return;
-      if (!result?.ok) { previewService.status = "failed"; body.innerHTML = '<div class="pv-empty"><p>' + esc(result?.error || "预览失败") + "</p></div>"; return; }
-      body.innerHTML = '<div class="dev-shell"><div class="dev-screen"><webview title="服务器端口预览" partition="server-preview"></webview></div></div>';
-      const guest = $("webview", body), service = previewService;
-      const currentGuest = () => previewService === service && $("webview", body) === guest;
-      guest.addEventListener("did-fail-load", event => {
-        if (currentGuest() && event.isMainFrame && event.errorCode !== -3) {
-          service.status = "failed";
-          body.innerHTML = '<div class="pv-empty"><p>网页加载失败：' + esc(event.errorDescription || "请重新点击端口重试") + '</p></div>';
-        }
-      });
-      previewService.url = result.data; previewService.status = "loading";
-      guest.addEventListener("did-start-loading", () => { if (currentGuest()) service.status = "loading"; });
-      guest.addEventListener("did-finish-load", () => { if (currentGuest()) service.status = "loaded"; });
-      guest.src = result.data;
-      updatePortSelection();
-      window.halo.previewTouch?.(previewUsesTouch());
-    };
-    row.addEventListener("click", open);
-    row.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
-    row.innerHTML = '<div><b></b><span></span></div><small></small><small></small>';
-    $("b", row).textContent = item.port;
-    $("span", row).textContent = item.protocol;
-    const details = row.querySelectorAll("small"); details[0].textContent = item.process + (item.pid ? " · PID " + item.pid : ""); details[1].textContent = item.address;
-    box.appendChild(row);
-  }
-  updatePortSelection();
-  if (!result.data.items.length) box.appendChild(Object.assign(document.createElement("div"), { className: "res-empty", textContent: "暂无监听端口" }));
-}
-
-async function refreshServers() {
-  const request = ++serverListRequest;
-  const r = await window.halo.serverList();
-  if (request !== serverListRequest || draggedServer) return;
-  if (!r?.ok) { toast(r?.error || "服务器列表读取失败", "err"); return; }
-  const { items, selected } = r.data;
-  const conversations = (r.data.conversations || []).filter(sessionNotDeleted);
-  syncServerPorts(selected, items);
-  const list = $("#serverList"); list.replaceChildren();
-  if (!items.length) list.innerHTML = '<div class="res-empty">添加服务器，通过 SSH 远程管理</div>';
-  for (const server of items) {
-    const group = document.createElement("div"); group.className = "server-group" + (server.connected ? " connected" : "");
-    group.innerHTML = '<div class="server-group-head"><button class="server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="服务器操作">···</summary><div><button class="server-group-connect">连接</button><button class="server-group-edit">编辑</button><button class="server-group-remove">删除服务器</button></div></details><button class="server-group-new" title="新建服务器对话"><svg viewBox="0 0 24 24" class="ic"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M14 5l5 5M10 14l1-5 7-7 5 5-7 7Z"/></svg></button></div><div class="server-conversations"></div>';
-    group.dataset.serverId = server.id;
-    const heading = $(".server-group-toggle", group); heading.draggable = true;
-    heading.addEventListener("dragstart", e => { draggedServer = server.id; closeServerMenus(); e.dataTransfer.setData("text/plain", server.id); e.dataTransfer.effectAllowed = "move"; group.classList.add("dragging"); });
-    heading.addEventListener("dragend", () => { draggedServer = null; $$(".server-group").forEach(g => g.classList.remove("dragging", "drop-before", "drop-after")); });
-    group.addEventListener("dragover", e => {
-      if (!draggedServer || draggedServer === server.id) return;
-      e.preventDefault(); e.dataTransfer.dropEffect = "move";
-      $$(".server-group").forEach(g => g.classList.remove("drop-before", "drop-after"));
-      group.classList.add(e.clientY < group.getBoundingClientRect().top + group.offsetHeight / 2 ? "drop-before" : "drop-after");
-    });
-    group.addEventListener("drop", async e => {
-      if (!draggedServer || draggedServer === server.id) return;
-      e.preventDefault();
-      const ids = items.map(s => s.id).filter(id => id !== draggedServer);
-      ids.splice(ids.indexOf(server.id) + (group.classList.contains("drop-after") ? 1 : 0), 0, draggedServer);
-      draggedServer = null;
-      const result = await window.halo.serverReorder(ids);
-      if (!result.ok) toast(result.error, "err");
-      await refreshServers();
-    });
-    $(".server-group-edit", group).addEventListener("click", () => openServerForm(server));
-    $(".server-group-toggle span", group).textContent = server.name;
-    const latency = document.createElement("button"); latency.className = "server-latency"; latency.setAttribute("aria-busy", "true");
-    latency.title = "本机到服务器 SSH 端口的 TCP 连接耗时（含域名解析），点击重新测速，每分钟自动刷新";
-    latency.type = "button";
-    latency.setAttribute("aria-label", "重新测量 " + server.name + " 的延迟");
-    latency.addEventListener("click", async () => {
-      if (latencyPending.has(server.id)) return;
-      latencyPending.add(server.id); latency.disabled = true; latency.textContent = ""; latency.setAttribute("aria-busy", "true");
-      try {
-        const result = await window.halo.serverLatency(server.id);
-        if (!result?.ok) throw Error(result?.error || "测速失败");
-        displayServerLatency(result.data);
-      } catch (e) { latency.textContent = "重试"; toast(e.message, "err"); }
-      finally { latencyPending.delete(server.id); latency.disabled = false; latency.removeAttribute("aria-busy"); }
-    });
-    $(".server-group-toggle", group).after(latency);
-    const toggle = $(".server-group-toggle", group), children = $(".server-conversations", group);
-    toggle.title = server.username + "@" + server.host + " · " + (server.connected ? "已连接" : "未连接");
-    children.hidden = collapsedServers.has(server.id);
-    addConversationFold(toggle, children, collapsedServers, server.id, server.name);
-    toggle.addEventListener("click", () => { browsingServerId = server.id; syncServerPorts(selected, items); });
-    $(".server-group-connect", group).addEventListener("click", async (e) => {
-      e.currentTarget.disabled = true;
-      browsingServerId = server.id;
-      const result = await window.halo.serverSelect(server.id);
-      if (!result.ok) toast(result.error, "err");
-      else { applyState(result.data); await restoreHistory(); await loadSessions(); }
-      await refreshServers();
-    });
-    $(".server-group-remove", group).addEventListener("click", async () => {
-      await removeWorkspaceItem(() => window.halo.serverRemove(server.id), server.id);
-    });
-    $(".server-group-new", group).addEventListener("click", async () => {
-      if (S.switchingSession) return;
-      S.switchingSession = true;
-      setConversationWaiting(true);
-      try {
-        const result = await window.halo.serverNewSession(server.id);
-        if (!result.ok) throw Error(result.error);
-        clearChat(); applyState(result.data);
-        void loadQuota(S.state?.model?.provider, true);
-        await restoreHistory();
-        collapsedServers.delete(server.id); await refreshServers(); await loadSessions(); $("#input").focus();
-      } catch (e) { toast(e.message, "err"); }
-      finally { finishSessionSwitch(); }
-    });
-    const rows = conversations.filter(c => c.serverId === server.id);
-    if (!rows.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
-    for (const conversation of rows) {
-      const button = document.createElement("button");
-      button.className = "server-conversation" + (normPath(conversation.file) === normPath(S.state?.sessionFile) ? " active" : "");
-      button.dataset.conversationFile = conversation.file || "";
-      if (button.classList.contains("active")) button.setAttribute("aria-current", "true");
-      button.textContent = conversation.name;
-      button.title = conversation.name;
-      if (conversation.running) { const indicator = document.createElement("i"); indicator.className = "conversation-spinner"; indicator.setAttribute("role", "img"); indicator.setAttribute("aria-label", "正在执行"); button.title += " · 正在执行"; button.prepend(indicator); }
-      button.addEventListener("click", () => { browsingServerId = server.id; openSession(conversation.file); });
-      const row = document.createElement("div"); row.className = "server-conversation-row";
-      const remove = document.createElement("button"); remove.className = "server-conversation-delete";
-      remove.title = "删除会话"; remove.setAttribute("aria-label", "删除会话 " + conversation.name);
-      remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
-      remove.addEventListener("click", () => requestDeleteSession(conversation, row, remove));
-      row.append(button, conversationActions(conversation, remove));
-      syncSessionDeleteControls(conversation, row, remove); children.appendChild(row);
-    }
-    if (server.id === selected) group.classList.add("current");
-    list.appendChild(group);
-  }
-  refreshServerLatencies();
-}
-const latencyPending = new Set();
-function displayServerLatency(item) {
-  const el = document.querySelector('.server-group[data-server-id="'+CSS.escape(item.id)+'"] .server-latency');
-  if (!el || Number(el.dataset.checkedAt || 0) > item.checkedAt) return;
-  el.removeAttribute("aria-busy");
-  el.dataset.checkedAt = item.checkedAt;
-  el.textContent = item.status === "ok" ? item.ms + " ms" : item.status === "timeout" ? "超时" : "不可达";
-  el.dataset.quality = item.status !== "ok" ? "error" : item.ms < 100 ? "fast" : item.ms < 250 ? "normal" : "slow";
-}
-let latencyLoading = false;
-async function refreshServerLatencies(force = false) {
-  if (latencyLoading) return;
-  latencyLoading = true;
-  try {
-    const r = await window.halo.serverLatencies(force);
-    for (const item of r?.data || []) displayServerLatency(item);
-  } finally { latencyLoading = false; }
-}
-function closeServerMenus() {
-  $$(".server-group-menu[open]").forEach(menu => { menu.open = false; });
-}
-function updateServerAuthField() {
-  const form = $("#serverForm"), key = form.elements.auth.value === "key";
-  form.elements.secret.type = key ? "text" : "password";
-  form.elements.secret.required = !form.dataset.serverId || form.elements.auth.value !== form.dataset.originalAuth;
-  form.elements.secret.placeholder = form.elements.secret.required ? "" : "留空保留原凭据";
-  $("#serverSecretLabel").textContent = key ? "私钥文件完整路径" : "密码";
-}
-function openServerForm(server = null) {
-  const form = $("#serverForm"); form.reset();
-  form.dataset.serverId = server?.id || ""; form.dataset.originalAuth = server?.auth || "password";
-  if (server) for (const key of ["name", "host", "port", "username", "auth"]) form.elements[key].value = server[key];
-  $("#serverModal h3").textContent = server ? "编辑服务器" : "添加服务器";
-  $("#serverFormError").textContent = "";
-  updateServerAuthField(); openModal("serverModal");
-}
-function initServerUI() {
-  setInterval(() => refreshServerLatencies(true), 60000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshServerLatencies(); });
-  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".server-group-menu")) closeServerMenus(); });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && $(".server-group-menu[open]")) {
-      const trigger = $(".server-group-menu[open] summary");
-      e.preventDefault(); e.stopImmediatePropagation(); closeServerMenus(); trigger?.focus();
-    }
-  }, true);
-  $("#serverList").addEventListener("click", (e) => {
-    if (e.target.closest(".server-group-menu button")) closeServerMenus();
-  }, true);
-  $("#serverAdd").addEventListener("click", () => openServerForm());
-  const form = $("#serverForm");
-  form.elements.auth.addEventListener("change", updateServerAuthField);
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault(); const button = form.querySelector('[type="submit"]'); button.disabled = true;
-    try {
-      const result = await window.halo.serverSave({ ...Object.fromEntries(new FormData(form)), id: form.dataset.serverId || undefined });
-      if (!result.ok) { $("#serverFormError").textContent = result.error; return; }
-      form.reset(); portCache.clear(); portServerId = null; closeModal($("#serverModal")); await refreshServers();
-    } finally { button.disabled = false; }
-  });
-  document.addEventListener("projectstatechange", () => { if (S.state?.ready) void refreshServers(); });
-  document.querySelectorAll('.nav-item').forEach(button => button.addEventListener("click", refreshServers));
-  $("#treeRefresh").addEventListener("click", (e) => { if (portServerId) { e.stopImmediatePropagation(); loadServerPorts(true); } }, true);
-}
+const portKey = serverPortKey;
+const {
+  updatePortSelection,
+  refreshServers,
+  closeServerMenus,
+  initServerUI,
+} = createServerUI({
+  portKey,
+  $, $$, S, esc, toast, openModal, closeModal, fileEditor,
+  normPath: (p) => normPath(p),
+  previewUsesTouch: (...args) => previewUsesTouch(...args),
+  sessionNotDeleted: (session) => sessionNotDeleted(session),
+  ensurePreviewWidth, setPreviewCollapsed, addConversationFold, applyState,
+  restoreHistory, loadSessions, removeWorkspaceItem, setConversationWaiting,
+  clearChat, loadQuota, finishSessionSwitch, openSession, requestDeleteSession,
+  conversationActions, syncSessionDeleteControls,
+  stateRef: {
+    getBrowsingServerId: () => browsingServerId,
+    setBrowsingServerId: (v) => { browsingServerId = v; },
+    getSelectedPortKey: () => selectedPortKey,
+    setSelectedPortKey: (v) => { selectedPortKey = v; },
+    getPreviewService: () => previewService,
+    setPreviewService: (v) => { previewService = v; },
+    getPortPreviewRequest: () => portPreviewRequest,
+    bumpPortPreviewRequest: () => ++portPreviewRequest,
+  },
+});
 
 function applyState(st) {
   document.documentElement.dataset.projectCwd = st?.cwd || "";
@@ -658,116 +434,7 @@ function loadQuota(provider, force = false) {
   return quotaRefresh.enqueue(provider, force);
 }
 
-function renderQuotaChip() {
-  const el = $("#ctxQuota");
-  if (!el) return;
-  const provider = S.state?.model?.provider || null;
-  const providerNames = { deepseek: "DeepSeek", openai: "OpenAI", "openai-codex": "OpenAI Codex",
-    anthropic: "Anthropic", google: "Google", openrouter: "OpenRouter", moonshot: "Moonshot",
-    minimax: "MiniMax", "minimax-cn": "MiniMax", longcat: "LongCat", zai: "Z.AI", "zai-coding-cn": "智谱" };
-  $("#ctxQuotaProvider").textContent = providerNames[provider] || provider || "—";
-  const q = S.quota.provider === provider ? S.quota.data : null;
-  const portals = { longcat: "https://longcat.chat/platform/usage?tab=token" };
-  el.classList.remove("low", "kind-plain");
-  el.dataset.portal = "";
-  el.style.cursor = "default";
-  if (q?.authExpired) {
-    el.classList.add("low", "kind-plain");
-    $("#ctxQuotaBar").style.width = "0%";
-    $("#ctxQuotaText").textContent = "账户过期";
-    el.title = "账户登录信息已失效，请在设置中重新登录";
-    return;
-  }
-  if (q?.kind === "points" && !q.error) {
-    // 积分制：纯数字，无上限不画条
-    el.classList.add("kind-plain");
-    $("#ctxQuotaBar").style.width = "100%";
-    $("#ctxQuotaText").textContent = `${q.label} ${(q.value ?? 0).toLocaleString()}`;
-    el.title = `${q.label}余额（每步操作后刷新）`;
-    return;
-  }
-  if (q?.kind === "balance" && !q.error) {
-    // 余额制：货币金额（DeepSeek / Moonshot / OpenRouter 等）
-    el.classList.add("kind-plain");
-    const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
-    $("#ctxQuotaBar").style.width = "100%";
-    $("#ctxQuotaText").textContent = `${sym}${(q.value ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-    el.title = `${q.label}（每步操作后刷新）${q.voucher > 0 ? ` · 代金券 ${sym}${q.voucher.toLocaleString()}` : ""}`;
-    return;
-  }
-  if (q?.kind === "windows" && Array.isArray(q.windows) && q.windows.length) {
-    // 订阅制双窗口（OpenAI Codex：5h + 7d）：条显示最紧张的那个
-    const parts = q.windows.map((w) => {
-      const reset = w.resetAt ? new Date(w.resetAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-      return { text: `${w.label} ${(w.remaining * 100).toFixed(0)}%`, remaining: w.remaining, title: `${w.label}窗 剩 ${(w.remaining * 100).toFixed(1)}%${reset ? ` · ${reset} 重置` : ""}` };
-    });
-    const tight = parts.reduce((a, b) => (b.remaining < a.remaining ? b : a));
-    $("#ctxQuotaBar").style.width = (tight.remaining * 100).toFixed(1) + "%";
-    const resetLabel = provider === "openai-codex"
-      ? `重置卡 ${Number.isSafeInteger(q.resetCredits) && q.resetCredits >= 0 ? `${q.resetCredits} 次` : "—"}`
-      : "";
-    $("#ctxQuotaText").textContent = [...parts.map((p) => p.text), ...(resetLabel ? [resetLabel] : [])].join(" · ");
-    el.classList.toggle("low", tight.remaining < 0.15);
-    el.title = `订阅额度 · ${parts.map((p) => p.title).join("，")}（每步操作后刷新）`;
-    if (resetLabel) el.title += ` · ${resetLabel}${q.resetCredits == null ? "（暂未获取）" : "（剩余可用次数）"}`;
-    return;
-  }
-  // 没有真实额度数据：一律不显示百分比，只提示
-  const portal = portals[provider] || "";
-  el.classList.add("kind-plain");
-  $("#ctxQuotaBar").style.width = "0%";
-  $("#ctxQuotaText").textContent = q?.error ? "额度 —" : "—";
-  el.title = q?.error
-    ? "该模型的额度接口暂不可用"
-    : portal
-      ? "该模型为 Token 资源包制（网页登录态鉴权，本地无法读取）· 点击打开官网用量页"
-      : "该模型暂无额度接口";
-  el.dataset.portal = portal;
-  el.style.cursor = "pointer";
-}
-
-/** 账户芯片上的额度摘要：订阅制“5h 82% · 7d 41%”、余额制“$12.34”、积分制“1,234 分”；无接口返回空 */
-function formatQuotaShort(q) {
-  if (q?.authExpired) return "账户过期";
-  if (!q || q.kind === "context") return "";
-  if (q.error) return "额度 —";
-  if (q.kind === "windows" && Array.isArray(q.windows) && q.windows.length)
-    return q.windows.map((w) => `${w.label} ${(w.remaining * 100).toFixed(0)}%`).join(" · ");
-  if (q.kind === "balance") {
-    const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
-    return `${sym}${(q.value ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
-  }
-  if (q.kind === "points") return `${(q.value ?? 0).toLocaleString()} 分`;
-  return "";
-}
-
-function renderStats(u = {}) {
-  const st = S.state || {};
-  const ctx = st.contextTokens || 0;
-  const win = st.model?.contextWindow || 0;
-  // 剩余额度展示（替代原技能按钮）：积分制 / 订阅百分比 / 上下文兑底
-  renderQuotaChip();
-  // 模型（provider）变了就拉一次额度
-  if (st.model?.provider && S.quota.provider !== st.model.provider) loadQuota(st.model.provider, true);
-  const allZero = !u.input && !u.output && !u.cacheRead && !u.cacheWrite && !u.cost;
-  if (allZero) {
-    $("#chatStats").innerHTML = `<span title="当前网关未返回用量统计">— tokens</span>`;
-    return;
-  }
-  const ctxPart = win
-    ? `${fmtTokens(ctx)}/${fmtTokens(win)} · ${((ctx / win) * 100).toFixed(1)}%`
-    : `${fmtTokens(ctx)}`;
-  // CH = 缓存命中率：缓存读取占全部提示 tokens（输入+缓存读+缓存写）的比例
-  const promptAll = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-  const ch = promptAll > 0 ? ((u.cacheRead || 0) / promptAll * 100).toFixed(1) + "%" : "—";
-  // 用户要求：去掉 W（缓存写入）、费用，上下文不写字
-  $("#chatStats").innerHTML =
-    `<span title="输入 tokens（累计）">↑ ${fmtTokens(u.input)}</span>` +
-    `<span title="输出 tokens（累计）">↓ ${fmtTokens(u.output)}</span>` +
-    `<span title="缓存读取（累计）">R ${fmtTokens(u.cacheRead)}</span>` +
-    `<span title="缓存命中率（缓存读取 / 全部提示 tokens）">CH ${ch}</span>` +
-    `<span title="上下文占用（当前会话 / 模型窗口）；压缩后在下一次模型回复前为估算">${st.contextEstimated ? '约 ' : ''}${esc(ctxPart)}</span>`;
-}
+const { renderQuotaChip, renderStats } = createQuotaUI({ $, S, esc, fmtTokens, loadQuota });
 
 const THINK_LABELS = {
   off: "关闭", minimal: "极简", low: "低", medium: "中",
@@ -2642,7 +2309,7 @@ function wireUI() {
   $("#authFilters").addEventListener("click", (e) => {
     const b = e.target.closest("[data-af]");
     if (!b) return;
-    authFilter = b.dataset.af;
+    setAuthFilter(b.dataset.af);
     document.querySelectorAll("#authFilters .af-chip").forEach((x) => x.classList.toggle("active", x === b));
     renderAuthRows();
   });
@@ -2879,8 +2546,21 @@ function wireUI() {
 
   // Keep the existing event refreshes and also query idle conversations every minute.
   if (S.state?.model?.provider) loadQuota(S.state.model.provider, true);
-  const quotaTimer = setInterval(() => { void loadQuota(S.state?.model?.provider, true); }, 60_000);
-  window.addEventListener('pagehide', () => clearInterval(quotaTimer), { once: true });
+  let lastQuotaPollAt = Date.now();
+  const pollQuota = () => {
+    if (document.hidden || !S.state?.model?.provider) return;
+    lastQuotaPollAt = Date.now();
+    void loadQuota(S.state.model.provider, true);
+  };
+  const quotaTimer = setInterval(pollQuota, 120_000);
+  const onQuotaVisible = () => {
+    if (!document.hidden && Date.now() - lastQuotaPollAt >= 60_000) pollQuota();
+  };
+  document.addEventListener('visibilitychange', onQuotaVisible);
+  window.addEventListener('pagehide', () => {
+    clearInterval(quotaTimer);
+    document.removeEventListener('visibilitychange', onQuotaVisible);
+  }, { once: true });
 }
 
 /* ============================================================
@@ -3049,241 +2729,12 @@ function resetPreview() {
 }
 
 /* ---- file tree ---- */
-async function loadTree(force) {
-  const revision = previewProjectRevision;
-  const r = await window.halo.readTree();
-  if (revision !== previewProjectRevision) return;
-  const data = r?.data;
-  if (!data) return;
-  S.treeData = data;
-  if (document.querySelector('.nav-item.active')?.dataset.tab !== 'skills') {
-    $("#wsPath").textContent = data.root;
-    $("#wsPath").title = data.root;
-  }
-  // auto-expand first level on first load
-  if (!S.expanded.size && !force) {
-    for (const n of data.tree) if (n.dir) S.expanded.add(n.path);
-  }
-  renderTree();
-}
-
-function scheduleTreeRefresh() {
-  clearTimeout(S.treeTimer);
-  S.treeTimer = setTimeout(() => loadTree(true), 1200);
-}
-
-const fmtSize = (n) => (n >= 1024 * 1024 ? (n / 1048576).toFixed(1) + "M" : n >= 1024 ? (n / 1024).toFixed(1) + "k" : n + "B");
-
-/* 树行图标 */
-const FOLDER_IC = `<svg viewBox="0 0 24 24" class="ic f-ic dir-ic"><path d="M4 6a2 2 0 0 1 2-2h3l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>`;
-const FILE_IC = `<svg viewBox="0 0 24 24" class="ic f-ic"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/></svg>`;
-const TRASH_IC = `<svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>`;
-
-function findNodeByPath(nodes, p) {
-  for (const n of nodes) {
-    if (n.path === p) return n;
-    if (n.children?.length) { const r = findNodeByPath(n.children, p); if (r) return r; }
-  }
-  return null;
-}
-function findParentDirPath(nodes, target, parent = null) {
-  for (const n of nodes) {
-    if (n.path === target) return parent;
-    if (n.children?.length) { const r = findParentDirPath(n.children, target, n.path); if (r !== undefined) return r; }
-  }
-  return undefined;
-}
-const normSlashes = (p) => String(p || "").replace(/\\/g, "/");
-
-function renderTree() {
-  const el = $("#wsTree");
-  if (!S.treeData) { el.innerHTML = `<div class="res-empty">无法读取目录</div>`; return; }
-  el.innerHTML = "";
-  const norm = (p) => String(p).replace(/\\/g, "/").toLowerCase();
-  const changedSet = new Set(S.activity.map((a) => norm(a.path)));
-  const addCreateRow = (container, depth, dirPath) => {
-    if (!S.creating || (S.creating.parent || null) !== (dirPath || null)) return;
-    const crow = document.createElement("div");
-    crow.className = "trow trow-create";
-    crow.style.paddingLeft = 8 + depth * 14 + "px";
-    crow.innerHTML = `<span class="fic">${S.creating.kind === "dir" ? FOLDER_IC : FILE_IC}</span><input class="create-input" placeholder="${S.creating.kind === "dir" ? "文件夹名称" : "文件名称"}" />`;
-    container.appendChild(crow);
-    const inp = $(".create-input", crow);
-    let done = false;
-    const commit = async () => {
-      if (done) return;
-      const name = inp.value.trim();
-      if (!name) { done = true; S.creating = null; renderTree(); return; }
-      const revision = previewProjectRevision;
-      const visibilityRequest = previewVisibilityRequest;
-      const r = await window.halo.createEntry({ parent: S.creating.parent, name, kind: S.creating.kind }).catch((e) => ({ error: String(e?.message || e).replace(/^Error: /, "") }));
-      if (revision !== previewProjectRevision) return;
-      if (r?.error) { toast(r.error, "err"); inp.focus(); inp.select(); return; }
-      done = true;
-      toast("已创建 ✓", "ok");
-      const created = r.data?.path;
-      S.creating = null;
-      await loadTree(true);
-      if (revision !== previewProjectRevision) return;
-      if (created && visibilityRequest === previewVisibilityRequest) {
-        S.selectedFile = created;
-        const node = findNodeByPath(S.treeData?.tree || [], created);
-        if (node && !node.dir) setPreview(created);
-        renderTree();
-      }
-    };
-    inp.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") commit();
-      else if (e.key === "Escape") { done = true; S.creating = null; renderTree(); }
-    });
-    inp.addEventListener("blur", () => setTimeout(() => { if (!done && !inp.value.trim()) { done = true; S.creating = null; renderTree(); } }, 160));
-    setTimeout(() => inp.focus(), 0);
-  };
-  const build = (nodes, depth, container, dirPath) => {
-    addCreateRow(container, depth, dirPath);
-    for (const n of nodes) {
-      const row = document.createElement("div");
-      let kid = null;
-      let kidsBuilt = false;
-      row.className = "trow" + (n.dir ? " dir" : " file") + (S.expanded.has(n.path) ? " open" : "") + (changedSet.has(norm(n.path)) ? " changed" : "") + (S.selectedFile === n.path ? " selected" : "");
-      row.style.paddingLeft = 8 + depth * 14 + "px";
-      row.innerHTML = n.dir
-        ? `<span class="arrow">▶</span><span class="fic">${FOLDER_IC}</span><span class="fname">${esc(n.name)}</span><button class="trow-del" title="删除">${TRASH_IC}</button>`
-        : `<span class="arrow"></span><span class="fic">${fileIconFor(n.name)}</span><span class="fname">${esc(n.name)}</span><span class="fsize">${fmtSize(n.size || 0)}</span><button class="trow-del" title="删除">${TRASH_IC}</button>`;
-      row.title = n.path;
-      row.dataset.path = n.path;
-      row.tabIndex = S.selectedFile === n.path ? 0 : -1;
-      const attach = document.createElement("button");
-      attach.type = "button";
-      attach.className = "trow-attach";
-      attach.title = "添加到当前对话";
-      attach.setAttribute("aria-label", "添加到当前对话 " + n.name);
-      attach.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
-      attach.addEventListener("click", e => {
-        e.stopPropagation();
-        addFileAttachment({ path: n.path, name: n.name, size: n.size });
-        closeMentions();
-        $("#input").focus();
-      });
-      row.insertBefore(attach, row.querySelector('.trow-del'));
-      {
-        const open = document.createElement("button");
-        open.type = "button";
-        open.className = "trow-external";
-        open.title = n.dir ? "在文件管理器中打开" : "使用默认应用打开";
-        open.setAttribute("aria-label", open.title + " " + n.name);
-        open.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="M14 3h7v7M21 3l-9 9M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>';
-        open.addEventListener("click", e => { e.stopPropagation(); openFileExternally(n.path); });
-        row.insertBefore(open, row.querySelector('.trow-del'));
-      }
-      row.addEventListener("click", () => {
-        $$('.trow.selected', el).forEach(previous => { previous.classList.remove('selected'); previous.tabIndex = -1; });
-        row.classList.add('selected'); row.tabIndex = 0;
-        row.focus({ preventScroll: true });
-        S.selectedFile = n.path;
-        if (n.dir) {
-          const open = !S.expanded.has(n.path);
-          open ? S.expanded.add(n.path) : S.expanded.delete(n.path);
-          row.classList.toggle("open", open);
-          row.setAttribute("aria-expanded", String(open));
-          $$(".trow.selected", el).forEach(r => r.classList.remove("selected"));
-          row.classList.add("selected");
-          if (open && !kidsBuilt) { build(n.children || [], depth + 1, kid, n.path); kidsBuilt = true; }
-          const height = kid.hidden ? 0 : kid.getBoundingClientRect().height;
-          const opacity = kid.hidden ? 0 : Number(getComputedStyle(kid).opacity);
-          kid._animation?.cancel();
-          kid.hidden = false;
-          kid.inert = !open;
-          const finish = () => { kid.hidden = !open; kid.style.overflow = ""; kid._animation = null; };
-          if (matchMedia("(prefers-reduced-motion: reduce)").matches) { finish(); return; }
-          kid.style.overflow = "hidden";
-          kid._animation = kid.animate([
-            { height: height + "px", opacity },
-            { height: (open ? kid.scrollHeight : 0) + "px", opacity: open ? 1 : 0 },
-          ], { duration: 240, easing: "cubic-bezier(.22,1,.36,1)" });
-          kid._animation.onfinish = finish;
-        } else {
-          setPreview(n.path);
-        }
-      });
-      row.addEventListener('keydown', event => {
-        if (event.target !== row) return;
-        const rows = $$('.trow[data-path]', el).filter(item => !item.closest('.tree-kids[hidden], .tree-kids[inert]'));
-        const index = rows.indexOf(row);
-        let next;
-        if (event.key === 'ArrowDown') next = rows[index + 1];
-        else if (event.key === 'ArrowUp') next = rows[index - 1];
-        else if (event.key === 'Home') next = rows[0];
-        else if (event.key === 'End') next = rows.at(-1);
-        else if (event.key === 'Enter' || event.key === ' ') row.click();
-        else if (event.key === 'ArrowRight') {
-          if (n.dir && !S.expanded.has(n.path)) row.click();
-          else if (n.dir) next = $('.trow[data-path]', kid);
-        } else if (event.key === 'ArrowLeft') {
-          if (n.dir && S.expanded.has(n.path)) row.click();
-          else {
-            const parent = findParentDirPath(S.treeData.tree, n.path);
-            next = rows.find(item => item.dataset.path === parent);
-          }
-        } else return;
-        event.preventDefault();
-        if (next) { rows.forEach(item => { item.tabIndex = -1; }); next.tabIndex = 0; next.focus(); }
-      });
-      const del = $(".trow-del", row);
-      del.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!del.classList.contains("confirm")) {
-          del.classList.add("confirm");
-          del.title = "再次点击确认删除";
-          clearTimeout(row._delT);
-          row._delT = setTimeout(() => { del.classList.remove("confirm"); del.title = "删除"; }, 2600);
-          return;
-        }
-        clearTimeout(row._delT);
-        del.disabled = true;
-        const r = await window.halo.deleteEntry(n.path).catch((err) => ({ error: String(err?.message || err).replace(/^Error: /, "") }));
-        if (r?.error) { del.disabled = false; toast(r.error, "err"); return; }
-        toast("已删除 ✓", "ok");
-        const d = normSlashes(n.path);
-        if (S.previewFile && normSlashes(S.previewFile).startsWith(d)) { S.previewFile = null; fileEditor.detach(); $("#btnOpenFile").hidden = true; $("#pvMode").hidden = true; $("#pvName").textContent = "未选择文件"; $("#pvBody").innerHTML = previewEmpty(); }
-        if (S.selectedFile && normSlashes(S.selectedFile).startsWith(d)) S.selectedFile = null;
-        if (S.creating?.parent && normSlashes(S.creating.parent).startsWith(d)) S.creating = null;
-        await loadTree(true);
-      });
-      container.appendChild(row);
-      if (n.dir) {
-        // 空文件夹也构建子容器，便于行内新建
-        kid = document.createElement("div");
-        kid.className = "tree-kids";
-        kid.hidden = !S.expanded.has(n.path);
-        kid.inert = kid.hidden;
-        row.setAttribute("aria-expanded", String(!kid.hidden));
-        if (!kid.hidden) { build(n.children || [], depth + 1, kid, n.path); kidsBuilt = true; }
-        container.appendChild(kid);
-      }
-    }
-  };
-  build(S.treeData.tree, 0, el, null);
-  if (!$('.trow[tabindex="0"]', el)) { const first = $('.trow[data-path]', el); if (first) first.tabIndex = 0; }
-  if (S.treeData.truncated) {
-    const tip = document.createElement("div");
-    tip.className = "res-empty";
-    tip.textContent = "… 文件过多已截断";
-    el.appendChild(tip);
-  }
-}
-
-/* 新建文件/文件夹：行内输入，默认建在选中目录（或其父目录），否则建在根目录 */
-function startCreate(kind) {
-  if (!S.treeData) return toast("文件树未就绪", "err");
-  const selNode = S.selectedFile ? findNodeByPath(S.treeData.tree, S.selectedFile) : null;
-  let parent = null;
-  if (selNode?.dir) parent = selNode.path;
-  else if (selNode) parent = findParentDirPath(S.treeData.tree, selNode.path) ?? null;
-  S.creating = { parent, kind };
-  if (parent) S.expanded.add(parent);
-  renderTree();
-}
+const { loadTree, scheduleTreeRefresh, startCreate } = createFileTree({
+  $, $$, S, esc, fileIconFor, previewEmpty, fileEditor, toast,
+  setPreview, addFileAttachment, closeMentions, openFileExternally,
+  getPreviewProjectRevision: () => previewProjectRevision,
+  getPreviewVisibilityRequest: () => previewVisibilityRequest,
+});
 
 /* 预览支持的类型由 setPreview 内联判断（html/图片/md/文本） */
 
@@ -3435,7 +2886,7 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
     body.innerHTML = r?.data
       ? `<div class="md-view">${mdRender(r.data.content, r.data.path || p)}</div>`
       : `<div class="pv-empty"><p>无法读取：${esc(r?.error || "")}</p></div>`;
-  } else if (["html", "htm"].includes(ext) || ext === "htm") {
+  } else if (["html", "htm"].includes(ext)) {
     if (S.previewMode === "source") {
       // 源码模式：语法高亮 + 行号（HTML 源码可读）
       body.innerHTML = `<div class="file-view"><div class="fv-note">加载中…</div></div>`;
@@ -3970,7 +3421,7 @@ function openModal(id) {
 function closeModal(m) {
   const el = m || $(".modal.show");
   if (!el) return;
-  if (el.id === 'videoUsageModal') videoUsage?.close();
+  if (el.id === 'videoUsageModal') closeVideoUsage();
   if (el.id === 'digitalHumanModal') digitalHuman?.close();
   if (el.id === 'settingsModal') digitalHuman?.closeProfile();
   modalMotion.close(el);
@@ -4012,337 +3463,15 @@ function scrollDown(force = false) {
 /* ============================================================
    auth / login modal（与 pi CLI 共享 ~/.pi/agent/auth.json）
    ============================================================ */
-let authRows = [];
-let authFilter = "all"; // all | oauth | key
-const authPending = new Map(); // providerId -> pending api key (answer secret prompts)
-
-async function openAuthModal() {
-  authFilter = "all";
-  document.querySelectorAll("#authFilters .af-chip").forEach((x) =>
-    x.classList.toggle("active", x.dataset.af === "all"));
-  $("#authSearch").value = "";
-  openModal("authModal");
-  await renderAuthList();
-}
-
-async function renderAuthList() {
-  const list = $("#authList");
-  list.innerHTML = `<div class="model-empty">加载中…</div>`;
-  try {
-    authRows = (await window.halo.authProviders())?.data || [];
-  } catch (e) {
-    list.innerHTML = `<div class="model-empty">加载失败：${esc(String(e?.message || e))}</div>`;
-    return;
-  }
-  renderAuthRows();
-  loadAccountQuotas(); // 异步补齐每个账户的剩余额度
-}
-
-function renderAuthRows() {
-  const list = $("#authList");
-  const f = ($("#authSearch").value || "").trim().toLowerCase();
-  const rows = authRows
-    .filter((p) => authFilter === "all" || (authFilter === "oauth" ? p.canOAuth : p.canApiKey))
-    .filter((p) => !f || (p.name + p.id).toLowerCase().includes(f));
-  if (!rows.length) { list.innerHTML = `<div class="model-empty">没有匹配的供应商</div>`; return; }
-  list.innerHTML = rows.map((p) => {
-    const status = p.configured
-      ? `<span class="chat-badge auth-ok">✓ 已登录</span>`
-      : `<span class="chat-badge">未登录</span>`;
-    const actions = [
-      p.canOAuth ? `<button class="mini-btn" data-auth-oauth="${esc(p.id)}">${p.subscription ? "订阅登录" : "OAuth 登录"}</button>` : "",
-      p.canApiKey ? `<button class="mini-btn" data-auth-key="${esc(p.id)}">API Key</button>` : "",
-      p.hasStored && !p.currentId ? `<button class="mini-btn" data-acc-capture="${esc(p.id)}" title="把当前登录身份保存为一个账户，之后可一键切回">存为账户</button>` : "",
-      p.configured ? `<button class="mini-btn" data-auth-logout="${esc(p.id)}">登出</button>` : "",
-    ].filter(Boolean).join("");
-    const curId = p.currentId || p.activeId || null;
-    const acctsHtml = (p.accounts || []).length ? `<div class="auth-accts" data-acc-strip="${esc(p.id)}">
-      ${(p.accounts || []).map((a) => {
-        const on = a.id === curId;
-        const qt = formatQuotaShort(a.quota);
-        const tip = [on ? "当前使用中" : "点击切换使用该账户额度",
-          a.plan ? `订阅 ${a.plan}` : "", "双击重命名",
-          a.savedAt ? `保存于 ${relTime(new Date(a.savedAt).toISOString())}` : ""].filter(Boolean).join(" · ");
-        return `<span class="acc-chip${on ? " on" : ""}" data-acc-chip="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="${esc(tip)}">
-          <span class="acc-main"><i class="acc-dot"></i><span class="acc-label">${esc(a.label)}</span></span>
-          ${qt ? `<span class="acc-quota">${esc(qt)}</span>` : ""}
-          <button class="acc-x" data-acc-x="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="删除该账户（不影响其他账户）">×</button>
-        </span>`;
-      }).join("")}
-    </div>` : "";
-    return `<div class="auth-row" data-auth-row="${esc(p.id)}">
-      <div class="auth-name"><span>${esc(p.name)}</span>${status}</div>
-      <div class="auth-actions">${actions}</div>
-      ${acctsHtml}
-      <div class="auth-progress" data-auth-progress="${esc(p.id)}" hidden></div>
-      <div class="auth-keyrow" data-auth-keyrow="${esc(p.id)}" hidden>
-        <input type="password" placeholder="粘贴 API Key…" data-auth-input="${esc(p.id)}" />
-        <button class="mini-btn" data-auth-save="${esc(p.id)}">保存</button>
-      </div>
-    </div>`;
-  }).join("");
-}
-
-function onAuthListClick(e) {
-  const sel = e.target.closest("[data-auth-select]");
-  if (sel) { window.halo.authRespond(sel.dataset.authSelect); return; }
-  const sub = e.target.closest("[data-auth-prompt-submit]");
-  if (sub) {
-    const inp = $("[data-auth-prompt-input]", sub.closest(".auth-progress"));
-    window.halo.authRespond(inp?.value.trim() || "");
-    return;
-  }
-  if (e.target.closest("[data-auth-prompt-cancel]")) { window.halo.authCancel(); return; }
-  // 多账户（注意：acc-x 需先于 acc-chip 判断，× 按钮嵌在芯片内）
-  const accDel = e.target.closest("[data-acc-x]");
-  if (accDel) { removeAccount(accDel.dataset.accX, accDel.dataset.accId, accDel); return; }
-  const accChip = e.target.closest("[data-acc-chip]");
-  if (accChip) { switchAccount(accChip.dataset.accChip, accChip.dataset.accId); return; }
-  const accSave = e.target.closest("[data-acc-capture]");
-  if (accSave) { captureAccount(accSave.dataset.accCapture); return; }
-  const oauth = e.target.closest("[data-auth-oauth]");
-  if (oauth) { startAuthLogin(oauth.dataset.authOauth, "oauth"); return; }
-  const key = e.target.closest("[data-auth-key]");
-  if (key) {
-    const row = $(`[data-auth-keyrow="${CSS.escape(key.dataset.authKey)}"]`);
-    if (row) { row.hidden = !row.hidden; if (!row.hidden) $("[data-auth-input]", row)?.focus(); }
-    return;
-  }
-  const save = e.target.closest("[data-auth-save]");
-  if (save) { saveApiKey(save.dataset.authSave); return; }
-  const out = e.target.closest("[data-auth-logout]");
-  if (out) doLogout(out.dataset.authLogout);
-}
-
-async function startAuthLogin(providerId, type) {
-  const prog = $(`[data-auth-progress="${CSS.escape(providerId)}"]`);
-  if (prog) { prog.hidden = false; prog.dataset.phase = "start"; prog.textContent = "正在启动登录流程…"; }
-  const t0 = Date.now();
-  const tick = setInterval(() => {
-    const p2 = $(`[data-auth-progress="${CSS.escape(providerId)}"]`);
-    if (!p2 || p2.hidden || p2.dataset.phase !== "start") { clearInterval(tick); return; }
-    p2.textContent = `登录流程进行中… ${Math.floor((Date.now() - t0) / 1000)}s（若长时间无变化，请查看启动终端的 [auth] 日志）`;
-  }, 1000);
-  try {
-    await window.halo.authLogin(providerId, type);
-  } catch (_e) {
-    /* error already toasted via auth_event; refresh statuses */
-    renderAuthRows();
-    updateAuthSummary();
-  } finally {
-    clearInterval(tick);
-  }
-}
-
-async function saveApiKey(providerId) {
-  const inp = $(`[data-auth-input="${CSS.escape(providerId)}"]`);
-  const value = inp?.value.trim() || "";
-  if (!value) return toast("请先粘贴 API Key", "err");
-  authPending.set(providerId, value);
-  await window.halo.authLogin(providerId, "api_key").catch(() => {});
-  authPending.delete(providerId);
-  await renderAuthList();
-  updateAuthSummary();
-}
-
-async function doLogout(providerId) {
-  try {
-    await window.halo.authLogout(providerId);
-    toast("已登出", "ok");
-  } catch (e) {
-    toast(`登出失败：${e?.message || e}`, "err");
-  }
-  await renderAuthList(); // 重新拉取登录状态，避免徽章滞留
-  updateAuthSummary();
-  await loadModels();
-  await ensureModelAvailable();
-}
-
-/* ---------------- 多账户：保存 / 一键切换 / 删除 / 重命名 ----------------
-   账户身份保存在 ~/.pi/agent/halo-accounts.json；切换 = 把保存的凭据
-   写回 auth.json（与 pi CLI 共享），额度随账户一起切换。 */
-
-async function switchAccount(providerId, accountId) {
-  const strip = $(`[data-acc-strip="${CSS.escape(providerId)}"]`);
-  if (strip?.classList.contains("busy")) return;
-  strip?.classList.add("busy");
-  quotaRefresh.invalidate();
-  S.quota = { provider: providerId, data: null }; // 切换中先置空，避免闪烁旧账户额度
-  renderQuotaChip();
-  try {
-    const r = await window.halo.authAccountSwitch(providerId, accountId);
-    if (r?.ok) {
-      toast(`已切换账户：${r.data.label}`, "ok");
-      // 切换结果已带上新账户的额度：直接更新底部额度条，不显示旧账户的过期数据
-      if (r.data.quota) { S.quota = { provider: providerId, data: r.data.quota }; renderQuotaChip(); }
-    } else {
-      toast(`切换失败：${r?.error || "未知错误"}`, "err");
-      loadQuota(providerId, true); // 失败恢复：重新拉当前（未变）账户的额度
-    }
-  } catch (e) {
-    toast(`切换失败：${e?.message || e}`, "err");
-    loadQuota(providerId, true);
-  }
-  strip?.classList.remove("busy");
-  await renderAuthList();
-  updateAuthSummary();
-  await loadModels();
-  await ensureModelAvailable();
-}
-
-async function captureAccount(providerId) {
-  const r = await window.halo.authAccountCapture(providerId)
-    .catch((e) => ({ ok: false, error: e?.message || String(e) }));
-  if (r?.ok) {
-    toast(`已保存账户「${r.data.label}」`, "ok");
-    await renderAuthList();
-  } else {
-    toast(`保存失败：${r?.error || "未知错误"}`, "err");
-  }
-}
-
-function removeAccount(providerId, accountId, btn) {
-  const chip = btn.closest(".acc-chip");
-  if (!chip) return;
-  if (!chip.dataset.confirm) {
-    // 两步确认：第一次点 × 变为「确认?」，2.6s 内再点才真正删除
-    chip.dataset.confirm = "1";
-    chip.classList.add("confirm-del");
-    btn.textContent = "确认?";
-    setTimeout(() => {
-      if (chip.isConnected && chip.dataset.confirm) {
-        delete chip.dataset.confirm;
-        chip.classList.remove("confirm-del");
-        btn.textContent = "×";
-      }
-    }, CONFIRM_RESET_MS);
-    return;
-  }
-  window.halo.authAccountRemove(providerId, accountId).then(async (r) => {
-    if (r?.ok) { toast("已删除账户", "ok"); await renderAuthList(); }
-    else toast(`删除失败：${r?.error || "未知错误"}`, "err");
-  });
-}
-
-function beginAccountRename(chip) {
-  if ($(".acc-input", chip)) return;
-  const labelEl = $(".acc-label", chip);
-  if (!labelEl) return;
-  const old = labelEl.textContent;
-  const input = document.createElement("input");
-  input.className = "acc-input";
-  input.value = old;
-  labelEl.replaceWith(input);
-  input.focus();
-  input.select();
-  let done = false;
-  const commit = async (save) => {
-    if (done) return;
-    done = true;
-    const val = input.value.trim();
-    if (save && val && val !== old) {
-      const r = await window.halo.authAccountRename(chip.dataset.accChip, chip.dataset.accId, val).catch(() => null);
-      if (r?.ok) { // 同步本地缓存，避免重渲染回退旧名称
-        const acc = (authRows.find((x) => x.id === chip.dataset.accChip)?.accounts || []).find((a) => a.id === chip.dataset.accId);
-        if (acc) acc.label = val;
-      }
-    }
-    renderAuthRows(); // 内存数据重渲染，不重新拉取
-  };
-  input.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") { ev.preventDefault(); commit(true); }
-    else if (ev.key === "Escape") { ev.stopPropagation(); commit(false); }
-  });
-  input.addEventListener("blur", () => commit(true));
-}
-
-/* 拉取各供应商下每个账户的剩余额度，到达后合并进本地缓存并重绘芯片 */
-const accQuotaInFlight = new Set();
-function loadAccountQuotas() {
-  for (const p of authRows) {
-    if (!(p.accounts || []).length || accQuotaInFlight.has(p.id)) continue;
-    accQuotaInFlight.add(p.id);
-    window.halo.authAccountQuotas(p.id)
-      .then((r) => {
-        if (!r?.ok || !Array.isArray(r.data)) return;
-        const row = authRows.find((x) => x.id === p.id);
-        if (!row) return;
-        let changed = false;
-        for (const q of r.data) {
-          const acc = (row.accounts || []).find((a) => a.id === q.id);
-          if (acc && JSON.stringify(acc.quota) !== JSON.stringify(q.quota)) { acc.quota = q.quota; changed = true; }
-        }
-        if (changed) renderAuthRows();
-      })
-      .catch(() => {})
-      .finally(() => accQuotaInFlight.delete(p.id));
-  }
-}
-
-/* 登出/登录后保持当前对话模型可用：不可用则自动切换，全部不可用则提示登录 */
-async function ensureModelAvailable() {
-  const cur = S.state?.model;
-  const ok = cur && S.models.some((m) => m.provider === cur.provider && m.id === cur.id);
-  if (ok) return;
-  if (!S.models.length) { toast("所有模型均已登出，请先在登录配置里登录账号", "err"); return; }
-  const m = S.models[0];
-  const r = await window.halo.setModel(m.provider, m.id);
-  if (r?.ok) applyState(r.data);
-  if (cur) toast(`当前模型已不可用，已自动切换到 ${m.name}`, "ok");
-}
-
-async function onAuthEvent(ev) {
-  console.debug("[auth] renderer event:", ev.phase, ev.providerId);
-  const prog = $(`[data-auth-progress="${CSS.escape(ev.providerId)}"]`);
-  const show = (html) => { if (prog) { prog.hidden = false; prog.dataset.phase = "event"; prog.innerHTML = html; } };
-  if (ev.phase === "notify") {
-    const n = ev.event || {};
-    if (n.type === "auth_url") {
-      show(`浏览器已打开，请完成授权…<br><a href="${esc(n.url)}" target="_blank">${esc(n.url)}</a>`);
-      try { window.open(n.url, "_blank"); } catch {}
-    } else if (n.type === "device_code") {
-      show(`设备码：<b>${esc(n.userCode)}</b> · 正在打开 <a href="${esc(n.verificationUri)}" target="_blank">${esc(n.verificationUri)}</a>`);
-      try { window.open(n.verificationUri, "_blank"); } catch {}
-    } else if (n.type === "info" || n.type === "progress") {
-      show(esc(n.message || "…"));
-    }
-  } else if (ev.phase === "prompt") {
-    const p = ev.prompt || {};
-    const inputHtml = `<span class="auth-inline-input"><input data-auth-prompt-input placeholder="${esc(p.placeholder || "")}" /></span> <button class="mini-btn" data-auth-prompt-submit>提交</button> <button class="mini-btn" data-auth-prompt-cancel>取消</button>`;
-    if (p.type === "secret" || p.type === "text") {
-      const pending = authPending.get(ev.providerId);
-      if (pending !== undefined) { window.halo.authRespond(pending); show("已提交，正在验证…"); return; }
-      show(`${esc(p.message || "请输入：")}<br>${inputHtml}`);
-    } else if (p.type === "manual_code") {
-      show(`${esc(p.message || "请在浏览器完成登录后，粘贴授权码或回调 URL：")}<br>${inputHtml}`);
-    } else if (p.type === "select") {
-      show(`${esc(p.message || "请选择：")}<br>` + (p.options || []).map((o) => `<button class="mini-btn" data-auth-select="${esc(o.id)}">${esc(o.label)}</button>`).join(" "));
-    }
-  } else if (ev.phase === "done") {
-    toast(`登录成功 ✓（${ev.providerId}）`, "ok");
-    if (prog) prog.hidden = true;
-    await renderAuthList();
-    updateAuthSummary();
-    await loadModels();
-    await ensureModelAvailable();
-    if (S.state?.model?.provider === ev.providerId) {
-      quotaRefresh.invalidate();
-      void loadQuota(ev.providerId, true);
-    }
-  } else if (ev.phase === "error") {
-    toast(`登录失败：${ev.error}`, "err");
-    if (prog) prog.hidden = true;
-  }
-}
-
-/* 登录状态仅用于 authBtn 的 tooltip（右侧聊天框已显示模型信息） */
-async function updateAuthSummary() {
-  try {
-    const rows = ((await window.halo.authProviders())?.data) || [];
-    const n = rows.filter((r) => r.configured).length;
-    $("#authBtn").title = n ? `登录配置 · 已登录 ${n} 个供应商` : "登录配置";
-  } catch {}
-}
+const {
+  setAuthFilter, openAuthModal, renderAuthRows,
+  onAuthListClick, saveApiKey, beginAccountRename, onAuthEvent, updateAuthSummary,
+} = createAuthModal({
+  $, S, esc, formatQuotaShort, toast, openModal,
+  relTime: (iso) => relTime(iso),
+  quotaRefresh, renderQuotaChip, loadQuota, loadModels, applyState,
+  confirmResetMs: CONFIRM_RESET_MS,
+});
 
 /* ============================================================
    settings · 插件与技能（pi 包生态：搜索 / 安装 / 卸载 / 启用停用）
@@ -4427,247 +3556,14 @@ function syncPkgTab() {
   else if (!inst) loadMarket(1);
   else renderInstalled(); // 用当前搜索词过滤已装列表
 }
-let builtinItems = null;
-let builtinRequest = 0;
-let builtinSaving = false;
-function renderBuiltin() {
-  const box = $('#pkgBuiltin');
-  if (!builtinItems) return;
-  const query = (S.pkgQuery || '').toLocaleLowerCase();
-  const items = builtinItems.filter(item => `${item.name} ${item.title} ${item.description}`.toLocaleLowerCase().includes(query));
-  box.innerHTML = items.length ? items.map(item => `<div class="pkg-row${item.enabled ? '' : ' off'}">
-    <div class="pkg-main"><span class="pkg-name">${esc(item.title)}</span><span class="pkg-type t-skill">内置技能</span>
-    <div class="pkg-installed-desc">${esc(item.description)}</div><span class="pkg-kind">${esc(item.name)}</span></div>
-    <div class="pkg-ops"><button type="button" class="ext-switch${item.enabled ? ' on' : ''}" role="switch" aria-checked="${!!item.enabled}" aria-label="${esc(item.title)}" title="${item.enabled ? '关闭' : '开启'} ${esc(item.title)}" data-builtin-name="${esc(item.name)}" ${builtinSaving ? 'disabled' : ''}></button></div>
-    </div>`).join('') : '<div class="pkg-empty">没有匹配的内置技能</div>';
-}
-async function onBuiltinClick(event) {
-  const button = event.target.closest('[data-builtin-name]');
-  if (!button || builtinSaving) return;
-  const item = builtinItems?.find(row => row.name === button.dataset.builtinName);
-  if (!item) return;
-  builtinSaving = true;
-  ++builtinRequest; // Older catalog reads must not overwrite a saved switch.
-  renderBuiltin();
-  try {
-    const result = await window.halo.pkgBuiltinToggle(item.name, !item.enabled);
-    if (!result?.ok || !Array.isArray(result.data)) throw Error(result?.error || '保存失败');
-    builtinItems = result.data;
-    showPending();
-  } catch (error) {
-    toast(`内置技能设置失败：${error?.message || '保存失败'}`, 'err');
-  } finally {
-    builtinSaving = false;
-    renderBuiltin();
-  }
-}
-async function loadBuiltin() {
-  if (builtinSaving) return;
-  const request = ++builtinRequest;
-  if (builtinItems) renderBuiltin();
-  else $('#pkgBuiltin').innerHTML = '<div class="pkg-loading" role="status">读取内置技能…</div>';
-  try {
-    const result = await window.halo.pkgBuiltin();
-    if (request !== builtinRequest) return;
-    if (!result?.ok || !Array.isArray(result.data)) throw Error(result?.error || '读取失败');
-    builtinItems = result.data;
-    renderBuiltin();
-  } catch {
-    if (request !== builtinRequest) return;
-    if (!builtinItems) {
-      $('#pkgBuiltin').innerHTML = '<div class="pkg-empty" role="status">无法读取内置技能，请重新打开此列表</div>';
-    }
-  }
-}
-let selectedModelProvider = "";
-async function loadDefaultModels() {
-  const list = $("#defModelList");
-  if (!list) return;
-  const manage = $("#settingsAuth");
-  list.innerHTML = '<div class="model-provider-column"><nav class="model-providers" aria-label="模型供应商"></nav><div class="model-provider-actions"></div></div><div class="provider-models"></div>';
-  list.querySelector('.model-provider-actions').appendChild(manage);
-  const nav=list.querySelector('.model-providers'),panel=list.querySelector('.provider-models');
-  panel.innerHTML = `<div class="pkg-empty">读取模型列表…</div>`;
-  const [mr, dr] = await Promise.all([window.halo.listModels(), window.halo.defaultModelGet()]);
-  const models = (mr?.data || []).filter((m) => !m.error);
-  let cur = dr?.data || "";
-  if (!models.length) {
-    panel.innerHTML = `<div class="pkg-empty">尚未发现可用模型，请先管理登录账号</div>`;
-    return;
-  }
-  const groups = new Map();
-  for (const m of models) {
-    if (!groups.has(m.provider)) groups.set(m.provider, []);
-    groups.get(m.provider).push(m);
-  }
-
-  if(!groups.has(selectedModelProvider)) selectedModelProvider=groups.has(cur.split('/')[0])?cur.split('/')[0]:groups.keys().next().value;
-  const buttons=new Map();
-  const renderProvider=prov=>{
-    selectedModelProvider=prov;
-    for(const [id,b] of buttons){b.classList.toggle('on',id===prov);b.setAttribute('aria-pressed',String(id===prov));}
-    panel.replaceChildren();panel.scrollTop=0;
-    const ms=groups.get(prov);
-    for (const m of ms) {
-      const key = m.provider + "/" + m.id;
-      const isCur = cur === key;
-      const row = document.createElement("button");
-      row.type="button";
-      row.className = "agent-row" + (isCur ? " on" : "");
-      row.dataset.key = key;
-      row.innerHTML = `
-        <div class="pkg-main">
-          <span class="pkg-name">${esc(m.name)}</span>
-          <span class="agent-desc">${esc(m.provider)}/${esc(m.id)}${m.reasoning ? " · reasoning" : ""} · ${fmtTokens(m.contextWindow)}</span>
-        </div>
-        <div class="pkg-ops"><span class="agent-cur">默认</span></div>`;
-      row.addEventListener("click", async () => {
-        const r = await window.halo.defaultModelSet(key);
-        if (r?.ok) {
-          cur=key;
-          list.querySelectorAll(".agent-row").forEach((x) => x.classList.toggle("on", x === row));
-          toast(`默认模型已设置：${m.name}`, "ok");
-        } else toast(`设置失败：${r?.error || ""}`, "err");
-      });
-      panel.appendChild(row);
-    }
-  };
-  for(const [prov,ms] of groups){
-    const b=document.createElement('button');b.type='button';b.className='model-provider';b.title=prov;
-    const name=document.createElement('span');name.textContent=prov;
-    const count=document.createElement('small');count.textContent=ms.length;
-    b.append(name,count);b.onclick=()=>renderProvider(prov);buttons.set(prov,b);nav.appendChild(b);
-  }
-  renderProvider(selectedModelProvider);
-}
+const {
+  renderBuiltin, onBuiltinClick, loadBuiltin, loadDefaultModels,
+} = createSettingsModels({ $, S, esc, fmtTokens, toast, showPending });
 
 /* ---- 用量统计 ---- */
-async function openVideoUsage() {
-  videoUsage ||= initVideoHistory({ body: $('#videoUsageBody'), api: window.halo, open: () => openModal('videoUsageModal') });
-  await videoUsage.open();
-}
-let usageDetailRequest = 0;
-async function openUsageDetails() {
-  openModal("usageDetailModal");
-  const seq = ++usageDetailRequest;
-  const body = $("#usageDetailBody");
-  body.innerHTML = '<div class="model-empty">正在统计本地会话…</div>';
-  const result = await window.halo.usageSummary(36500).catch(() => null);
-  if (seq !== usageDetailRequest) return;
-  if (!result?.ok) { body.innerHTML = '<div class="model-empty">统计失败，请点击刷新重试</div>'; return; }
-  const d = result.data, today = d.today || {}, rows = d.sessionDetails || [];
-  body.innerHTML = '<div class="usage-summary-heading"><b>今日用量</b><span>'+esc(today.date || '')+'</span></div><div class="usage-cards">' +
-    '<div class="usage-card"><small>Token</small><b>'+fmtTokens(today.totalTokens || 0)+'</b></div>' +
-    '<div class="usage-card" title="按当前模型单价估算；订阅模型显示等效价格，并非实际扣款"><small>预估费用 · USD</small><b>'+fmtUsageCost(today)+'</b></div></div>' +
-    '<div class="usage-history-heading"><b>历史记录 <span>'+rows.length+'</span></b><span>累计预估 <strong>'+fmtUsageCost(d.totals)+'</strong></span></div><div id="usageSessionRows"></div>';
-  const list = $("#usageSessionRows");
-  if (!rows.length) list.textContent = "暂无用量记录";
-  for (const r of rows) {
-    const row = document.createElement("div"); row.className = "usage-session-row";
-    row.innerHTML = '<div><b></b><small></small></div><div class="usage-session-numbers"><strong>'+fmtUsageCost(r)+'</strong><small>'+fmtTokens(r.totalTokens || 0)+' Token</small></div>';
-    $("b", row).textContent = r.name;
-    $("b", row).title = r.name;
-    $("small", row).textContent = (r.cwd.split(/[\\/]/).pop() || "未知项目") + " · " + new Date(r.modified).toLocaleDateString();
-    row.title = "输入 " + r.input + " · 输出 " + r.output + " · 缓存 " + (r.cacheRead+r.cacheWrite);
-    list.appendChild(row);
-  }
-}
-
-function fmtCost(n) {
-  if (!n) return "$0";
-  if (n >= 100) return "$" + n.toFixed(0);
-  if (n >= 1) return "$" + n.toFixed(2);
-  return "$" + n.toFixed(4);
-}
-function fmtUsageCost(usage) {
-  const priced = fmtCost(usage?.cost || 0);
-  if (!usage?.unpriced) return priced;
-  return usage.cost > 0 ? `${priced} · 部分未定价` : '价格未提供';
-}
-async function loadUsage(force = false) {
-  const box = $("#usageContent");
-  if (!box) return;
-  const cached = S.usageCache.has(S.usageDays);
-  if (cached && !force) { renderUsage(S.usageCache.get(S.usageDays)); return; }
-  if (!cached) {
-    // 首次查看该范围：占位符居中（外层高度已固定，不会坍塌）
-    box.innerHTML = `<div class="set-soon">正在扫描会话记录…</div>`;
-  } else {
-    // 已有内容：保留旧数据只变暗，扫完后静默替换，不清空
-    box.classList.add("refreshing");
-  }
-  const r = await window.halo.usageSummary(S.usageDays).catch(() => null);
-  box.classList.remove("refreshing");
-  if (!r?.ok) {
-    if (cached) { toast(`用量刷新失败：${r?.error || "未知错误"}`, "err"); renderUsage(S.usageCache.get(S.usageDays)); }
-    else box.innerHTML = `<div class="set-soon">统计失败：${esc(r?.error || "未知错误")}</div>`;
-    return;
-  }
-  S.usageCache.set(S.usageDays, r.data);
-  renderUsage(r.data);
-}
-function renderUsage(d) {
-  const box = $("#usageContent");
-  if (!box) return;
-  const t = d.totals || {};
-  const range = S.usageDays;
-
-  /* 日维度柱状图：范围内日期连续填充，无数据的天高度为 0 */
-  const dayMap = new Map((d.daily || []).map((x) => [x.date, x]));
-  const days = [];
-  for (let i = range - 1; i >= 0; i--) {
-    const dt = new Date(Date.now() - i * 86400000);
-    const key = dt.toISOString().slice(0, 10);
-    days.push({ key, label: `${dt.getMonth() + 1}/${dt.getDate()}`, ...(dayMap.get(key) || { calls: 0, tokens: 0, cost: 0, totalTokens: 0 }) });
-  }
-  const maxDay = Math.max(...days.map((x) => x.totalTokens || 0), 1);
-  const chart = days.map((x) => {
-    const label = `${x.label} · ${fmtTokens(x.totalTokens)} Token · ${fmtUsageCost(x)} · ${x.calls} 次`;
-    return `<div class="usage-day" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(label)}"><i style="height:${(x.totalTokens / maxDay) * 100}%" class="${x.totalTokens ? "" : "zero"}"></i></div>`;
-  }).join("");
-  const parts = [["输入", t.input, "input"], ["输出", t.output, "output"], ["缓存读取", t.cacheRead, "read"], ["缓存写入", t.cacheWrite, "write"]];
-  const partTotal = parts.reduce((sum, [, value]) => sum + (value || 0), 0);
-  const composition = parts.map(([label, value, type]) => `<div class="usage-token-part"><span><i class="usage-swatch ${type}"></i>${label}</span><b>${fmtTokens(value)}</b></div>`).join("");
-  const compositionBar = parts.map(([label, value, type]) => `<i class="${type}" style="width:${partTotal ? (value || 0) / partTotal * 100 : 0}%" title="${label} ${fmtTokens(value)}"></i>`).join("");
-
-  /* 模型排行 */
-  const models = [...(d.models || [])].sort((a, b) => (b.totalTokens || 0) - (a.totalTokens || 0));
-  const modelTotal = models.reduce((sum, m) => sum + (m.totalTokens || 0), 0);
-  const modelRows = models.map((m) => {
-    const share = modelTotal ? (m.totalTokens || 0) / modelTotal * 100 : 0;
-    return `<tr><td><b title="${esc(m.key)}">${esc(m.key.split("/").slice(1).join("/") || m.key)}</b><small>${esc(m.key.split("/")[0])}</small></td>
-      <td>${(m.calls || 0).toLocaleString()}</td><td title="输入 ${fmtTokens(m.input)} · 输出 ${fmtTokens(m.output)} · 缓存 ${fmtTokens((m.cacheRead || 0) + (m.cacheWrite || 0))}">${fmtTokens(m.totalTokens)}</td>
-      <td><span class="usage-share">${share.toFixed(1)}%<i><em style="width:${share}%"></em></i></span></td><td>${fmtUsageCost(m)}</td></tr>`;
-  }).join("");
-
-  /* 项目分布 */
-  const projRows = (d.projects || []).map((p) => {
-    const name = p.cwd.split(/[\\/]/).filter(Boolean).pop() || p.cwd;
-    return `<div class="usage-project"><span title="${esc(p.cwd)}">${esc(name)}</span>
-      <b>${fmtTokens(p.totalTokens)} <small>Token</small></b><b>${fmtUsageCost(p)}</b></div>`;
-  }).join("");
-
-  box.innerHTML = `
-    <div class="usage-overview">
-      <div class="usage-metric" title="按当前模型单价估算；订阅模型显示等效价格，并非实际扣款"><span>预估费用 <small>USD</small></span><b>${fmtUsageCost(t)}</b></div>
-      <div class="usage-metric"><span>总 Token</span><b>${fmtTokens(t.totalTokens)}</b></div>
-      <div class="usage-metric"><span>调用次数</span><b>${(t.calls || 0).toLocaleString()}</b></div>
-      <div class="usage-metric"><span>会话数</span><b>${(d.sessions || 0).toLocaleString()}</b></div>
-    </div>
-    <section class="usage-section">
-      <div class="usage-section-head"><h4>用量趋势</h4><span>每日 Token · 近 ${range} 天</span></div>
-      <div class="usage-plot"><div class="usage-scale"><span>${fmtTokens(maxDay === 1 ? 0 : maxDay)}</span><span>${fmtTokens(maxDay === 1 ? 0 : maxDay / 2)}</span><span>0</span></div><div class="usage-bars">${chart}</div></div>
-      <div class="usage-dates"><span>${days[0]?.label || ""}</span><span>${days[Math.floor(range / 2)]?.label || ""}</span><span>${days[range - 1]?.label || ""}</span></div>
-      ${t.totalTokens ? "" : '<p class="usage-empty-note">此时间范围暂无用量记录</p>'}
-      <div class="usage-composition"><div class="usage-composition-bar">${compositionBar}</div><div class="usage-token-parts">${composition}</div></div>
-    </section>
-    <section class="usage-section usage-models">
-      <div class="usage-section-head"><h4>模型用量 <small>${models.length}</small></h4><span>按 Token 排序</span></div>
-      ${modelRows ? `<div class="usage-table-scroll"><table class="usage-table"><thead><tr><th>模型</th><th>调用</th><th>Token</th><th>占比</th><th>预估费用</th></tr></thead><tbody>${modelRows}</tbody></table></div>` : '<p class="usage-empty-note">此时间范围暂无模型调用</p>'}
-    </section>
-    ${projRows ? `<section class="usage-section"><div class="usage-section-head"><h4>项目分布</h4><span>${d.projects.length} 个项目</span></div>${projRows}</section>` : ""}
-    `;
-}
+const {
+  openVideoUsage, closeVideoUsage, openUsageDetails, loadUsage,
+} = createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory });
 async function loadInstalled() {
   const box = $("#pkgInstalled");
   box.innerHTML = `<div class="pkg-empty">读取中…</div>`;

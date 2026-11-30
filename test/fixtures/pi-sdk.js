@@ -57,6 +57,7 @@ exports.initTheme = () => {};
 exports.getAgentDir = agentDir;
 exports.SessionManager = SessionManager;
 exports.ModelRuntime = { create: async () => ({
+  registerProvider: () => {},
   getModel: (provider, id) => models.find(model => model.provider === provider && model.id === id),
   getAvailable: async () => models, getAvailableSnapshot: () => models,
   getProviders: () => [], refresh: async () => {}, checkAuth: async () => true,

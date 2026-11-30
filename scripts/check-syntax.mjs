@@ -24,7 +24,7 @@ walk(ROOT);
 
 let failed = 0;
 let next = 0;
-await Promise.all(Array.from({length:Math.min(4,availableParallelism())},async()=>{
+await Promise.all(Array.from({length:Math.min(8,availableParallelism())},async()=>{
   while (next < files.length) {
     const f=files[next++];
     try {

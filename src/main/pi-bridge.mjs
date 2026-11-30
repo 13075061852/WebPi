@@ -5,12 +5,12 @@
  * sessions tree / compaction / message queueing — discovered exactly like the CLI.
  */
 
-import { pathToFileURL, fileURLToPath } from "node:url";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
-import crypto from "node:crypto";
 import { serverTools } from './server-tools.mjs';
+import { registerNaiveProvider } from './naive-provider.mjs';
 import { promoteQueuedMessage, removeQueuedMessage } from './queue-promotion.mjs';
 import { startCompactionQueue } from './compaction-queue.mjs';
 import { OutputRate } from '../shared/output-rate.mjs';
@@ -27,287 +27,22 @@ import { previewControlTool } from './preview-control.mjs';
 import { desktopControlTool } from './desktop-control.mjs';
 import { UsageSessionReader } from "./usage-session-reader.mjs";
 import { usageSummary } from "./usage-summary.mjs";
-import { resolvePiEntry } from "./pi-runtime.mjs";
-import { quotaAuthError, quotaAuthExpired, quotaFailure, quotaResponseError } from './quota-auth.mjs';
+import { quotaAuthError, quotaFailure } from './quota-auth.mjs';
 import { resolveSessionFile } from './session-files.mjs';
-
-/* ------------------------------------------------------------------ */
-/* load the Pi version bundled and tested with this app                */
-/* ------------------------------------------------------------------ */
+import { loadPi as loadPiModule } from "./pi-loader.mjs";
+import { scanAgents } from "./agent-scanner.mjs";
+import { HaloStore } from "./halo-store.mjs";
+import { HaloAuthVault } from "./auth-vault.mjs";
+import { quotaKindFor, fetchProviderQuota } from "./quota-providers.mjs";
+import { createLogger } from "./logger.mjs";
 
 let pi = null;
 export async function loadPi() {
-  if (!pi) {
-    pi = await import(pathToFileURL(resolvePiEntry()).href);
-    pi.initTheme?.("dark", false);
-  }
+  pi = await loadPiModule();
   return pi;
 }
-
-/* ------------------------------------------------------------------ */
-/* 智能体（agent）扫描：用户级 / 项目级 *.md（frontmatter + 系统提示） */
-/* ------------------------------------------------------------------ */
-
-const listAgentFiles = (dir, out, scope, depth = 0) => {
-  if (depth > 3) return;
-  let entries = [];
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) listAgentFiles(full, out, scope, depth + 1);
-    else if (e.isFile() && e.name.endsWith(".md") && !e.name.endsWith(".chain.md")) out.push({ file: full, scope });
-  }
-};
-
-export async function scanAgents(cwd) {
-  const { getAgentDir } = await loadPi();
-  const roots = [
-    { dir: path.join(getAgentDir(), "extensions", "subagent", "agents"), scope: "builtin" },
-    { dir: path.join(getAgentDir(), "agents"), scope: "user" },
-    { dir: path.join(cwd || process.cwd(), ".pi", "agents"), scope: "project" },
-    { dir: path.join(cwd || process.cwd(), ".agents"), scope: "project" },
-  ];
-  const files = [];
-  for (const r of roots) listAgentFiles(r.dir, files, r.scope);
-  const out = [];
-  for (const { file, scope } of files) {
-    try {
-      const raw = fs.readFileSync(file, "utf8");
-      const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-      const fm = fmMatch ? fmMatch[1] : "";
-      const name = ((fm.match(/^name:\s*(.+)$/m) || [])[1] || "").trim().replace(/^"|"$/g, "") || path.basename(file, ".md");
-      const desc = ((fm.match(/^description:\s*(.+)$/m) || [])[1] || "").trim().replace(/^"|"$/g, "");
-      // runner.type 非 pi 的是外部 CLI 子运行器（codex/claude 等），不能作为默认人设，跳过
-      const runnerBlock = fm.match(/^runner:\s*\r?\n((?:[ \t]+.*\r?\n?)+)/m);
-      const runnerType = runnerBlock ? (((runnerBlock[1].match(/type:\s*(\S+)/) || [])[1]) || "") : "";
-      if (runnerType && runnerType !== "pi") continue;
-      const prompt = (fmMatch ? raw.slice(fmMatch[0].length) : raw).trim();
-      if (!prompt) continue;
-      out.push({ name, desc, scope, path: file, prompt });
-    } catch {}
-  }
-  // 同名去重：后扫的优先级高（项目级覆盖用户级）
-  const byName = new Map();
-  for (const a of out) byName.set(a.name, a);
-  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/* ------------------------------------------------------------------ */
-/* app settings (small JSON store in userData)                         */
-/* ------------------------------------------------------------------ */
-
-export class HaloStore {
-  #saveTimer = null;
-  constructor(file) {
-    this.file = file;
-    this.data = { cwd: null, modelKey: null, thinkingLevel: null, splashed: false };
-    try {
-      Object.assign(this.data, JSON.parse(fs.readFileSync(file, "utf8")));
-    } catch {}
-  }
-  save() {
-    clearTimeout(this.#saveTimer);
-    this.#saveTimer = null;
-    try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      // 原子写：先写 tmp 再 rename，崩溃/断电不会留下半截文件
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
-      return true;
-    } catch { return false; }
-  }
-  saveSoon() {
-    // Batch assistant/tool metadata during a turn. Critical settings, device
-    // identity and settled turns still use the synchronous durability boundary.
-    this.#saveTimer ||= setTimeout(() => this.save(), 250);
-    this.#saveTimer.unref?.();
-  }
-  flush() { return this.#saveTimer ? this.save() : true; }
-  set(k, v, { defer = false } = {}) {
-    this.data[k] = v;
-    if (defer) this.saveSoon();
-    else this.save();
-  }
-  getDeviceId() {
-    const previous = this.data.deviceId;
-    if (typeof previous === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(previous)) return previous;
-    this.data.deviceId = crypto.randomUUID();
-    if (!this.save()) {
-      this.data.deviceId = previous;
-      throw new Error('无法保存登录设备标识，请检查应用配置目录是否可写');
-    }
-    return this.data.deviceId;
-  }
-}
-
-/* ------------------------------------------------------------------ */
-/* 多账户凭据保管库（~/.pi/agent/halo-accounts.json）                    */
-/* 每个供应商可保存多个登录身份；「切换账户」= 把保存的凭据写回          */
-/* auth.json（走 pi 的文件锁写入路径）+ 刷新模型快照，与 pi CLI 完全互通 */
-/* ------------------------------------------------------------------ */
-
-export class HaloAuthVault {
-  /** @param seal  (plaintext:string) => encrypted string|null（来自主进程 safeStorage）
-   *  @param unseal (encrypted:string) => plaintext string|null；两者缺省 = 明文存储（回退） */
-  constructor(file = path.join(os.homedir(), ".pi", "agent", "halo-accounts.json"), seal = null, unseal = null) {
-    this.file = file;
-    this.seal = seal;
-    this.unseal = unseal;
-    this.data = { version: 1, active: {}, accounts: {} };
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (raw && typeof raw === "object") {
-        if (raw.active && typeof raw.active === "object") this.data.active = raw.active;
-        if (raw.accounts && typeof raw.accounts === "object") {
-          this.data.accounts = {};
-          for (const [k, arr] of Object.entries(raw.accounts)) {
-            this.data.accounts[k] = Array.isArray(arr) ? arr.map((a) => this.#decEntry(a)) : arr;
-          }
-        }
-      }
-    } catch {}
-  }
-
-  /* 落盘前加密 credential（内存中保持明文，与 auth.json 同生命周期） */
-  #encEntry(entry) {
-    const c = entry?.credential;
-    if (!c || typeof c !== "object" || c.__enc || !this.seal) return entry;
-    const sealed = this.seal(JSON.stringify(c));
-    return sealed ? { ...entry, credential: { __enc: "v1", data: sealed } } : entry;
-  }
-
-  /* 读入时解密；解密失败（密钥环境变化）则标记凭据丢失，避免把密文当明文写回 auth.json */
-  #decEntry(entry) {
-    const c = entry?.credential;
-    if (c && c.__enc === "v1" && this.unseal) {
-      try {
-        const plain = JSON.parse(this.unseal(String(c.data)) || "null");
-        if (plain && typeof plain === "object") return { ...entry, credential: plain };
-      } catch {}
-      return { ...entry, credential: null, credentialLost: true };
-    }
-    return entry;
-  }
-
-  save() {
-    try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const out = { ...this.data, accounts: {} };
-      for (const [k, arr] of Object.entries(this.data.accounts)) {
-        out.accounts[k] = Array.isArray(arr) ? arr.map((a) => this.#encEntry(a)) : arr;
-      }
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(out, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
-    } catch {}
-  }
-
-  list(providerId) {
-    return Array.isArray(this.data.accounts[providerId]) ? this.data.accounts[providerId] : [];
-  }
-
-  find(providerId, accountId) {
-    return this.list(providerId).find((a) => a.id === accountId) || null;
-  }
-
-  /** 保存/更新一个账户（同身份去重：oauth 优先按 accountId，其次令牌指纹） */
-  upsert(providerId, credential, label) {
-    if (!credential || !credential.type) return null;
-    const fp = HaloAuthVault.fingerprint(credential);
-    if (!fp) return null;
-    const meta = HaloAuthVault.jwtMeta(credential);
-    const accounts = (this.data.accounts[providerId] = this.list(providerId));
-    let entry = accounts.find((a) => a.fingerprint === fp) || null;
-    if (!entry && credential.type === "oauth" && credential.accountId) {
-      entry = accounts.find((a) => a.credential?.type === "oauth" && a.credential?.accountId === credential.accountId) || null;
-      if (entry) entry.fingerprint = fp;
-    }
-    if (entry) {
-      entry.credential = credential; // 令牌可能已刷新，始终保留最新
-      entry.savedAt = Date.now();
-      if (label) { entry.label = String(label); entry.userNamed = true; }
-      if (meta?.email) entry.email = meta.email;
-      if (meta?.plan) entry.plan = meta.plan;
-      if (!entry.userNamed && meta?.email) entry.label = meta.email; // 默认名升级为邮箱
-    } else {
-      entry = {
-        id: `acc_${crypto.randomBytes(5).toString("hex")}`,
-        label: String(label || meta?.email || HaloAuthVault.defaultLabel(credential)),
-        type: credential.type,
-        fingerprint: fp,
-        savedAt: Date.now(),
-        email: meta?.email || null,
-        plan: meta?.plan || null,
-        credential,
-      };
-      accounts.push(entry);
-    }
-    this.data.active[providerId] = entry.id;
-    this.save();
-    return entry;
-  }
-
-  remove(providerId, accountId) {
-    const accounts = this.list(providerId);
-    const idx = accounts.findIndex((a) => a.id === accountId);
-    if (idx < 0) return false;
-    accounts.splice(idx, 1);
-    if (!accounts.length) delete this.data.accounts[providerId];
-    if (this.data.active[providerId] === accountId) delete this.data.active[providerId];
-    this.save();
-    return true;
-  }
-
-  rename(providerId, accountId, label) {
-    const entry = this.find(providerId, accountId);
-    if (!entry) return false;
-    entry.label = String(label || "").trim() || entry.label;
-    entry.userNamed = true; // 用户自定义名：后续不再被邮箱自动覆盖
-    this.save();
-    return true;
-  }
-
-  setActive(providerId, accountId) {
-    this.data.active[providerId] = accountId;
-    this.save();
-  }
-
-  /** 凭据指纹：oauth 优先用 accountId（刷新令牌轮换后身份仍稳定） */
-  static fingerprint(credential) {
-    try {
-      const base = credential.type === "oauth"
-        ? (credential.accountId ? `aid:${credential.accountId}` : `t:${credential.refresh || ""}|${credential.access || ""}`)
-        : `k:${credential.key || ""}|env:${JSON.stringify(credential.env || {})}`;
-      return crypto.createHash("sha256").update(`${credential.type}::${base}`).digest("hex").slice(0, 16);
-    } catch { return null; }
-  }
-
-  /** 从 OAuth access token（JWT）本地解码账号元信息（邮箱 / 订阅类型），不联网 */
-  static jwtMeta(credential) {
-    try {
-      if (credential?.type !== "oauth" || typeof credential.access !== "string") return null;
-      const b64 = credential.access.split(".")[1];
-      if (!b64) return null;
-      const payload = JSON.parse(Buffer.from(b64.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"));
-      const auth = payload?.["https://api.openai.com/auth"] || {};
-      const profile = payload?.["https://api.openai.com/profile"] || {};
-      const email = String(profile.email || payload.email || "").trim() || null;
-      const plan = String(auth.chatgpt_plan_type || "").trim() || null;
-      return { email, plan };
-    } catch { return null; }
-  }
-
-  static defaultLabel(credential) {
-    if (credential.type === "oauth") {
-      const aid = credential.accountId ? String(credential.accountId) : "";
-      return aid ? `OAuth · ${aid.slice(0, 8)}` : `OAuth · ${HaloAuthVault.fingerprint(credential)?.slice(0, 6) || "?"}`;
-    }
-    const k = String(credential.key || "");
-    return k.length > 12 ? `Key · ${k.slice(0, 6)}…${k.slice(-4)}` : `Key · ${HaloAuthVault.fingerprint(credential)?.slice(0, 6) || "?"}`;
-  }
-}
-
+export { scanAgents, HaloStore, HaloAuthVault };
+const log = createLogger("bridge");
 /* ------------------------------------------------------------------ */
 /* the bridge                                                          */
 /* ------------------------------------------------------------------ */
@@ -450,6 +185,7 @@ async _doStart() {
       // The SDK restores built-in, custom and persisted remote models offline.
       // Catalog requests and expired-token refreshes must not gate first use.
       this.modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
+      registerNaiveProvider(this.modelRuntime);
     }
 
     // 初始会话：恢复本项目 lastSession（若有），否则全新会话
@@ -460,7 +196,7 @@ async _doStart() {
       try {
         ctx = await this.#ensureSession(last);
       } catch (e) {
-        console.error("[halo] restore project lastSession failed:", last, e);
+        log.error("[halo] restore project lastSession failed:", last, e);
       }
     }
     if (!ctx) ctx = await this.#ensureFresh();
@@ -975,6 +711,9 @@ async _doStart() {
           },
         },
       });
+      // Each session owns a separate runtime and needs the same provider definition
+      // as the login/model picker runtime to resolve its stored credentials.
+      registerNaiveProvider(services.modelRuntime);
       // A fresh Windows computer already has PowerShell; do not require Git
       // Bash just to execute local commands. Preserve explicit user tool choices.
       if (process.platform === 'win32' && services.settingsManager.getDefaultTools() === undefined) {
@@ -1169,17 +908,17 @@ async _doStart() {
     await loadPi();
     const mr = this.modelRuntime;
     if (!mr) throw new Error("Model runtime not ready");
-    console.log(`[auth] login start: ${providerId} (${type})`);
+    log.info(`[auth] login start: ${providerId} (${type})`);
     this._authAbort = new AbortController();
     const interaction = {
       signal: this._authAbort.signal,
       prompt: (p) => new Promise((resolve, reject) => {
-        console.log(`[auth] prompt: ${providerId} <- ${p.type} ${(p.message || "").slice(0, 60)}`);
+        log.info(`[auth] prompt: ${providerId} <- ${p.type} ${(p.message || "").slice(0, 60)}`);
         this._authPromptResolve = { resolve, reject };
         this.emit("pi:event", { event: { type: "auth_event", phase: "prompt", providerId, prompt: p } });
       }),
       notify: (ev) => {
-        console.log(`[auth] notify: ${providerId} -> ${ev.type}`);
+        log.info(`[auth] notify: ${providerId} -> ${ev.type}`);
         this.emit("pi:event", { event: { type: "auth_event", phase: "notify", providerId, event: ev } });
       },
     };
@@ -1189,13 +928,13 @@ async _doStart() {
       try {
         const stored = this.#piCredential(providerId) || cred;
         if (stored?.type) this.vault.upsert(providerId, stored);
-      } catch (e) { console.log(`[auth] vault capture failed: ${providerId}`, e?.message || e); }
-      console.log(`[auth] done: ${providerId} (${cred?.type || type})`);
+      } catch (e) { log.info(`[auth] vault capture failed: ${providerId}`, e?.message || e); }
+      log.info(`[auth] done: ${providerId} (${cred?.type || type})`);
       this.emit("pi:event", { event: { type: "auth_event", phase: "done", providerId, credentialType: cred?.type || type } });
       this.pushState();
       return { providerId, type: cred?.type || type };
     } catch (e) {
-      console.log(`[auth] error: ${providerId} ->`, e?.message || e);
+      log.info(`[auth] error: ${providerId} ->`, e?.message || e);
       this.emit("pi:event", { event: { type: "auth_event", phase: "error", providerId, error: String(e?.message || e) } });
       throw e;
     } finally {
@@ -1292,7 +1031,7 @@ async _doStart() {
     }
     if (quota) this.#cacheLiveQuota(providerId, credential, quota);
     this.pushState();
-    console.log(`[auth] account switched: ${providerId} -> ${entry.label}`);
+    log.info(`[auth] account switched: ${providerId} -> ${entry.label}`);
     return { providerId, accountId, label: entry.label, quota };
   }
 
@@ -1613,11 +1352,19 @@ async _doStart() {
 
   async renameSession(file, name) {
     const key = PiBridge.normPath(file);
-    let rows = await this.serverConversations();
-    for (const cwd of new Set([this.cwd, ...(this.store.data.projects || []).map(p => p.cwd)])) {
-      rows = rows.concat(await this.listSessions(cwd));
+    const findMatch = items => items.find(item => PiBridge.normPath(item.file) === key);
+    let row = this.cwd ? findMatch(await this.listSessions(this.cwd)) : null;
+    if (!row) row = findMatch(await this.serverConversations());
+    if (!row) {
+      const checked = new Set([this.cwd ? PiBridge.normPath(this.cwd) : ""]);
+      for (const project of this.store.data.projects || []) {
+        const norm = PiBridge.normPath(project.cwd);
+        if (!project.cwd || checked.has(norm)) continue;
+        checked.add(norm);
+        row = findMatch(await this.listSessions(project.cwd));
+        if (row) break;
+      }
     }
-    const row = rows.find(item => PiBridge.normPath(item.file) === key);
     if (!row) throw Error('对话不存在，请刷新列表后重试');
     return { name: renameConversation(this.store, row.file, name) };
   }
@@ -1643,10 +1390,7 @@ async _doStart() {
   #accountQuotaCache = new Map(); // `${provider}:${accountId}` → { ts, data }（账户芯片额度，60s）
 
   #quotaKindFor(provider) {
-    if (provider === "autoclaw") return "points";
-    if (["openai-codex", "zai", "zai-coding-cn"].includes(provider)) return "windows";
-    if (["deepseek", "moonshotai", "moonshotai-cn", "openrouter", "minimax", "minimax-cn", "openai"].includes(provider)) return "balance";
-    return "context"; // 未接入额度的 provider：显示占位提示
+    return quotaKindFor(provider);
   }
 
   #cacheLiveQuota(provider, credential, data) {
@@ -1682,227 +1426,14 @@ async _doStart() {
     return j?.[providerId] || null;
   }
 
-  /** 与登录和模型请求共用主进程代理配置（包括 NO_PROXY）。 */
-  async #proxiedFetch(url, init) {
-    return fetch(url, init);
-  }
-
-  /** AutoClaw 桌面端令牌：request-headers.json 由桌面端周期性重写，读前先取最新 */
-  #autoclawToken() {
-    const file = path.join(os.homedir(), ".openclaw-autoclaw", "request-headers.json");
-    const j = JSON.parse(fs.readFileSync(file, "utf8"));
-    let t = String(j?.headers?.["X-Authorization"] || "").trim();
-    if (!t) throw quotaAuthError("AutoClaw 令牌不存在（桌面端未登录？）");
-    return t.startsWith("Bearer ") ? t : `Bearer ${t}`;
-  }
-
-  /** AutoClaw 控制台接口签名：X-Auth-Sign = md5(appid & 秒级时间戳 & appkey)。
-   *  appid/appkey 可用环境变量或 halo-settings.json 覆盖（autoclawAppId/autoclawAppKey），
-   *  内置值仅作向后兼容回退 —— 生产使用建议通过环境变量注入。 */
-  #autoclawConfig() {
-    // 内置 appKey 仅为开箱即用回退（已公开于 GitHub 历史）；
-    // 生产使用请设置环境变量 HALO_AUTOCLAW_APP_KEY 或在设置中配置，并在 AutoClaw 后台轮换。
-    const appId = process.env.HALO_AUTOCLAW_APP_ID || this.store.data.autoclawAppId || "100003";
-    const appKey = process.env.HALO_AUTOCLAW_APP_KEY || this.store.data.autoclawAppKey || "38d2391985e2369a5fb8227d8e6cd5e5";
-    if (!process.env.HALO_AUTOCLAW_APP_KEY && !this.store.data.autoclawAppKey && !this._autoclawWarned) {
-      this._autoclawWarned = true;
-      console.warn("[PiBridge] AutoClaw 使用内置 APP_KEY（公开密钥）。建议设置 HALO_AUTOCLAW_APP_KEY 并在 AutoClaw 后台轮换密钥。");
-    }
-    return { appId, appKey };
-  }
-
-  #autoclawHeaders() {
-    const { appId, appKey } = this.#autoclawConfig();
-    const ts = String(Math.floor(Date.now() / 1000));
-    return {
-      "Content-Type": "application/json",
-      Accept: "*/*",
-      "X-Version": "1.17.9",
-      "X-Tm": "win",
-      "X-Product": "autoclaw",
-      "X-Channel": "official",
-      "X-Lang": "zh-CN",
-      "X-Auth-Appid": appId,
-      "X-Auth-TimeStamp": ts,
-      "X-Auth-Sign": crypto.createHash("md5").update(`${appId}&${ts}&${appKey}`).digest("hex"),
-      "X-Trace-Id": crypto.randomUUID(),
-      authorization: this.#autoclawToken(),
-    };
-  }
-
-  async #quotaAutoclaw() {
-    const base = "https://autoglm-acceleration-api.zhipuai.cn";
-    const headers = this.#autoclawHeaders();
-    const r = await fetch(`${base}/agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw`, { headers, signal: AbortSignal.timeout(8000) });
-    const j = await r.json().catch(() => null);
-    if (r.status >= 400 || j?.code !== 0 || !j?.data) throw quotaResponseError(r, j, 'wallets');
-    return { kind: "points", label: "积分", value: Number(j.data.total_balance) || 0 };
-  }
-
-  async #quotaDeepSeek(cred) {
-    cred = cred || this.#piCredential("deepseek");
-    if (!cred?.key) throw quotaAuthError("DeepSeek 未配置 API Key");
-    const r = await fetch("https://api.deepseek.com/user/balance", {
-      headers: { Authorization: `Bearer ${cred.key}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
-    const j = await r.json().catch(() => null);
-    const info = j?.balance_infos?.[0];
-    if (r.status >= 400 || !info) throw quotaResponseError(r, j, 'balance');
-    return { kind: "balance", label: "余额", value: Number(info.total_balance) || 0, currency: info.currency || "CNY" };
-  }
-
-  async #quotaCodex(cred) {
-    cred = cred || this.#piCredential("openai-codex");
-    if (!cred?.access || !cred?.accountId) throw quotaAuthError("OpenAI Codex 登录信息不完整");
-    const r = await this.#proxiedFetch("https://chatgpt.com/backend-api/wham/usage", {
-      headers: {
-        Authorization: `Bearer ${cred.access}`,
-        "ChatGPT-Account-Id": cred.accountId,
-        Accept: "application/json",
-        Origin: "https://chatgpt.com",
-        Referer: "https://chatgpt.com/",
-        "User-Agent": "Mozilla/5.0",
-      },
-      signal: AbortSignal.timeout(12000),
-    });
-    const j = await r.json().catch(() => null);
-    if (r.status >= 400 || j?.error) throw quotaResponseError(r, j, 'usage');
-    const rl = j?.rate_limit || j?.rate_limits || {};
-    const mk = (w, fallbackSeconds) => {
-      if (!w) return null;
-      const seconds = Number(w.limit_window_seconds) || fallbackSeconds;
-      const hours = Math.round(seconds / 3600);
-      const label = hours % 24 === 0 ? `${hours / 24}d` : `${hours}h`;
-      const used = Number(w.used_percent);
-      const remaining = Number.isFinite(used) ? Math.max(0, Math.min(1, 1 - used / 100)) : 1;
-      return { label, remaining, resetAt: Number(w.reset_at) || 0 };
-    };
-    const windows = [mk(rl.primary_window, 5 * 3600), mk(rl.secondary_window, 7 * 24 * 3600)].filter(Boolean);
-    if (!windows.length) throw new Error(`usage HTTP ${r.status}`);
-    // The usage summary carries the available reset count for this same account.
-    // Missing/invalid values must remain unknown, not become zero.
-    const count = j?.rate_limit_reset_credits?.available_count;
-    const resetCredits = Number.isSafeInteger(count) && count >= 0 ? count : null;
-    return { kind: "windows", windows, resetCredits };
-  }
-
-  /** Z.AI / 智谱 GLM Coding 订阅：token 窗口用量百分比（认证为裸 token，无 Bearer 前缀） */
-  async #quotaZai(provider, cred) {
-    cred = cred || this.#piCredential(provider);
-    if (!cred?.key) throw quotaAuthError(provider === "zai" ? "Z.AI 未配置 API Key" : "智谱 GLM Coding 未配置 API Key");
-    const base = provider === "zai" ? "https://api.z.ai" : "https://open.bigmodel.cn";
-    const r = await fetch(`${base}/api/monitor/usage/quota/limit`, {
-      headers: { Authorization: cred.key, "Content-Type": "application/json", "Accept-Language": "en-US,en" },
-      signal: AbortSignal.timeout(10000),
-    });
-    const j = await r.json().catch(() => null);
-    if (!r.ok) throw quotaResponseError(r, j, 'quota');
-    const rows = Array.isArray(j?.limits) ? j.limits : [];
-    const windows = [];
-    for (const lim of rows) {
-      if (lim?.type !== "TOKENS_LIMIT") continue; // TIME_LIMIT 是 MCP 调用次数，与对话额度无关
-      const used = Number(lim.percentage);
-      if (!Number.isFinite(used)) continue;
-      const isWeek = Number(lim.unit) === 6 && Number(lim.number) === 1;
-      windows.push({
-        label: isWeek ? "周" : "5h",
-        remaining: Math.max(0, Math.min(1, 1 - used / 100)),
-        resetAt: Number(lim.nextResetTime) ? Number(lim.nextResetTime) / 1000 : 0,
-      });
-    }
-    if (!windows.length) throw new Error("quota 数据缺失");
-    return { kind: "windows", windows };
-  }
-
-  /** Moonshot 平台预付余额：.ai 全球站 USD / .cn 国内站 CNY，含代金券 */
-  async #quotaMoonshot(provider, base, currency, cred) {
-    cred = cred || this.#piCredential(provider);
-    if (!cred?.key) throw quotaAuthError("Moonshot 未配置 API Key");
-    const r = await this.#proxiedFetch(`${base}/v1/users/me/balance`, {
-      headers: { Authorization: `Bearer ${cred.key}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(10000),
-    });
-    const j = await r.json().catch(() => null);
-    if (!r.ok) throw quotaResponseError(r, j, 'balance');
-    const d = j?.data;
-    const v = Number(d?.available_balance ?? d?.cash_balance);
-    if (!d || !Number.isFinite(v)) throw new Error("balance 数据缺失");
-    return { kind: "balance", label: "余额", value: Math.max(0, v), currency, voucher: Number(d?.voucher_balance) || 0 };
-  }
-
-  /** OpenRouter 预付信用：total_credits - total_usage，USD */
-  async #quotaOpenrouter(cred) {
-    cred = cred || this.#piCredential("openrouter");
-    if (!cred?.key) throw quotaAuthError("OpenRouter 未配置 API Key");
-    const r = await this.#proxiedFetch("https://openrouter.ai/api/v1/credits", {
-      headers: { Authorization: `Bearer ${cred.key}` },
-      signal: AbortSignal.timeout(12000),
-    });
-    const j = await r.json().catch(() => null);
-    if (!r.ok) throw quotaResponseError(r, j, 'credits');
-    const total = Number(j?.data?.total_credits);
-    if (!Number.isFinite(total)) throw new Error("credits 数据缺失");
-    const used = Number(j?.data?.total_usage);
-    return { kind: "balance", label: "余额", value: Math.max(0, total - (Number.isFinite(used) ? used : 0)), currency: "USD" };
-  }
-
-  /** 尽力而为接口：不支持余额查询时返回 null，只有明确凭据失效才报过期。 */
-  async #quotaOpenaiPlatform(cred) {
-    try {
-      cred = cred || this.#piCredential("openai");
-      if (!cred?.key) throw quotaAuthError('OpenAI 未配置 API Key');
-      const r = await this.#proxiedFetch("https://api.openai.com/v1/dashboard/billing/credit_grants", {
-        headers: { Authorization: `Bearer ${cred.key}` },
-        signal: AbortSignal.timeout(10000),
-      });
-      const j = await r.json().catch(() => null);
-      if (!r.ok) {
-        // This legacy billing endpoint may require a browser session instead
-        // of an API key. Its generic 401 is not evidence that the key expired.
-        const failure = quotaResponseError(r, j, 'credits');
-        if (quotaAuthExpired({ status: r.status === 401 ? undefined : r.status, details: failure.details })) {
-          throw quotaAuthError('OpenAI 登录凭据已失效');
-        }
-        return null;
-      }
-      const v = Number(j?.total_available);
-      if (!Number.isFinite(v)) return null;
-      return { kind: "balance", label: "赠金", value: Math.max(0, v), currency: "USD" };
-    } catch (error) { if (quotaAuthExpired(error)) throw error; return null; }
-  }
-
-  async #quotaMinimax(provider, cred) {
-    try {
-      cred = cred || this.#piCredential(provider);
-      if (!cred?.key) throw quotaAuthError('MiniMax 未配置 API Key');
-      const base = provider === "minimax-cn" ? "https://api.minimaxi.com" : "https://api.minimax.io";
-      const r = await fetch(`${base}/v1/get_balance?key=${encodeURIComponent(cred.key)}`, { signal: AbortSignal.timeout(8000) });
-      const j = await r.json().catch(() => null);
-      if (!r.ok) throw quotaResponseError(r, j, 'balance');
-      if (j?.base_resp?.status_code !== 0) return null;
-      const v = Number(j?.balance);
-      if (!Number.isFinite(v)) return null;
-      return { kind: "balance", label: "余额", value: Math.max(0, v), currency: j?.currency || (provider === "minimax-cn" ? "CNY" : "USD") };
-    } catch (error) { if (quotaAuthExpired(error)) throw error; return null; }
-  }
-
   /** 按指定凭据拉取额度（cred 缺省 = auth.json 当前凭据） */
   async #quotaFetch(provider, cred) {
-    switch (provider) {
-      case "autoclaw": return this.#quotaAutoclaw();
-      case "deepseek": return this.#quotaDeepSeek(cred);
-      case "openai-codex": return this.#quotaCodex(cred);
-      case "zai": case "zai-coding-cn": return this.#quotaZai(provider, cred);
-      case "moonshotai": return this.#quotaMoonshot(provider, "https://api.moonshot.ai", "USD", cred);
-      case "moonshotai-cn": return this.#quotaMoonshot(provider, "https://api.moonshot.cn", "CNY", cred);
-      case "openrouter": return this.#quotaOpenrouter(cred);
-      case "minimax": case "minimax-cn": return this.#quotaMinimax(provider, cred);
-      case "openai": return this.#quotaOpenaiPlatform(cred);
-    }
-    return null;
+    return fetchProviderQuota(provider, cred, {
+      getCredential: (id) => this.#piCredential(id),
+      storeData: this.store?.data,
+      fetchImpl: (url, init) => fetch(url, init),
+    });
   }
-
   /** 当前 provider 的剩余额度；内存缓存仅作防抖，force=true 跳过（每步操作结束/切换账户后强制拉新） */
   modelQuota(provider, force = false) {
     return this.#queueAccountOperation(provider, () => this.#modelQuota(provider, force));

@@ -112,7 +112,8 @@ globalThis.fetch = async () => { throw Error('Runtime smoke must stay offline');
   const cloudflare = await import(pathToFileURL(path.join(archive, 'src/main/cloudflare.mjs')));
   const result = await cloudflare.runWrangler(['--version'], { cwd: process.cwd(), timeout: 15000 });
   assert.equal(result.ok, true, result.errors || result.output);
-  assert.match(result.output, /4\.131\.2/);
+  const expectedWrangler = JSON.parse(fs.readFileSync(path.join(archive, 'package.json'), 'utf8')).dependencies.wrangler.replace(/^\D+/, '');
+  assert.ok(result.output.includes(expectedWrangler), 'Expected wrangler ' + expectedWrangler + ', got: ' + result.output);
   for (const owner of [cloudflare.wranglerPath(), physical(packageRequire.resolve('esbuild/package.json'))]) {
     const esbuild = createRequire(owner)('esbuild');
     const compiled = await esbuild.transform('const count: number = 2; console.log(count + 3)', { loader: 'ts' });

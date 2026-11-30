@@ -557,6 +557,7 @@ try {
 
   configure({ pendingOnly: true, holdUpload: true }); await click('#gitRepoRefresh');
   await until(() => evaluate(`!document.querySelector('#gitRepoUpload')?.disabled`), 'committed-only push is available');
+  assert.equal(calls('status').at(-1).input.refreshRemote, true, 'Refresh status checks the current remote before updating counters');
   await click('#gitRepoUpload'); await until(() => calls('upload').length === 5, 'already committed changes pushed without analysis');
   assert.equal(calls('commit-ai').length, 2); assert.deepEqual(calls('upload')[4].input.files, []); assert.equal(calls('upload')[4].input.message, '');
   configure({ pendingOnly: false, holdUpload: false });

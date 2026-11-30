@@ -1,4 +1,3 @@
-/* global window */
 const { ipcRenderer } = require('electron');
 // Runs in the isolated world. No Node or application API is exposed to the site.
 window.addEventListener('wheel', event => {

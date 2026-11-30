@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,58 +6,117 @@ import { fileURLToPath } from 'node:url';
 
 // Local regressions: bundled/offline Pi only; no saved accounts, GUI or Office installation required.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Longest-running tests are listed first so worker pool scheduling minimizes tail latency.
 const tests = [
+  'verify-git-repositories',
+  'verify-store-proxy', 'verify-startup-runtime', 'verify-environment-fallback', 'verify-preview-performance',
   'verify-release-workflow', 'verify-fixture-portability', 'verify-release-preflight', 'verify-release-upload', 'verify-release-inputs', 'verify-release-local',
+  'verify-desktop-control', 'verify-ipc-parity', 'verify-logger', 'verify-renderer-modules', 'verify-naive-session',
   'verify-workspace-import', 'verify-workspace-memory', 'verify-installer-native', 'verify-installer-progress', 'verify-window-state', 'verify-terminal-memory', 'verify-terminal-command-history',
   'verify-release-history', 'verify-release-history-ui', 'verify-release-history-fetch',
   'verify-app-updates', 'verify-update-tasks', 'verify-image-generation', 'verify-image-progress', 'verify-image-card-timing', 'verify-artifact-files',
   'verify-turn-cost', 'verify-subscription-usage', 'verify-quota-refresh', 'verify-quota-auth',
   'verify-context-rate', 'verify-compaction-feedback', 'verify-compaction-queue', 'verify-completion-notifications', 'verify-app-identity',
   'verify-package-search', 'verify-package-updates', 'verify-tree-watch', 'verify-store-batching', 'verify-usage-cache',
-  'verify-connectivity', 'verify-cloudflare', 'verify-global-proxy', 'verify-windows-proxy', 'verify-store-proxy',
+  'verify-connectivity', 'verify-cloudflare', 'verify-global-proxy', 'verify-windows-proxy',
   'verify-icon-library', 'verify-file-icons', 'verify-text-file-editor',
   'verify-git-commit-message',
-  'verify-pi-command', 'verify-bundled-pi', 'verify-kernel-prompts', 'verify-server-prompt', 'verify-environment-detection', 'verify-environment-manager', 'verify-environment-fallback', 'verify-github-auth', 'verify-git-repositories', 'verify-video-generation',
+  'verify-pi-command', 'verify-bundled-pi', 'verify-kernel-prompts', 'verify-server-prompt', 'verify-environment-detection', 'verify-environment-manager', 'verify-github-auth', 'verify-video-generation',
   'verify-video-domestic', 'verify-video-international', 'verify-video-platforms', 'verify-video-apimart', 'verify-video-pricing', 'verify-video-workflow', 'verify-video-billing', 'verify-video-confirmations',
   'verify-video-history', 'verify-video-history-ui', 'verify-video-subtitles',
   'verify-digital-human', 'verify-voice-sample',
   'verify-theme-images',
-  'verify-session-integrity', 'verify-session-files', 'verify-conversation-meta', 'verify-conversation-switch', 'verify-startup', 'verify-startup-runtime', 'verify-project-selection', 'verify-account-integrity', 'verify-auth-device-id', 'verify-server-tools', 'verify-server-delete',
+  'verify-session-integrity', 'verify-session-files', 'verify-conversation-meta', 'verify-conversation-switch', 'verify-startup', 'verify-project-selection', 'verify-account-integrity', 'verify-auth-device-id', 'verify-server-tools', 'verify-server-delete',
   'verify-project-concurrency', 'verify-project-focus', 'verify-session-models', 'verify-server-exec',
   'verify-server-groups', 'verify-server-history', 'verify-server-latency', 'verify-server-ports', 'verify-server-workspace', 'verify-servers', 'verify-server-tool', 'verify-office-runtime',
   'verify-mentions', 'verify-project-new-session', 'verify-conversation-history', 'verify-history-render', 'verify-session-delete-ui', 'verify-session-preview-state', 'verify-project-groups',
   'verify-composer-events', 'verify-queue-images', 'verify-queue-promotion', 'verify-queue-remove', 'verify-office-protocol', 'verify-ipc-sender',
   'verify-session-queue', 'verify-preview-races', 'verify-preview-refresh', 'verify-preview-motion',
-  'verify-server-preview', 'verify-preview-cleanup', 'verify-preview-performance',
-  'verify-preview-file', 'verify-preview-inspection', 'verify-workspace-path', 'verify-website-address',
+  'verify-server-preview', 'verify-preview-cleanup', 'verify-preview-file', 'verify-preview-inspection', 'verify-workspace-path', 'verify-website-address',
   'verify-trusted-ui-url', 'verify-thinking-batch', 'verify-user-message', 'verify-attachment-preview',
   'verify-office', 'verify-office-failures', 'verify-office-efficiency', 'verify-document-resize',
 ].map(name => `test/${name}.mjs`);
 tests.push('test/check-touch-script.mjs', 'test/e2e/verify-stream-render.mjs', 'scripts/verify-theme-cloud.mjs');
-const results = [];
+
 const sandbox = mkdtempSync(path.join(os.tmpdir(), 'halo-regressions-'));
 // No inherited account, API key or user plugin can make a local test pass
 // when the same test would fail on a clean CI runner.
-const testEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
   !/(?:TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL)/i.test(key)));
-Object.assign(testEnv, { HOME:sandbox, USERPROFILE:sandbox, APPDATA:path.join(sandbox,'roaming'),
-  LOCALAPPDATA:path.join(sandbox,'local'), PI_CODING_AGENT_DIR:path.join(sandbox,'agent'), PI_OFFLINE:'1' });
-for(const dir of [testEnv.APPDATA,testEnv.LOCALAPPDATA,testEnv.PI_CODING_AGENT_DIR]) mkdirSync(dir,{recursive:true});
-try {
-for (const file of tests) {
+
+function runSingleTest(file, index) {
   const started = Date.now();
-  console.log(`RUN ${file}`);
-  const result = spawnSync(process.execPath, [file], { cwd: root, env:testEnv, stdio: 'inherit', windowsHide: true, timeout: 150000 });
-  if (result.error) console.error(result.error.message);
-  results.push({ file, code: result.status, error: result.error?.message, durationMs: Date.now() - started });
-  if (result.status !== 0 || result.error) break;
+  const home = path.join(sandbox, `t-${index}`);
+  const testEnv = {
+    ...baseEnv,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, 'roaming'),
+    LOCALAPPDATA: path.join(home, 'local'),
+    PI_CODING_AGENT_DIR: path.join(home, 'agent'),
+    PI_OFFLINE: '1',
+  };
+  for (const dir of [testEnv.APPDATA, testEnv.LOCALAPPDATA, testEnv.PI_CODING_AGENT_DIR]) mkdirSync(dir, { recursive: true });
+  return new Promise(resolve => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const child = spawn(process.execPath, [file], { cwd: root, env: testEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const finish = (code, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ index, file, code, error, durationMs: Date.now() - started, stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch {}
+      finish(null, `Timed out after 150s`);
+    }, 150000);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', error => finish(null, error.message));
+    child.on('close', code => finish(code, undefined));
+  });
 }
+
+const results = [];
+const concurrency = Math.max(1, Math.min(4, Number(process.env.HALO_REGRESSION_JOBS) || os.availableParallelism()));
+let nextIndex = 0;
+let failed = false;
+const wallStarted = Date.now();
+
+try {
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (!failed && nextIndex < tests.length) {
+      const idx = nextIndex++;
+      const file = tests[idx];
+      const outcome = await runSingleTest(file, idx);
+      const ok = outcome.code === 0 && !outcome.error;
+      const prefix = ok ? 'PASS' : 'FAIL';
+      process.stdout.write(`${prefix} ${file} (${(outcome.durationMs / 1000).toFixed(2)}s)\n`);
+      if (!ok) {
+        if (outcome.stdout) process.stdout.write(outcome.stdout);
+        if (outcome.stderr) process.stderr.write(outcome.stderr);
+        if (outcome.error) console.error(outcome.error);
+        failed = true;
+      }
+      results.push({ file: outcome.file, code: outcome.code, error: outcome.error, durationMs: outcome.durationMs, _index: outcome.index });
+    }
+  }));
 } finally {
-  if(path.dirname(path.resolve(sandbox))!==path.resolve(os.tmpdir()) || !path.basename(sandbox).startsWith('halo-regressions-')) throw Error('Unsafe test cleanup');
-  rmSync(sandbox,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+  if (path.dirname(path.resolve(sandbox)) !== path.resolve(os.tmpdir()) || !path.basename(sandbox).startsWith('halo-regressions-')) throw Error('Unsafe test cleanup');
+  rmSync(sandbox, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
-const passed = results.filter(result => result.code === 0 && !result.error).length;
+
+results.sort((a, b) => a._index - b._index);
+const serialized = results.map(({ _index, ...rest }) => rest);
+const passed = serialized.filter(result => result.code === 0 && !result.error).length;
+const wallMs = Date.now() - wallStarted;
 mkdirSync(path.join(root, 'test/results'), { recursive: true });
-writeFileSync(path.join(root, 'test/results/regressions.json'), JSON.stringify({ at: new Date().toISOString(), isolated:true, skipped:tests.length-results.length, results }, null, 2));
-console.log(`REGRESSIONS ${passed}/${tests.length} passed`);
+writeFileSync(path.join(root, 'test/results/regressions.json'), JSON.stringify({
+  at: new Date().toISOString(), isolated: true, concurrency, wallMs, skipped: tests.length - serialized.length, results: serialized,
+}, null, 2));
+console.log(`REGRESSIONS ${passed}/${tests.length} passed in ${(wallMs / 1000).toFixed(1)}s (concurrency=${concurrency})`);
 process.exitCode = passed === tests.length ? 0 : 1;

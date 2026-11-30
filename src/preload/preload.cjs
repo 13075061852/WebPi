@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld("halo", {
   gitLocalRepositories: input => ipcRenderer.invoke('halo:git-local-repositories', input),
   gitRepositoryRenameLocal: input => ipcRenderer.invoke('halo:git-repository-rename-local', input),
   gitRepositoryStatus: input => ipcRenderer.invoke('halo:git-repository-status', input),
+  gitRepositoryRefreshStatus: input => ipcRenderer.invoke('halo:git-repository-refresh-status', input),
   gitRepositoryClone: input => ipcRenderer.invoke('halo:git-repository-clone', input),
   gitRepositoryOpenFolder: input => ipcRenderer.invoke('halo:git-repository-open-folder', input),
   gitFilePreview: input => ipcRenderer.invoke('halo:git-file-preview', input),
@@ -131,7 +132,6 @@ contextBridge.exposeInMainWorld("halo", {
   agentList: () => ipcRenderer.invoke("halo:agent-list"),
   projectsList: (options) => ipcRenderer.invoke("halo:projects-list", options),
   projectSwitch: (cwd) => ipcRenderer.invoke("halo:project-switch", { cwd }),
-  droppedFilePath: (file) => webUtils.getPathForFile(file),
   droppedFileInfo: (file) => ipcRenderer.invoke('halo:dropped-file-info', webUtils.getPathForFile(file)),
   projectAdd: (dir) => ipcRenderer.invoke("halo:project-add", { dir }),
   projectRemove: (cwd) => ipcRenderer.invoke("halo:project-remove", { cwd }),
@@ -139,7 +139,6 @@ contextBridge.exposeInMainWorld("halo", {
   agentDefaultGet: () => ipcRenderer.invoke("halo:agent-default-get"),
   agentDefaultSet: (name) => ipcRenderer.invoke("halo:agent-default-set", { name }),
   pickAttachments: () => ipcRenderer.invoke("halo:pick-attachments"),
-  pickImages: () => ipcRenderer.invoke("halo:pick-images"),
 
   // workspace / preview
   importFiles: (files, root, target) => ipcRenderer.invoke("halo:import-files", { sources: files.map(file => webUtils.getPathForFile(file)), root, target }),
@@ -177,7 +176,6 @@ contextBridge.exposeInMainWorld("halo", {
   onPiEvent: listen("pi:event"),
   onError: listen("halo:error"),
   onWinState: listen("halo:winstate"),
-  onWindowShown: listen("halo:window-shown"),
   onTreeChanged: listen("halo:tree-changed"),
 
   // splash -> main

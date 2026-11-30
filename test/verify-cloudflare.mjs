@@ -29,9 +29,17 @@ await assert.rejects(service.deploy(root,{}), /先.*授权/);
 authorized = true; fail = true;
 await assert.rejects(service.deploy(root,{}), /部署失败/);
 assert.equal(service.deploying.size,0);
-// Exercise the actual bundled CLI without authenticating or publishing.
+// Exercise the actual bundled CLI without authenticating or publishing,
+// including the packaged workerd-stub path where @cloudflare/workerd-* is omitted.
 const result = await runWrangler(['--version'], {cwd:root});
 assert.equal(result.ok,true);
 assert.match(result.output,/4\./);
+const stubbed = await runWrangler(['--version'], {cwd:root, env:{HALO_FORCE_WORKERD_STUB:'1'}});
+assert.equal(stubbed.ok,true);
+assert.match(stubbed.output,/4\./);
+const { createRequire } = await import('node:module');
+const { runtimeUnpackPatterns } = createRequire(import.meta.url)('../build/prepare-package.cjs');
+const patterns = runtimeUnpackPatterns(process.cwd());
+assert.ok(!patterns.some(p => p.includes('@cloudflare/workerd-')), 'workerd native binaries must not be unpacked');
 fs.unlinkSync(path.join(root,'wrangler.jsonc')); fs.rmdirSync(root);
-console.log('PASS bundled Wrangler, auth state, deployment URL, account selection, failure and project boundaries');
+console.log('PASS bundled Wrangler, workerd stub, auth state, deployment URL, account selection, failure and project boundaries');

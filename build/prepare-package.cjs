@@ -25,6 +25,9 @@ function runtimeUnpackPatterns(project) {
     if (packages.has(dir)) return;
     packages.add(dir);
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    // workerd native binaries (~94 MB) are only used by `wrangler dev`, never by
+    // Pi Halo's whoami/login/logout/deploy commands (stubbed in cloudflare-cli.cjs).
+    if (/^@cloudflare\/workerd-/.test(manifest.name)) return;
     names.add(manifest.name);
     const optional = new Set(Object.keys(manifest.optionalDependencies || {}));
     for (const name of new Set([...Object.keys(manifest.dependencies || {}), ...optional, ...Object.keys(manifest.peerDependencies || {})])) {

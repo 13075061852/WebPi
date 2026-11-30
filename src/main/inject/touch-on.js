@@ -33,7 +33,7 @@ function getScroll(sc){if(isRoot(sc))return{top:window.scrollY,left:window.scrol
 function setOs(v){
  osT=v;var de=rootSc();
  if(v)de.style.transform="translateY("+v+"px)";else de.style.transform="";
- try{parent.postMessage({__haloOs:{v:Math.round(v*10)/10,dy:Math.round((cy-sy)*10)/10,by:Math.round(by*10)/10}},"*")}catch(e){}
+ try{parent.postMessage({__haloOs:{v:Math.round(v*10)/10,dy:Math.round((cy-sy)*10)/10,by:Math.round(by*10)/10}},"*")}catch(_e){}
 }
 function dragFrame(){
  if(!dragSc)return;
@@ -62,7 +62,7 @@ function releaseVelocity(){
 }
 function glide(sc,vx,vy){
  var lt=performance.now();
- var rep=function(){try{parent.postMessage({__haloScroll:{y:isRoot(sc)?window.scrollY:sc.scrollTop,ph:2}},"*")}catch(e){}};
+ var rep=function(){try{parent.postMessage({__haloScroll:{y:isRoot(sc)?window.scrollY:sc.scrollTop,ph:2}},"*")}catch(_e){}};
  var step=function(){
   var t=performance.now(),dms=t-lt;lt=t;
   var k=Math.pow(0.965,dms/16.7);
@@ -92,7 +92,7 @@ document.addEventListener("pointerdown",function(e){
  var st=getScroll(sc);bx=st.left;by=st.top;
  setOs(0);
 
- if(e.target.setPointerCapture){try{e.target.setPointerCapture(e.pointerId)}catch(err){}}
+ if(e.target.setPointerCapture){try{e.target.setPointerCapture(e.pointerId)}catch(_err){}}
  document.documentElement.classList.add("halo-drag");
  pushSample(cx,cy);
  rafD=requestAnimationFrame(dragFrame);
@@ -107,12 +107,12 @@ function endDrag(e,withGlide){
  if(!dragSc)return;
  cancelAnimationFrame(rafD);
  var sc=dragSc;dragSc=null;
- if(e.target.releasePointerCapture){try{e.target.releasePointerCapture(e.pointerId)}catch(err){}}
+ if(e.target.releasePointerCapture){try{e.target.releasePointerCapture(e.pointerId)}catch(_err){}}
  document.documentElement.classList.remove("halo-drag");
  document.documentElement.style.cursor="";document.body.style.cursor="";
  if(osT!==0)bounceBack();
  if(!moved)return;
- var rep=function(){try{parent.postMessage({__haloScroll:{y:isRoot(sc)?window.scrollY:sc.scrollTop,ph:1}},"*")}catch(e2){}};
+ var rep=function(){try{parent.postMessage({__haloScroll:{y:isRoot(sc)?window.scrollY:sc.scrollTop,ph:1}},"*")}catch(_e2){}};
  var v=releaseVelocity();
  rep();
  var kill=function(ev){ev.stopPropagation();ev.preventDefault();};

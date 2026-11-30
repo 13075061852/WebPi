@@ -23,7 +23,7 @@ async function hashFile(file) {
 function sourceFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(dir, entry.name);
-    if (file === path.join(root, 'assets', 'themes')) return [];
+    if (file === path.join(root, 'assets', 'themes') || file === path.join(root, 'assets', 'icon.png')) return [];
     return entry.isDirectory() ? sourceFiles(file) : entry.isFile() && !/\.(?:map|d\.(?:ts|mts|cts))$/.test(file) ? [file] : [];
   });
 }

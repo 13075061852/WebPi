@@ -1,10 +1,7 @@
-import { readEditableFile, saveEditableFile } from './text-file-editor.mjs';
-import { copyFileToClipboard } from './copy-file.mjs';
-import { importWorkspaceFiles } from "./workspace-import.mjs";
-import { searchPackageNames } from './package-name-search.mjs';
-import { checkPackageUpdates } from './package-updates.mjs';
-import { shouldRefreshTree, TREE_IGNORED as IGNORE } from './tree-watch.mjs';
-import { listBuiltinSkills, setBuiltinSkillEnabled } from './builtin-skills.mjs';
+import { registerGitAndEnvIpc } from './ipc/git-and-env.mjs';
+import { registerMediaAndProxyIpc, registerWorkspaceIpc } from './ipc/media-and-workspace.mjs';
+import { registerPackageIpc } from './ipc/packages.mjs';
+import { shouldRefreshTree } from './tree-watch.mjs';
 import { isTrustedUIURL } from "./trusted-ui-url.mjs";
 import electronUpdater from 'electron-updater';
 import { createAppUpdates } from './app-updates.mjs';
@@ -17,11 +14,8 @@ import { restoreWindowState } from './window-state.mjs';
 import { inspectPreview } from "./preview-inspection.mjs";
 import { createPreviewControl } from './preview-control.mjs';
 import { createDesktopControl } from './desktop-control.mjs';
-import { createArtifactFileInspector } from './artifact-files.mjs';
 import { createCompletionNotifications } from './completion-notifications.mjs';
 import { windowsAppUserModelId } from './app-identity.mjs';
-import { previewDocument } from "./document-preview.mjs";
-import { previewAttachment, attachmentFileMetadata } from './attachment-preview.mjs';
 /**
  * Pi Halo — Electron main process
  * splash (launch animation) -> main window (three-panel celestial console)
@@ -31,12 +25,10 @@ import { app, BrowserWindow, Notification, screen, session, ipcMain, dialog, she
 import path from "node:path";
 import fs from "node:fs";
 import { X509Certificate } from "node:crypto";
-import { spawnPi as runPiCommand } from "./pi-command.mjs";
 import { ServerManager, parseListeningPorts } from "./servers.mjs";
 import { TerminalPool } from "./terminal-pool.mjs";
 import { TerminalMemory } from './terminal-memory.mjs';
 import { isInsideWorkspace } from "./workspace-path.mjs";
-import { readPreviewFile } from "./read-preview-file.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PiBridge, HaloStore, scanAgents } from "./pi-bridge.mjs";
 import { GlobalProxy } from './global-proxy.mjs';
@@ -45,7 +37,6 @@ import { StoreProxy } from './store-proxy.mjs';
 import { EnvironmentManager } from "./environment-manager.mjs";
 import { GitHubAuth } from './github-auth.mjs';
 import { GitRepositories } from './git-repositories.mjs';
-import { generateGitCommitMessage } from './git-commit-message.mjs';
 import { CloudflareService } from './cloudflare.mjs';
 import os from "node:os";
 import { VideoSettings } from "./video-settings.mjs";
@@ -454,6 +445,21 @@ function bootstrap() {
       ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
       : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
     getSessionId: () => bridge.session?.sessionId,
+    confirmAuthorize: async (info, signal) => {
+      if (signal?.aborted || quitting || !mainWin || mainWin.isDestroyed()) return false;
+      const options = {
+        type: 'warning',
+        title: '确认授权 AI 操作桌面窗口',
+        message: `允许当前对话操控「${String(info.processName || '未知程序').slice(0, 80)}」窗口？`,
+        detail: `窗口标题：${String(info.title || '无标题').slice(0, 200)}\n进程：${String(info.processName || '未知').slice(0, 80)} (PID ${info.processId})\n\n授权后，当前对话可读取该窗口控件、截屏并模拟点击与输入。截图和窗口内容会发送给当前模型；切换会话、点击停止或调用 revoke 会立即撤销授权。`,
+        buttons: ['拒绝', '仅本次会话授权'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      };
+      const { response } = await dialog.showMessageBox(mainWin, options);
+      return !signal?.aborted && response === 1;
+    },
   });
   bridge.controlDesktop = desktop.control;
   bridge.inspectPreview = options => inspectPreview({...options, guests:previewGuests, previews:servers.previews.values()});
@@ -581,9 +587,19 @@ function bootstrap() {
   handle('halo:cancel-app-update-install', () => updates.cancelInstall());
   app.once('before-quit', () => updates.dispose());
   if (app.isPackaged && process.env.PI_OFFLINE !== '1') {
-    void updates.check();
-    const nextChecks = setInterval(() => void updates.check(), 60 * 1000);
+    const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
+    const UPDATE_FOCUS_THROTTLE_MS = 30 * 60 * 1000;
+    let lastAutoCheckAt = Date.now();
+    const runScheduledCheck = () => {
+      lastAutoCheckAt = Date.now();
+      void updates.check();
+    };
+    runScheduledCheck();
+    const nextChecks = setInterval(runScheduledCheck, UPDATE_CHECK_INTERVAL_MS);
     nextChecks.unref();
+    app.on('browser-window-focus', () => {
+      if (Date.now() - lastAutoCheckAt >= UPDATE_FOCUS_THROTTLE_MS) runScheduledCheck();
+    });
     app.once('before-quit', () => clearInterval(nextChecks));
   }
   handle("halo:server-save", (input) => { if (input.id && bridge.isServerBusy(input.id)) throw Error("服务器任务正在运行，请结束后再编辑"); return servers.save(input); });
@@ -603,171 +619,24 @@ function bootstrap() {
   }));
   handle("halo:server-reorder", (ids) => servers.reorder(ids));
   handle("halo:server-remove", (id) => switchSession(() => bridge.removeServer(id)));
-  handle("halo:environment-status", () => environment.status());
-  handle('halo:github-status', () => githubAuth.status());
-  handle('halo:github-select', account => githubAuth.select(account));
-  handle('halo:git-repositories', input => gitRepositories.list(input));
-  handle('halo:git-local-repositories', input => gitRepositories.local(input));
-  handle('halo:git-repository-rename-local', input => gitRepositories.renameLocal(input));
-  handle('halo:git-file-preview', input => gitRepositories.filePreview(input));
-  handle('halo:git-repository-open-folder', async input => {
-    const local = await gitRepositories.local({ account: input?.account });
-    const repository = local.repositories.find(repo => repo.fullName === input?.fullName);
-    if (!repository?.localPath || !fs.statSync(repository.localPath).isDirectory()) throw Error('仓库本地目录不存在');
-    const error = await shell.openPath(repository.localPath);
-    if (error) throw Error(error);
-    return true;
-  });
-  const defaultCloneDirectory = () => {
-    const saved = store.data.gitCloneDirectory;
-    try { if (typeof saved === 'string' && path.isAbsolute(saved) && fs.statSync(saved).isDirectory()) return saved; } catch { /* Fall back when the saved directory was removed. */ }
-    try { return app.getPath('documents'); } catch { return app.getPath('home'); }
-  };
-  handle('halo:git-repository-status', async input => ({ ...await gitRepositories.status(input), cloneDirectory: defaultCloneDirectory() }));
-  const validateCloneDirectory = value => {
-    if (typeof value !== 'string' || !path.isAbsolute(value.trim())) throw Error('请输入完整的本地目录路径');
-    const directory = path.resolve(value.trim());
-    try { if (fs.statSync(directory).isDirectory()) return directory; } catch { /* Report a usable validation error below. */ }
-    throw Error('目录不存在，请选择已有目录或通过浏览新建文件夹');
-  };
-  handle('halo:git-clone-directory', async input => {
-    let directory = input?.directory;
-    if (input?.browse) {
-      const picked = await dialog.showOpenDialog(mainWin, {
-      title: '选择克隆目录（将记为默认位置）',
-      defaultPath: defaultCloneDirectory(),
-      properties: ['openDirectory', 'createDirectory'],
-      });
-      if (picked.canceled || !picked.filePaths[0]) return null;
-      directory = picked.filePaths[0];
-    }
-    directory = validateCloneDirectory(directory);
-    store.set('gitCloneDirectory', directory);
-    return directory;
-  });
-  handle('halo:git-repository-clone', async input => {
-    const parent = validateCloneDirectory(input?.parent ?? defaultCloneDirectory());
-    const result = await gitRepositories.clone({ ...input, parent });
-    store.set('gitCloneDirectory', parent);
-    return result;
-  });
-  const repositoryMutation = async (input, action) => {
-    const state = await gitRepositories.status(input);
-    if (state.localPath && bridge.isProjectBusy(state.localPath)) throw Error('该项目的任务正在执行，请等待结束后再操作仓库');
-    return action(input);
-  };
-  handle('halo:git-repository-update', input => {
-    const target = { account: input?.account, fullName: input?.fullName };
-    return repositoryMutation(target, value => gitRepositories.update(value));
-  });
-  handle('halo:git-repository-upload', input => repositoryMutation(input, value => gitRepositories.upload(value)));
-  handle('halo:git-commit-message', input => {
-    const target = { account: input?.account, fullName: input?.fullName, files: input?.files };
-    const runtime = bridge.modelRuntime, model = bridge.session?.model;
-    return repositoryMutation(target, async value => generateGitCommitMessage({ runtime, model, context: await gitRepositories.commitContext(value) }));
-  });
-  handle('halo:git-repository-create', input => gitRepositories.create(input));
-  handle('halo:cloudflare-status', () => cloudflare.status());
-  handle('halo:cloudflare-login', () => cloudflare.auth('login'));
-  handle('halo:cloudflare-logout', () => cloudflare.auth('logout'));
-  handle('halo:github-login', () => githubAuth.login());
-  handle('halo:github-logout', async account => {
-    const state = await githubAuth.logout(account);
-    gitRepositories.invalidate(account);
-    return state;
-  });
-  handle("halo:environment-install", () => {
-    if (environmentRepairBusy) throw Error('请等待 AI 修复结束');
-    return environment.start();
-  });
   let environmentRepairBridge = null;
   let environmentRepairBusy = false;
   let environmentRepairCancelled = false;
-  handle('halo:environment-repair-stop', () => {
-    environmentRepairCancelled = true;
-    return environmentRepairBridge?.abort();
+  registerGitAndEnvIpc({
+    handle, app, dialog, shell, getMainWin: () => mainWin, store, bridge,
+    environment, githubAuth, gitRepositories, cloudflare, emit, seal, unseal,
+    repairState: {
+      get busy() { return environmentRepairBusy; }, set busy(v) { environmentRepairBusy = v; },
+      get cancelled() { return environmentRepairCancelled; }, set cancelled(v) { environmentRepairCancelled = v; },
+      get bridge() { return environmentRepairBridge; }, set bridge(v) { environmentRepairBridge = v; },
+    },
   });
-  handle("halo:environment-repair", async () => {
-    if (environmentRepairBusy) throw Error('AI 修复正在进行中');
-    environmentRepairBusy = true;
-    environmentRepairCancelled = false;
-    try {
-    const prompt = await environment.repairPrompt();
-    if (environmentRepairCancelled) throw Error('已停止 AI 修复');
-    if (!prompt) return { ...environment.snapshot(), repairSkipped: true };
-    const key = store.data.defaultModel || store.data.modelKey;
-    if (!key) throw Error('请先配置默认大模型');
-    const dir = path.join(app.getPath('userData'), 'environment-repair');
-    fs.mkdirSync(dir, { recursive: true });
-    const repairStore = new HaloStore(path.join(dir, 'settings.json'));
-    repairStore.set('projects', []);
-    repairStore.set('defaultModel', key);
-    const repair = new PiBridge(repairStore, { seal, unseal }, { sessionDir: path.join(dir, 'sessions') });
-    environmentRepairBridge = repair;
-    repair.onEvent((channel, payload) => {
-      if (channel === 'pi:event') emit('halo:environment-repair-progress', payload.event);
-    });
-    try {
-      await repair.start(dir);
-      const [provider, ...model] = key.split('/');
-      await repair.setModel(provider, model.join('/'));
-      repair.setThinkingLevel('minimal');
-      if (environmentRepairCancelled) throw Error('已停止 AI 修复');
-      await repair.prompt(prompt);
-      return await environment.status();
-    } finally {
-      await repair.dispose();
-      environmentRepairBridge = null;
-    }
-    } finally { environmentRepairBusy = false; }
+  registerMediaAndProxyIpc({
+    handle, dialog, session, getMainWin: () => mainWin,
+    videoSettings, videoConfirmations, video, videoHistory, videoPricing,
+    digitalHuman, globalProxy, storeProxy,
   });
-  handle("halo:video-settings", () => videoSettings.publicState());
-  handle("halo:video-confirm", input => videoConfirmations.respond(input));
-  handle("halo:video-confirmations", () => videoConfirmations.list());
-  handle("halo:video-balance", input => video.balance(input));
-  handle("halo:video-history", () => video.consumptionHistory());
-  handle("halo:video-history-playback", input => videoHistory.playback(input));
-  handle('halo:digital-human-state', () => digitalHuman.state());
-  handle('halo:digital-human-import', async kind => {
-    if (!['photo', 'voice'].includes(kind)) throw Error('素材类型无效');
-    const result = await dialog.showOpenDialog(mainWin, {
-      title: kind === 'photo' ? '选择数字人照片' : '选择声音样本', properties: kind === 'photo' ? ['openFile', 'multiSelections'] : ['openFile'],
-      filters: [{ name: kind === 'photo' ? '照片' : '录音', extensions: kind === 'photo' ? ['jpg', 'jpeg', 'png', 'webp'] : ['mp3', 'm4a', 'wav'] }],
-    });
-    if (result.canceled || !result.filePaths?.length) return null;
-    if (kind === 'voice') return digitalHuman.importAsset(kind, result.filePaths[0]);
-    const assets = [], errors = [];
-    for (const file of result.filePaths.slice(0, 9)) {
-      try { assets.push(await digitalHuman.importAsset(kind, file)); }
-      catch (error) { errors.push(`${path.basename(file)}：${error.message}`); }
-    }
-    if (result.filePaths.length > 9) errors.push('每次最多导入 9 张照片');
-    return { assets, errors };
-  });
-  handle('halo:digital-human-recording', input => digitalHuman.importRecording(input));
-  handle('halo:digital-human-asset-update', input => digitalHuman.assetUpdate(input));
-  handle('halo:digital-human-asset-delete', id => digitalHuman.assetDelete(id));
-  handle('halo:digital-human-profile-save', input => digitalHuman.profileSave(input));
-  handle('halo:digital-human-draft-save', input => digitalHuman.draftSave(input));
-  handle("halo:video-save", input => videoSettings.save(input));
-  handle("halo:video-test", input => video.test(input));
-  handle("halo:video-estimate", input => videoPricing.estimate(input));
-  handle("halo:video-model-prices", input => videoPricing.models(input));
   handle("halo:get-state", () => bridge.publicState());
-  const connectivityPending = new Map();
-  handle('halo:connectivity-test', async id => {
-    if (!connectivityPending.has(id)) {
-      const request = import('./connectivity.mjs').then(({ probeConnectivity }) =>
-        probeConnectivity(id, (url, options) => session.defaultSession.fetch(url, options)));
-      connectivityPending.set(id, request);
-      request.finally(() => connectivityPending.delete(id)).catch(() => {});
-    }
-    return connectivityPending.get(id);
-  });
-  handle('halo:proxy-get', () => globalProxy.read());
-  handle('halo:proxy-set', value => globalProxy.set(value));
-  handle('halo:proxy-store-status', () => storeProxy.status());
-  handle('halo:proxy-store-repair', () => storeProxy.repair());
   handle("halo:init", (cwd) => bridge.start(cwd));
   handle("halo:prompt", (text, opts) => bridge.prompt(text, opts));
   handle("halo:steer", (text, attachments) => bridge.steer(text, attachments));
@@ -853,159 +722,16 @@ function bootstrap() {
     treeWatcher = null;
   };
 
-  handle("halo:import-files", async ({ root, target, sources }) => {
-    const currentRoot = path.resolve(bridge.cwd || ".");
-    if (path.resolve(root) !== currentRoot) throw Error("项目已切换，请重新拖入文件");
-    if (!Array.isArray(sources) || sources.some(source => typeof source !== "string" || !source)) throw Error("无效的文件路径");
-    return importWorkspaceFiles(currentRoot, target || currentRoot, sources);
-  });
-
-  handle("halo:read-tree", async () => {
-    armTreeWatcher();
-    const root = path.resolve(bridge.cwd || ".");
-    let count = 0;
-    const walk = async (dir, depth) => {
-      if (depth > LIMITS.TREE_DEPTH || count > LIMITS.TREE_CAP) return [];
-      let entries = [];
-      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
-      entries.sort((a, b) => (a.isDirectory() === b.isDirectory())
-        ? a.name.localeCompare(b.name)
-        : (a.isDirectory() ? -1 : 1));
-      const out = [];
-      for (const e of entries) {
-        if (count > LIMITS.TREE_CAP) break;
-        if (IGNORE.has(e.name) || e.name.startsWith(".")) continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          count++;
-          out.push({ name: e.name, path: full, dir: true, children: await walk(full, depth + 1) });
-        } else {
-          count++;
-          let size = 0;
-          try { size = (await fs.promises.stat(full)).size; } catch {}
-          out.push({ name: e.name, path: full, dir: false, size });
-        }
-      }
-      return out;
-    };
-    return { root, tree: await walk(root, 0), truncated: count > LIMITS.TREE_CAP };
-  });
-
-  // 新建文件/文件夹（名称校验 + 限定项目内）
-  const VALID_NAME = /^[^\\/:*?"<>|]+$/;
-  handle("halo:create-entry", async ({ parent, name, kind }) => {
-    const root = path.resolve(bridge.cwd || ".");
-    const rel = String(name || "").trim();
-    if (!rel || rel === "." || rel === ".." || !VALID_NAME.test(rel)) throw new Error("名称非法（不能包含 \\/:*?\"<>|）");
-    const base = parent ? path.resolve(parent) : root;
-    if (!isInsideProject(base)) throw new Error("路径超出项目范围");
-    const target = path.join(base, rel);
-    if (fs.existsSync(target)) throw new Error(`已存在：${rel}`);
-    if (kind === "dir") fs.mkdirSync(target);
-    else fs.writeFileSync(target, "", { flag: "wx" });
-    return { path: target };
-  });
-
-  // 删除文件/文件夹（递归 + 限定项目内，禁止删除根目录；异步避免阻塞主进程）
-  handle("halo:delete-entry", async ({ target }) => {
-    const root = path.resolve(bridge.cwd || ".");
-    const abs = path.resolve(bridge.cwd || ".", String(target || ""));
-    if (normP(abs) === normP(root)) throw new Error("不能删除项目根目录");
-    if (!isInsideProject(abs)) throw new Error("路径超出项目范围");
-    if (!fs.existsSync(abs)) throw new Error("目标不存在");
-    await fs.promises.rm(abs, { recursive: true });
-    return { deleted: abs };
-  });
-
-  handle('halo:attachment-preview', ({ file, page }) => previewAttachment(file, page, bridge.snapshotMessages()));
-  handle('halo:attachment-files', files => attachmentFileMetadata(files, bridge.snapshotMessages()));
-
-  handle("halo:document-preview", async ({ file, page }) => {
-    const abs = path.resolve(bridge.cwd || ".", file);
-    if (!isInsideProject(abs)) throw new Error("路径超出项目范围");
-    return previewDocument(abs, page);
-  });
-
-  handle("halo:copy-file", async (file) => {
-    if (typeof file !== 'string') throw Error('文件路径无效');
-    const abs = path.resolve(bridge.cwd || '.', file);
-    if (!isInsideProject(abs)) throw Error('路径超出项目范围');
-    const stat = await fs.promises.stat(abs).catch(() => null);
-    if (!stat?.isFile()) throw Error('文件已移动或删除');
-    await copyFileToClipboard(abs);
-    return true;
-  });
-
-  handle("halo:copy-image", async (file) => {
-    if(typeof file !== 'string') throw Error('图片路径无效');
-    const abs=path.resolve(bridge.cwd || '.',file);
-    if(!isInsideProject(abs)) throw Error('路径超出项目范围');
-    if(!/\.(png|jpe?g|webp|gif|bmp)$/i.test(abs)) throw Error('该格式暂不支持复制图片');
-    const stat=await fs.promises.stat(abs).catch(()=>null);
-    if(!stat?.isFile()) throw Error('图片已移动或删除');
-    if(stat.size>32*1024*1024) throw Error('图片超过32 MB，无法复制');
-    // Preserve every GIF frame by copying the original file, not a PNG snapshot.
-    if (/\.gif$/i.test(abs)) {
-      await copyFileToClipboard(abs);
-      return true;
-    }
-    const image=nativeImage.createFromBuffer(await fs.promises.readFile(abs));
-    if(image.isEmpty()) throw Error('图片无法解码');
-    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([image.toPNG()], {type:'image/png'}) })]);
-    return true;
-  });
-
-  const inspectArtifactFile = createArtifactFileInspector();
-  handle("halo:artifact-files", async (files, options) => {
-    if (!Array.isArray(files) || files.length > 100) throw Error('产物列表无效');
-    const found=await Promise.all(files.map(async file=>{
-      if(typeof file !== 'string') return null;
-      const abs=path.resolve(bridge.cwd || '.',file);
-      if(!isInsideProject(abs)) return null;
-      return inspectArtifactFile(file, abs, options);
-    }));
-    return found.filter(Boolean);
-  });
-
-  handle("halo:read-editable-file", p => readEditableFile(bridge.cwd || process.cwd(), p));
-  handle("halo:save-editable-file", input => saveEditableFile(bridge.cwd || process.cwd(), input));
-
-  handle("halo:read-file", async (p) => {
-    const abs = path.resolve(bridge.cwd || ".", p);
-    if (!isInsideProject(abs)) throw new Error("路径超出项目范围");
-    return { ...await readPreviewFile(abs, LIMITS.FILE_READ), path: abs };
-  });
-
-  handle("halo:open-path", async (p) => {
-    const abs = path.resolve(bridge.cwd || ".", p);
-    if (!isInsideProject(abs)) throw new Error("路径超出项目范围");
-    const error = await shell.openPath(abs);
-    if (error) throw new Error(error);
-    return true;
-  });
-
-  handle("halo:open-external", async (url) => {
-    const target = new URL(String(url));
-    if (!['http:', 'https:'].includes(target.protocol)) throw new Error("仅允许 HTTP 或 HTTPS 链接");
-    await shell.openExternal(target.href);
-    return true;
-  });
-
   /* 原生终端池：独立进程、批量输出和背压控制。 */
   const terminalMemory = new TerminalMemory(path.join(app.getPath('userData'), 'terminal-memory'));
   const terminals = new TerminalPool((ch, payload) => {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(ch, payload);
   }, terminalMemory);
   app.on("before-quit", () => terminals.dispose());
-  handle("halo:pty-start", (opts = {}) => terminals.start({ ...opts, project: bridge.cwd || process.cwd(), cwd: bridge.cwd || process.cwd() }));
-  handle('halo:pty-list', () => terminalMemory.list(bridge.cwd || process.cwd()));
-  handle('halo:pty-view', data => terminalMemory.view(data));
-  handle('halo:pty-command', data => terminalMemory.command(data));
-  handle("halo:pty-write", (data) => terminals.write(data));
-  handle("halo:pty-resize", (data) => terminals.resize(data));
-  handle("halo:pty-ack", (data) => terminals.ack(data));
-  handle("halo:pty-kill", (id) => terminals.kill(id));
-
+  registerWorkspaceIpc({
+    handle, shell, clipboard, nativeImage, ClipboardItem,
+    bridge, limits: LIMITS, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,
+  });
   handle("halo:pick-project", async (currentPath) => {
     const res = await dialog.showOpenDialog(mainWin, {
       title: "选择项目目录",
@@ -1028,151 +754,7 @@ function bootstrap() {
   }));
 
   /* ---------------- 插件与技能（pi 包生态） ---------------- */
-  const piHome = () => path.join(app.getPath("home"), ".pi", "agent");
-  const readPiSettings = () => {
-    try { return JSON.parse(fs.readFileSync(path.join(piHome(), "settings.json"), "utf8")); } catch { return {}; }
-  };
-  const writePiSettings = (obj) => {
-    fs.mkdirSync(piHome(), { recursive: true });
-    fs.writeFileSync(path.join(piHome(), "settings.json"), JSON.stringify(obj, null, 2) + "\n");
-  };
-  // Use the bundled Pi CLI and Electron's Node runtime on every platform.
-  const spawnPi = (args) => runPiCommand(args, {
-    cwd: bridge.cwd || app.getPath("home"),
-    timeout: LIMITS.PKG_TIMEOUT,
-  });
-  const pkgTypes = (p) => {
-    const kws = (p.keywords || []).map((k) => String(k).toLowerCase());
-    const hay = [p.name || "", p.description || "", kws.join(" ")].join(" ").toLowerCase();
-    const kwHas = (t) => kws.includes("pi-" + t) || kws.includes(t) || kws.includes(t + "s");
-    const txtHas = (t) => hay.includes(t);
-    const types = [];
-    if (kwHas("skill") || (txtHas("skill") && !kws.includes("pi-extension"))) types.push("skill");
-    if (kwHas("theme") || txtHas("theme")) types.push("theme");
-    if (kwHas("prompt") || txtHas("prompt")) types.push("prompt");
-    if (kwHas("extension") || /extension|adapter|toolbar|footer|overlay|dashboard|integrat|workflow/.test(hay)) types.push("extension");
-    if (!types.length) types.push(kws.length ? "extension" : "package");
-    return types;
-  };
-  handle("halo:pkg-builtin", () => listBuiltinSkills(store.data));
-  handle("halo:pkg-builtin-toggle", ({ name, enabled }) => setBuiltinSkillEnabled(store, name, enabled));
-  handle("halo:pkg-search", async ({ query = "", from = 0, size = 20, type = "" } = {}) => {
-    // Use the official catalog's search and category filters, then match names locally.
-    const t = ["extension", "skill", "theme", "prompt"].includes(String(type)) ? String(type) : "";
-    const category = "keywords:pi-package" + (t ? "," + t : "");
-    from = Math.max(0, Math.floor(Number(from) || 0));
-    size = Math.max(1, Math.min(250, Math.floor(Number(size) || 20)));
-    const j = await searchPackageNames(category, query, from, size);
-    const items = (j.objects || []).map((o) => {
-      const p = o.package || {};
-      return {
-        name: p.name || "",
-        desc: p.description || "",
-        version: p.version || "",
-        date: p.date || "",
-        author: p.publisher?.username || (typeof p.author === "string" ? p.author : p.author?.name) || "",
-        repo: p.links?.repository || "",
-        homepage: p.links?.homepage || "",
-        types: p.types?.length ? p.types : pkgTypes(p),
-      };
-    });
-    return { total: j.total || items.length, items };
-  });
-  /* 已安装列表 + 版本检测（本地 version vs registry latest → 待更新标记） */
-  const collectPkgs = async () => {
-    const st = readPiSettings();
-    const list = (st.packages || []).map((p) => {
-      if (typeof p === "string") {
-        const kind = p.startsWith("npm:") ? "npm" : p.startsWith("git:") || /^https?:\/\//.test(p) ? "git" : "本地";
-        return { raw: p, source: p, kind, disabled: false };
-      }
-      const src = p.source || "";
-      const kind = src.startsWith("npm:") ? "npm" : src.startsWith("git:") || /^https?:\/\//.test(src) ? "git" : "本地";
-      const disabled = ["extensions", "skills", "prompts", "themes"].every((k) => Array.isArray(p[k]) && p[k].length === 0);
-      return { raw: src, source: src, kind, disabled };
-    });
-    for (const p of list.filter((p) => p.kind === "npm")) {
-      const name = p.source.replace(/^npm:/, "").replace(/@[\w.+-]+$/, (m, off) => (off === 0 || p.source[off - 1] === "/" ? m : ""));
-      try {
-        const pj = JSON.parse(fs.readFileSync(path.join(piHome(), "npm", "node_modules", name, "package.json"), "utf8"));
-        p.version = pj.version || "";
-        p.types = pkgTypes(pj);
-        p.author = typeof pj.author === 'string' ? pj.author : pj.author?.name || '';
-        p.desc = pj.description || "";
-        p.homepage = pj.homepage || "";
-        p.repo = typeof pj.repository === "string" ? pj.repository : pj.repository?.url || "";
-      } catch {}
-    }
-    await checkPackageUpdates(list.filter(p => p.kind === 'npm'), { inferTypes: pkgTypes });
-    for (const p of list.filter((item) => item.kind === "git")) {
-      const repo = p.source.replace(/^git:/, "").replace(/^https?:\/\//, "").replace(/(?:\.git)?(?:#.*|@[^/]+)?$/, "");
-      if (!/^[\w.-]+\/[\w.-]+\/[\w.-]+$/.test(repo)) continue;
-      p.repo = "https://" + repo;
-      try {
-        const pj = JSON.parse(fs.readFileSync(path.join(piHome(), "git", repo, "package.json"), "utf8"));
-        p.desc = pj.description || "";
-        p.homepage = pj.homepage || "";
-        p.version = pj.version || "";
-        p.types = pkgTypes(pj);
-        p.author = typeof pj.author === 'string' ? pj.author : pj.author?.name || '';
-      } catch {}
-    }
-    return list;
-  };
-  handle("halo:pkg-installed", async () => collectPkgs());
-  /* 包源白名单：只允许 npm:/git:/https:/本地路径。
-   * CLI 参数以数组直接传给内置运行时，不经 shell 解释。 */
-  const PKG_SOURCE_RE = /^(npm:[A-Za-z0-9@._~/-]+(@[A-Za-z0-9._-]+)?|git:[^\s"'&|;<>()$`\\]+|https?:\/\/[^\s"'&|;<>()$`]+|\.\.?\/[^\s"'&|;<>()$`]+|[a-zA-Z]:\\[^\s"'&|;<>()$`]*)$/;
-  const ensureSource = (source) => {
-    if (!PKG_SOURCE_RE.test(String(source || ""))) throw new Error("不支持的包源：" + source);
-    return source;
-  };
-  handle("halo:pkg-install", async ({ source }) => {
-    ensureSource(source);
-    const r = await spawnPi(["install", source]);
-    if (!r.ok) throw new Error(r.error || r.output || `退出码 ${r.code}`);
-    return { output: r.output };
-  });
-  handle("halo:pkg-remove", async ({ source }) => {
-    ensureSource(source);
-    const r = await spawnPi(["remove", source]);
-    if (!r.ok) throw new Error(r.error || r.output || `退出码 ${r.code}`);
-    return { output: r.output };
-  });
-  handle("halo:pkg-update", async ({ source }) => {
-    ensureSource(source);
-    const r = await spawnPi(["update", source]);
-    if (!r.ok) throw new Error(r.error || r.output || `退出码 ${r.code}`);
-    return { output: r.output };
-  });
-  /* 一键更新：逐个更新所有待更新包（版本落后的 npm 包，逐个过白名单再执行） */
-  handle("halo:pkg-update-all", async () => {
-    const list = await collectPkgs();
-    const targets = list.filter((p) => p.update);
-    const results = [];
-    for (const t of targets) {
-      try { ensureSource(t.raw); } catch { results.push({ source: t.raw, ok: false, error: "包源不合法，已跳过" }); continue; }
-      const r = await spawnPi(["update", t.raw]);
-      results.push({ source: t.raw, ok: r.ok, error: r.ok ? undefined : (r.error || r.output || `退出码 ${r.code}`) });
-    }
-    return { total: targets.length, updated: results.filter((r) => r.ok).map((r) => r.source), failed: results.filter((r) => !r.ok) };
-  });
-  /* 启用 / 停用：停用 = settings 里该包改为全空 filter 对象（官方过滤机制），启用 = 恢复字符串 */
-  handle("halo:pkg-toggle", async ({ raw, on }) => {
-    const st = readPiSettings();
-    const list = Array.isArray(st.packages) ? st.packages : [];
-    const idx = list.findIndex((p) => (typeof p === "string" ? p : p.source) === raw);
-    if (idx < 0) throw new Error("未找到该包：" + raw);
-    if (on) {
-      list[idx] = typeof list[idx] === "string" ? list[idx] : list[idx].source;
-    } else {
-      const src = typeof list[idx] === "string" ? list[idx] : list[idx].source;
-      list[idx] = { source: src, extensions: [], skills: [], prompts: [], themes: [] };
-    }
-    st.packages = list;
-    writePiSettings(st);
-    return true;
-  });
+  registerPackageIpc({ handle, app, bridge, store, limits: LIMITS });
   handle("halo:projects-list", async options => bridge.projectsList(options));
   handle("halo:project-switch", ({ cwd }) => switchSession(() => bridge.switchProject(cwd)));
   handle("halo:project-add", ({ dir }) => switchSession(() => bridge.addProject(dir)));
@@ -1182,11 +764,6 @@ function bootstrap() {
   handle("halo:agent-default-get", async () => store.data.defaultAgent || "");
   handle("halo:agent-default-set", async ({ name }) => {
     store.set("defaultAgent", name || "");
-    return true;
-  });
-
-  handle("halo:pkg-reload", async () => {
-    await bridge.start(bridge.cwd);
     return true;
   });
 
@@ -1222,7 +799,6 @@ function bootstrap() {
     }
     return { files, skipped };
   };
-  handle("halo:pick-images", () => pickAttachments(true));
   handle("halo:pick-attachments", () => pickAttachments());
 
   // window controls

@@ -1285,6 +1285,7 @@ body.focus-mode #btnFocus .ic-collapse { display: block; }
    一轮回答一个块：头像一次，正文无气泡直接排版，
    思考折叠一行，工具轻量行，按时间顺序连排向下。 */
 .turn { display: flex; flex-direction: column; gap: 12px; animation: msgIn 0.5s var(--ease) both; position: relative; }
+#messages > .history-message { content-visibility: auto; contain-intrinsic-size: auto 120px; }
 .turn > *, .process-body > * { flex-shrink: 0; min-width: 0; }
 
 /* 正文：无气泡，全宽排版 */

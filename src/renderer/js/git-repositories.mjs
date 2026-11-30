@@ -294,7 +294,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       body.append(directoryRow);
       actions.append(button('gitRepoClone', '克隆', () => void runOperation('正在克隆…', () => call('gitRepositoryClone', { ...target(), parent: directory.value }), '克隆完成', true), 'mini-btn accent'));
     }
-    actions.append(button('gitRepoRefresh', '刷新状态', () => void openRepository(selected)));
+    actions.append(button('gitRepoRefresh', '刷新状态', () => void refreshRepositoryStatus()));
     body.append(actions);
     if (status.localPath) {
       const files = new Map((status.pendingFiles || []).map(path => [path, '待推送']));
@@ -418,6 +418,20 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       if (!result.upToDate) { await loadLocalRepositories(); await onChanged?.(status.localPath); }
     } catch (error) {
       if (alive && request === dialogSeq) { body.querySelector('#gitRepoUpdate').textContent = '重试同步'; dialogMessage(error.message, true); }
+    } finally { if (alive) operationControls(false); }
+  }
+  async function refreshRepositoryStatus() {
+    if (mutating) return;
+    const request = dialogSeq;
+    operationControls(true); dialogMessage();
+    const refresh = body.querySelector('#gitRepoRefresh'); refresh.textContent = '检查远端…';
+    try {
+      const result = await call('gitRepositoryRefreshStatus', target());
+      if (!alive || request !== dialogSeq) return;
+      status = result; renderManagement();
+      dialogMessage(status.behind ? `发现 ${status.behind} 个云端提交，尚未拉取` : '已检查远端，当前没有待同步提交');
+    } catch (error) {
+      if (alive && request === dialogSeq) { body.querySelector('#gitRepoRefresh').textContent = '重试刷新'; dialogMessage(error.message, true); }
     } finally { if (alive) operationControls(false); }
   }
   const target = () => ({ account: selected.account || account, fullName: selected.fullName });

@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "src/shared/**/*.mjs",
+    "src/main/logger.mjs",
+    "src/main/halo-store.mjs",
+    "src/main/auth-vault.mjs",
+    "src/main/desktop-control.mjs",
+    "src/main/ipc/**/*.mjs",
+    "src/renderer/js/usage-panel.mjs",
+    "src/renderer/js/quota-ui.mjs",
+    "src/renderer/js/file-tree.mjs",
+    "src/renderer/js/auth-modal.mjs",
+    "src/renderer/js/settings-models.mjs",
+    "src/renderer/js/server-ui.mjs"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "tmp"
+  ]
+}

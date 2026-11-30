@@ -22,7 +22,17 @@ export function createFileEditor({ api, body, status, notify }) {
     const input = document.createElement('textarea'); input.className = 'file-editor-input';
     input.setAttribute('aria-label', '编辑文件内容'); input.spellcheck = false; input.wrap = 'off';
     input.value = draft.content; input.autocapitalize = 'off'; input.autocomplete = 'off';
-    const count = () => { lines.textContent = Array.from({ length: input.value.split('\n').length }, (_, i) => i + 1).join('\n'); };
+    let renderedLines = 0;
+    const count = () => {
+      const text = input.value;
+      let total = 1;
+      for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) total++;
+      if (total === renderedLines) return;
+      renderedLines = total;
+      const buf = new Array(total);
+      for (let i = 0; i < total; i++) buf[i] = i + 1;
+      lines.textContent = buf.join('\n');
+    };
     count();
     input.addEventListener('input', () => {
       draft.content = input.value;

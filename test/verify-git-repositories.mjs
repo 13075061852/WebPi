@@ -124,6 +124,10 @@ try {
   await raw(['restore', '--staged', '--worktree', '--', 'notes.txt'], { cwd });
   await raw(['pull', '--ff-only', 'origin', 'main'], { cwd: source });
   await commit(source, 'server.txt', 'remote change', 'remote update'); await raw(['push', 'origin', 'main'], { cwd: source });
+  assert.equal((await repositories.status({ fullName: 'octocat/demo' })).behind, 0, 'Local-only status does not contact the remote');
+  const refreshedStatus = await repositories.status({ fullName: 'octocat/demo', refreshRemote: true });
+  assert.equal(refreshedStatus.behind, 1, 'Explicit refresh fetches remote refs before calculating behind count');
+  assert.equal(fs.existsSync(path.join(cwd, 'server.txt')), false, 'Refreshing status never pulls remote files');
   const updated = await repositories.update({ fullName: 'octocat/demo' });
   assert.equal(updated.upToDate, false);
   assert.equal(updated.status.dirty, false); assert.equal(await fs.promises.readFile(path.join(cwd, 'server.txt'), 'utf8'), 'remote change');

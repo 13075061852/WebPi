@@ -1,6 +1,12 @@
 // Snapshot of public releases; live history is merged when available.
 export const bundledReleases = [
   {
+    "version": "1.0.28",
+    "date": "2026-11-08T09:27:18Z",
+    "body": "## Pi Halo 1.0.28\n\n- 新增 Windows 桌面控制。你可以让星环查找和操作已打开的软件，包括查看控件、截图、点击、输入和快捷键。\n- 在当前会话直接授权任务涉及的窗口。停止任务或切换会话会撤销授权。\n- Windows x64 安装包内置 WinApp CLI 0.8.0，安装后可直接使用桌面控制，无需额外安装插件。\n",
+    "url": "https://github.com/13075061852/WebPi/releases/tag/v1.0.28"
+  },
+  {
   "version": "1.0.27",
   "date": "2026-11-06T07:09:00Z",
   "body": "## Pi Halo 1.0.27\n\n- 修复安装进度条中途归零、重复加载的问题：独立显示整体安装进度，按实际解压字节推进，切换阶段和重试时不回退，关键文件验证通过后才完成。\n- Pi 内核升级至 1.5.0，改善大型工具调用的流式解析性能，包含上下文压缩鉴权及 Windows 路径识别修复。\n- 验证工具参数校验、消息介入与撤回、压缩后队列、中文大文件写入、PowerShell 和项目对话恢复。\n\nWindows x64：下载 Pi-Halo-Setup-1.0.27.exe 安装，或在软件内检查更新。\r\n",

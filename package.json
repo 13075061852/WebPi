@@ -1,6 +1,6 @@
 {
   "name": "pi-halo",
-  "version": "1.0.28",
+  "version": "1.0.29",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
@@ -59,6 +59,13 @@
       "src/**/*",
       "assets/**/*",
       "!assets/themes/**/*",
+      "!assets/icon.png",
+      "!node_modules/@cloudflare/workerd-*/**/*",
+      "!node_modules/exceljs/dist/**/*",
+      "!node_modules/pdf-lib/dist/**/*",
+      "!node_modules/pdf-lib/src/**/*",
+      "!node_modules/pdfjs-dist/build/**/*",
+      "!node_modules/pdfjs-dist/web/**/*",
       "!node_modules/pdfkit/.yarn/**/*",
       "!node_modules/@microsoft/winappcli/**/*",
       "package.json",
@@ -123,7 +130,7 @@
     "docx": "^9.7.1",
     "electron-updater": "6.8.9",
     "exceljs": "^4.4.0",
-    "fast-xml-parser": "^5.11.1",
+    "fast-xml-parser": "^5.12.1",
     "image-size": "^1.2.1",
     "jszip": "^3.10.2",
     "node-pty": "^1.1.0",
@@ -131,14 +138,23 @@
     "pdfjs-dist": "^6.3.289",
     "pdfkit": "^0.20.2",
     "pptxgenjs": "^4.0.1",
-    "sharp": "0.35.4",
+    "sharp": "0.35.6",
     "ssh2": "^1.17.0",
-    "undici": "^7.29.0",
-    "wrangler": "4.131.2"
+    "undici": "^7.30.2",
+    "wrangler": "4.169.1"
   },
   "overrides": {
     "exceljs": {
       "uuid": "11.1.1"
+    },
+    "minimatch@3": {
+      "brace-expansion": "^1.1.22"
+    },
+    "minimatch@5": {
+      "brace-expansion": "^2.1.8"
+    },
+    "minimatch@9": {
+      "brace-expansion": "^2.1.8"
     }
   },
   "optionalDependencies": {

@@ -19,7 +19,8 @@ npm start
 
 | 目录 | 职责 |
 | --- | --- |
-| `src/main/` | 窗口、Pi SDK、账户、项目服务、文件与更新逻辑 |
+| `src/main/` | 窗口、Pi SDK、账户、项目服务、文件、IPC 模块与更新逻辑 |
+| `src/shared/` | 主进程/预加载/测试共享的 IPC 通道清单等公共契约 |
 | `src/preload/` | 渲染层可调用的受控 IPC API |
 | `src/renderer/` | 原生 HTML/CSS/JavaScript 界面与本地文件预览 |
 | `assets/` | 图标、技能、主题及办公示例 |
@@ -56,18 +57,20 @@ npm run test:workspace # 真实链路：agent 创建页面 → 自动预览 + �
 
 ```
 src/
-  main/main.mjs        Electron 主进程：启动动画调度、窗口、IPC 路由、文件树 watcher
-  main/pi-bridge.mjs   pi SDK 桥接：createAgentSessionRuntime 完整规则内嵌、多账户凭据库（safeStorage 加密）
-  main/inject/         预览帧注入脚本（触摸模拟 / 滚动条美化，独立文件便于 lint）
-  preload/preload.cjs  contextBridge 受控 API
-  renderer/            三栏 UI（原生 HTML/CSS/JS，零框架依赖）
-    js/theme.js       首帧前主题绘制（防闪色）
-    js/markdown.js    markdown-lite 渲染 / 语法高亮 / 流式增量渲染
-    js/app.js          pi 事件流 → UI 映射
-    splash.html/css/js 启动动画
+  main/main.mjs              Electron 主进程：启动动画调度、窗口、核心会话与工作区路由、文件树 watcher
+  main/ipc/                  按领域拆分的 IPC 注册模块（packages / git-and-env / media-and-workspace）
+  main/pi-bridge.mjs         pi SDK 桥接与会话调度；外提 pi-loader / halo-store / auth-vault / agent-scanner / quota-providers / logger
+  main/inject/               预览帧注入脚本（触摸模拟 / 滚动条美化，独立文件便于 lint）
+  shared/ipc-channels.mjs    主进程与预加载共享的 IPC 通道清单（单向/事件通道）
+  preload/preload.cjs        contextBridge 受控 API
+  renderer/                  三栏 UI（原生 HTML/CSS/JS，零框架依赖）
+    js/theme.js              首帧前主题绘制（防闪色）
+    js/markdown.js           markdown-lite 渲染 / 语法高亮 / 流式增量渲染
+    js/app.js                pi 事件流 → UI 主编排；拆分 server-ui / quota-ui / file-tree / auth-modal / settings-models / usage-panel 等 ES 模块
+    splash.html/css/js       启动动画
 ```
 
-渲染层使用原生 HTML/CSS/JavaScript，无需前端框架构建步骤；主进程通过 Pi SDK 管理会话，并经受控 IPC 向界面转发事件。
+渲染层使用原生 HTML/CSS/JavaScript，无需前端框架构建步骤；根目录 `tsconfig.json` 提供渐进式 JSDoc 静态类型检查配置；主进程通过 Pi SDK 管理会话，并经受控 IPC 向界面转发事件。离线回归（`npm run test:regressions`）按每测试独立沙盒目录并发执行，GitHub Actions 同时运行 Ubuntu 全量回归与 Windows 冒烟检查（`.github/workflows/ci.yml`）。
 
 ### Windows 原生模块与打包验证
 

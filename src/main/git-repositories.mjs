@@ -345,11 +345,21 @@ export class GitRepositories {
     }
     return context;
   }
-  async status({ account: value, fullName, cwd } = {}) {
+  async status({ account: value, fullName, cwd, refreshRemote = false } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const repository = await this.repository(account, fullName);
     const localPath = cwd || this.localPath(account, fullName);
-    try { return await this.inspect(account, fullName, localPath, repository); }
+    try {
+      let state = await this.inspect(account, fullName, localPath, repository);
+      // The normal view is intentionally local-only. An explicit refresh updates
+      // origin/<branch> first, so its ahead/behind values describe the remote now.
+      if (refreshRemote && state.hasRepository && state.hasCommits && state.branch) {
+        await this.ensureRemote(account, repository, localPath);
+        await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd: localPath });
+        state = await this.inspect(account, fullName, localPath, repository);
+      }
+      return state;
+    }
     catch (error) {
       if (cwd || !error.localMissing) throw error;
       return { ...await this.inspect(account, fullName, '', repository), missingLocalPath: localPath };

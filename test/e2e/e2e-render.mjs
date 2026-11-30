@@ -79,14 +79,17 @@ async function screenshot(file) {
 await send("Runtime.enable");
 await send("Page.enable");
 
-// wait for the app + debug hook
+// wait for the app + debug hook + initial workspace ready so startup restore doesn't clear Scenario A mid-stream
 let ready = false;
-for (let i = 0; i < 30; i++) {
-  try { ready = await evalJS("!!window.__haloDispatch"); } catch {}
+for (let i = 0; i < 60; i++) {
+  try {
+    ready = await evalJS("!!window.__haloDispatch && document.querySelector('#btnSend') && !document.querySelector('#btnSend').disabled");
+  } catch {}
   if (ready) break;
-  await sleep(500);
+  await sleep(250);
 }
-if (!ready) throw new Error("__haloDispatch not available");
+if (!ready) throw new Error("__haloDispatch or workspace ready not available");
+await sleep(300);
 // Base themes and legacy-theme migration are exercised in isolated e2e-themes.mjs.
 console.log("app ready, injecting scenarios...");
 
@@ -461,6 +464,8 @@ const attachmentResult = await evalJS(`(() => {
   const $ = (selector, root=document) => root.querySelector(selector);
   const esc = text => text.replaceAll('&','&amp;').replaceAll('<','&lt;');
   const trunc = text => text;
+  const fileIconFor = () => '<span class="ic"></span>';
+  const formatFileSize = n => (n ? n + ' B' : '');
   ${attachmentRenderer}
   renderAttachments();
   const row = $('#attachRow');

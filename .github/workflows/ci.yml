@@ -48,3 +48,49 @@ jobs:
       # 离线功能回归：隔离会话/认证夹具，不需要模型账户或全局 pi SDK
       # Includes check-touch-script.mjs exactly once.
       - run: npm run test:regressions
+
+  windows-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Windows source and platform-specific offline checks
+        shell: pwsh
+        run: |
+          $sandbox = Join-Path $env:RUNNER_TEMP ('halo-win-smoke-' + [guid]::NewGuid().ToString('N'))
+          $env:HOME = $sandbox
+          $env:USERPROFILE = $sandbox
+          $env:APPDATA = Join-Path $sandbox 'roaming'
+          $env:LOCALAPPDATA = Join-Path $sandbox 'local'
+          $env:PI_CODING_AGENT_DIR = Join-Path $sandbox 'agent'
+          $env:PI_OFFLINE = '1'
+          New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA, $env:PI_CODING_AGENT_DIR | Out-Null
+          try {
+            node scripts/check-source.mjs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $tests = @(
+              'test/verify-windows-proxy.mjs',
+              'test/verify-store-proxy.mjs',
+              'test/verify-environment-detection.mjs',
+              'test/verify-environment-fallback.mjs',
+              'test/verify-installer-native.mjs',
+              'test/verify-installer-progress.mjs',
+              'test/verify-terminal-memory.mjs',
+              'test/verify-desktop-control.mjs',
+              'test/verify-workspace-path.mjs',
+              'test/verify-text-file-editor.mjs',
+              'test/verify-release-inputs.mjs'
+            )
+            foreach ($t in $tests) {
+              Write-Host "RUN $t"
+              node $t
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $sandbox
+          }
