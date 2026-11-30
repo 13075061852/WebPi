@@ -60,13 +60,16 @@ jobs:
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
       - name: Windows source and platform-specific offline checks
-        shell: pwsh
+        shell: powershell
         run: |
           $sandbox = Join-Path $env:RUNNER_TEMP ('halo-win-smoke-' + [guid]::NewGuid().ToString('N'))
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
           $env:HOME = $sandbox
           $env:USERPROFILE = $sandbox
           $env:APPDATA = Join-Path $sandbox 'roaming'
           $env:LOCALAPPDATA = Join-Path $sandbox 'local'
+          $env:TEMP = $sandbox
+          $env:TMP = $sandbox
           $env:PI_CODING_AGENT_DIR = Join-Path $sandbox 'agent'
           $env:PI_OFFLINE = '1'
           New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA, $env:PI_CODING_AGENT_DIR | Out-Null

@@ -150,7 +150,9 @@ $key = $fixture`;
     const isolatedPathScript = pathScript.replace("$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')", fakeKey)
       .replace(/# Notify Explorer[\s\S]*Write-Output 'USER_PATH_UPDATED'/, "Write-Output ($fixture | ConvertTo-Json -Compress)");
     assert.ok(!isolatedPathScript.includes('Registry]::CurrentUser')); assert.ok(!isolatedPathScript.includes('Add-Type'));
-    const executeFixture = existing => spawnSync(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(isolatedPathScript, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, env: { ...process.env, HALO_PATH_FIXTURE: existing }, timeout: 10000 });
+    const cleanPsEnv = { ...process.env };
+    delete cleanPsEnv.PSModulePath;
+    const executeFixture = existing => spawnSync(path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(isolatedPathScript, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, env: { ...cleanPsEnv, HALO_PATH_FIXTURE: existing }, timeout: 10000 });
     const merged = executeFixture('C:\\first');
     assert.equal(merged.status, 0, merged.stderr);
     const mergedState = JSON.parse(merged.stdout.trim());
@@ -169,12 +171,13 @@ $key = $fixture`;
         if (script.includes('Expand-Archive')) {
           // The only real process in this install fixture unpacks the tiny local text ZIP.
           assert.ok(script.includes('NODE_ARCHIVE_EXTRACTED'));
-          const extracted = spawnSync(file, args, { windowsHide: true, encoding: 'utf8', env: { ...process.env }, timeout: 15000 });
+          const extracted = spawnSync(file, args, { windowsHide: true, encoding: 'utf8', env: cleanPsEnv, timeout: 15000 });
           assert.equal(extracted.status, 0, extracted.stderr);
         } else { assert.ok(script.includes('USER_PATH_UPDATED')); pathWrites++; }
         return { code: 0 };
       };
-      assert.equal((await installOfficialTool('node', { env, arch, run, download })).code, 0);
+      const installed = await installOfficialTool('node', { env, arch, run, download });
+      assert.equal(installed.code, 0, installed.error || installed.output);
       const target = path.join(env.LOCALAPPDATA, 'Pi Halo', 'environment', folder);
       assert.ok(env.Path.endsWith(target)); assert.equal(pathWrites, 1);
       assert.deepEqual(await fs.readdir(path.dirname(target)), [folder]);
