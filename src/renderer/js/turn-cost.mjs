@@ -1,4 +1,4 @@
-const domestic = /^(deepseek|moonshotai|minimax|zai|z-ai|zhipu|dashscope|alibaba|qwen|siliconflow|volcengine|doubao|baidu|tencent)(-|$)/i;
+const domestic = /^(deepseek|moonshotai|minimax|zai|z-ai|zhipu|dashscope|alibaba|qwen|siliconflow|volcengine|doubao|baidu|tencent|stepfun)(-|$)/i;
 import { estimateSubscriptionCost, isSubscriptionProvider } from '../../shared/subscription-cost.mjs';
 
 // Official CNY / million tokens, verified 2026-09-18:

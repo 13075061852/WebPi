@@ -44,7 +44,9 @@ export function initResponsiveLayout({ onToggleSidebar, onChange = () => {} } = 
     sync();
   });
   document.addEventListener('pointerdown', event => {
-    if (!sidebar.contains(event.target) && !sidebarButton.contains(event.target)) body.classList.remove('sb-drawer-open');
+    if (!sidebar.contains(event.target) && !sidebarButton.contains(event.target)) {
+      body.classList.remove('sb-drawer-open');
+    }
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && body.classList.contains('sb-drawer-open')) {

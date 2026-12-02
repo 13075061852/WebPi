@@ -27,6 +27,20 @@ try {
   await assert.rejects(previewAttachment(file, 1, []), /不属于当前对话/, 'Switching chats revokes previous attachment access');
   const zip = path.join(dir, 'archive.zip'); await fs.writeFile(zip, 'not rendered');
   await assert.rejects(previewAttachment(zip, 1, message(zip)), /暂不支持/);
+  const svg = path.join(dir, 'vector.svg'); await fs.writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>');
+  const svgResult = await previewAttachment(svg, undefined, message(svg));
+  assert.equal(svgResult.ext, 'svg');
+  assert.equal(svgResult.mediaType, 'image/svg+xml');
+  assert.ok(svgResult.url.startsWith('data:image/svg+xml;base64,'));
+  const tsv = path.join(dir, 'table.tsv'); await fs.writeFile(tsv, 'a\tb\n1\t2\n');
+  const tsvResult = await previewAttachment(tsv, undefined, message(tsv));
+  assert.equal(tsvResult.ext, 'tsv');
+  assert.equal(tsvResult.content, 'a\tb\n1\t2\n');
+  for (const [name, expectedMime] of [['a.ico', 'image/x-icon'], ['b.avif', 'image/avif'], ['c.mov', 'video/quicktime'], ['d.opus', 'audio/ogg']]) {
+    const p = path.join(dir, name); await fs.writeFile(p, Buffer.from([1, 2, 3, 4]));
+    const res = await previewAttachment(p, undefined, message(p));
+    assert.equal(res.mediaType, expectedMime);
+  }
   await fs.unlink(file);
   assert.deepEqual(await attachmentFileMetadata([file], message(file)), [{ file, missing: true }]);
   await assert.rejects(previewAttachment(file, 1, message(file)), /已移动或删除/);

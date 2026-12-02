@@ -11,6 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { serverTools } from './server-tools.mjs';
 import { registerNaiveProvider } from './naive-provider.mjs';
+import { registerStepfunProvider } from './stepfun-provider.mjs';
 import { promoteQueuedMessage, removeQueuedMessage } from './queue-promotion.mjs';
 import { startCompactionQueue } from './compaction-queue.mjs';
 import { OutputRate } from '../shared/output-rate.mjs';
@@ -98,8 +99,27 @@ export class PiBridge {
     this.emit("halo:state", this.publicState());
   }
 
+  workspaceDisplayName(cwd = this.cwd, serverId = null) {
+    if (serverId) {
+      const server = this.servers?.list().find(item => item.id === serverId);
+      if (server?.name) return server.name;
+    }
+    if (!cwd) return "";
+    const key = PiBridge.normPath(cwd);
+    const repo = Object.values(this.store?.data?.githubRepositories || {})
+      .find(item => item?.localPath && PiBridge.normPath(item.localPath) === key);
+    if (repo) {
+      const repoName = repo.displayName || repo.name || (typeof repo.fullName === 'string' ? repo.fullName.split('/').at(-1) : '');
+      if (repoName) return repoName;
+    }
+    const project = (this.store?.data?.projects || []).find(item => item?.cwd && PiBridge.normPath(item.cwd) === key);
+    if (project?.name) return project.name;
+    return path.basename(cwd) || cwd;
+  }
+
   publicState() {
     const s = this.session;
+    const serverId = this.serverTargets?.get(s?.sessionId) || null;
     let contextTokens = 0;
     let contextEstimated = false;
     try {
@@ -114,8 +134,9 @@ export class PiBridge {
     return {
       ready: !!s,
       cwd: this.cwd,
+      projectName: this.workspaceDisplayName?.(this.cwd, serverId) || "",
       sessionId: s?.sessionId,
-      serverId: this.serverTargets?.get(s?.sessionId) || null,
+      serverId,
       sessionFile: s?.sessionFile,
       model: s?.model
         ? { provider: s.model.provider, id: s.model.id, name: s.model.name || s.model.id, contextWindow: s.model.contextWindow }
@@ -186,6 +207,7 @@ async _doStart() {
       // Catalog requests and expired-token refreshes must not gate first use.
       this.modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
       registerNaiveProvider(this.modelRuntime);
+      registerStepfunProvider(this.modelRuntime);
     }
 
     // 初始会话：恢复本项目 lastSession（若有），否则全新会话
@@ -535,7 +557,7 @@ async _doStart() {
         }
       } catch {}
       ctx.eventSeq = (ctx.eventSeq || 0) + 1;
-      if (event.type === "agent_start") { ctx.startedAt = Date.now(); ctx.activeTools = {}; ctx.imageProgress = {}; ctx.partial = null; }
+      if (event.type === "agent_start") { ctx.startedAt = Date.now(); ctx.activeTools = {}; ctx.imageProgress = {}; ctx.videoProgress = {}; ctx.partial = null; }
       if (event.type === 'message_start' && event.message?.role === 'user') {
         ctx.outputRate = new OutputRate();
         ctx.rateUserTimestamp = event.message.timestamp;
@@ -562,9 +584,24 @@ async _doStart() {
         const progress = (event.partialResult || event.partial || event.result)?.details?.imageProgress;
         if (progress) (ctx.imageProgress ||= {})[event.toolCallId] = { stage: progress.stage, startedAt: progress.startedAt };
       }
+      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'video_generate') {
+        const details = (event.partialResult || event.partial || event.result)?.details;
+        if (details && details.model && details.provider && !details.confirmation && details.status !== 'awaiting_confirmation') {
+          (ctx.videoProgress ||= {})[event.toolCallId] = {
+            status: details.status, provider: details.provider, provider_name: details.provider_name,
+            model: details.model, duration: details.duration, resolution: details.resolution, ratio: details.ratio,
+            prompt: details.prompt, hasFirstFrame: details.hasFirstFrame, task_id: details.task_id,
+            progress: details.progress, estimate: details.estimate || details.billing?.estimate || null,
+            startedAt: details.startedAt || ctx.videoProgress?.[event.toolCallId]?.startedAt || Date.now(),
+          };
+        } else if (details?.confirmation || details?.status === 'awaiting_confirmation') {
+          delete (ctx.videoProgress ||= {})[event.toolCallId];
+        }
+      }
       if (event.type === "tool_execution_end") {
         delete (ctx.activeTools ||= {})[event.toolCallId];
         delete (ctx.imageProgress ||= {})[event.toolCallId];
+        delete (ctx.videoProgress ||= {})[event.toolCallId];
       }
       let forwardedEvent = event;
       if (event.type === 'message_end' && event.message?.role === 'assistant' && ctx.outputRate?.ms > 0) {
@@ -582,7 +619,7 @@ async _doStart() {
           followUpAttachments: queued.followUp.map((names) => [...names]) };
       }
       if (event.type === "agent_settled") {
-        ctx.partial = null; ctx.activeTools = {}; ctx.imageProgress = {};
+        ctx.partial = null; ctx.activeTools = {}; ctx.imageProgress = {}; ctx.videoProgress = {};
         const user = [...(session.messages || [])].reverse().find(m => m.role === 'user');
         if (ctx.startedAt && user?.timestamp) {
           const timings = this.store.data.turnTimings || {};
@@ -714,6 +751,7 @@ async _doStart() {
       // Each session owns a separate runtime and needs the same provider definition
       // as the login/model picker runtime to resolve its stored credentials.
       registerNaiveProvider(services.modelRuntime);
+      registerStepfunProvider(services.modelRuntime);
       // A fresh Windows computer already has PowerShell; do not require Git
       // Bash just to execute local commands. Preserve explicit user tool choices.
       if (process.platform === 'win32' && services.settingsManager.getDefaultTools() === undefined) {
@@ -1598,7 +1636,7 @@ async _doStart() {
         steeringAttachments: queue.steering.map(names => [...names]), followUpAttachments: queue.followUp.map(names => [...names]), revision: ctx?.queueRevision || 0 },
       turnTimings: this.store.data.turnTimings?.[this.session?.sessionId] || {},
       partial: ctx?.partial ? structuredClone(ctx.partial) : null,
-      startedAt: ctx?.startedAt || null, activeTools: { ...ctx?.activeTools }, imageProgress: structuredClone(ctx?.imageProgress || {}),
+      startedAt: ctx?.startedAt || null, activeTools: { ...ctx?.activeTools }, imageProgress: structuredClone(ctx?.imageProgress || {}), videoProgress: structuredClone(ctx?.videoProgress || {}),
     };
   }
 

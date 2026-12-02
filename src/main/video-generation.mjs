@@ -97,7 +97,15 @@ export class VideoGeneration {
   async run(callId, args, cwd, signal, onUpdate) {
     signal?.throwIfAborted();
     const publicJob = job => ({ task_id: job.id, provider: job.provider, model: job.model, provider_name: videoSpec(job.provider).name, status: job.status, usage: job.usage || null,
-      timing: job.timing || null, billing: job.billing || null, ...(job.file ? { file: job.file } : {}),
+      timing: job.timing || null, billing: job.billing || null,
+      ...(Number.isFinite(job.duration) ? { duration: job.duration } : {}),
+      ...(job.resolution ? { resolution: job.resolution } : {}),
+      ...(job.ratio ? { ratio: job.ratio } : {}),
+      ...(job.prompt ? { prompt: job.prompt } : {}),
+      ...(job.hasFirstFrame ? { hasFirstFrame: true } : {}),
+      ...(Number.isFinite(job.progress) ? { progress: job.progress } : {}),
+      ...(Number.isFinite(job.submittedAt || job.startedAt) ? { startedAt: job.submittedAt || job.startedAt } : {}),
+      ...(job.file ? { file: job.file } : {}),
       ...(job.sha256 ? { sha256: job.sha256 } : {}) });
     if (args.action === 'list') return { tasks: this.jobs().filter(job => sameCwd(job.cwd, cwd)).slice(-20).map(publicJob) };
     if (args.action === 'models') {
@@ -142,7 +150,8 @@ export class VideoGeneration {
         const rules = spec.modelOptions[options.model];
         if (rules.requiresFirstFrame && !args.first_frame) throw Error('当前模型需要首帧图片');
         if (args.first_frame && !rules.supportsFirstFrame) throw Error('当前模型不支持首帧图片，请选择图生视频模型');
-        selection = { provider: config.provider, provider_name: spec.name, model: options.model, status: 'preparing' };
+        selection = { provider: config.provider, provider_name: spec.name, model: options.model, duration: options.duration,
+          resolution: options.resolution, ratio: options.ratio, prompt: args.prompt.trim(), hasFirstFrame: Boolean(args.first_frame), status: 'preparing', startedAt };
         let firstFrame;
         if (args.first_frame) {
           if (typeof args.first_frame !== 'string') throw Error('首帧图片路径无效');
@@ -178,15 +187,17 @@ export class VideoGeneration {
           ]) : null;
         }
         signal?.throwIfAborted();
-        selection = { provider: config.provider, provider_name: spec.name, model: options.model, status: 'preparing' };
+        selection = { provider: config.provider, provider_name: spec.name, model: options.model, duration: options.duration,
+          resolution: options.resolution, ratio: options.ratio, prompt: args.prompt.trim(), hasFirstFrame: Boolean(firstFrame),
+          estimate: quote?.available ? quote : null, status: 'preparing', startedAt: this.now() };
         update(`${spec.name} · ${options.model}：正在提交视频任务…`);
         let id;
         try { id = await this.provider(config.provider, config.network).create(key, { ...options, prompt: args.prompt.trim(), firstFrame }, signal); }
         catch (error) { throw Error(`${error.message}。提交结果不确定时请到 ${spec.name} 平台核对，勿自动重复生成。`); }
         const submittedAt = this.now();
-        job = { id, provider: config.provider, ...options, network: config.network, cwd: path.resolve(cwd), callId, status: 'queued', createdAt: new Date(submittedAt).toISOString(),
+        job = { id, provider: config.provider, ...options, prompt: args.prompt.trim(), hasFirstFrame: Boolean(firstFrame), network: config.network, cwd: path.resolve(cwd), callId, status: 'queued', createdAt: new Date(submittedAt).toISOString(),
           startedAt, submittedAt, timing: { submissionMs: Math.max(0, submittedAt - startedAt) },
-          billing: { requested: { ...options, inputType: firstFrame ? 'image' : 'text' }, estimate: null, actual: null } };
+          billing: { requested: { ...options, inputType: firstFrame ? 'image' : 'text' }, estimate: quote?.available ? quote : null, actual: null } };
         try { this.saveJob(job); recorded = true; } catch { throw Error(`视频任务已提交（${id}），但本地记录保存失败；请到 ${spec.name} 平台查询，勿重新提交`); }
       }
       const delivered = job.file && fsSync.existsSync(job.file);
@@ -200,6 +211,7 @@ export class VideoGeneration {
         const result = await provider.query(key, job.id, signal);
         if (delivered && result.status !== 'succeeded') return { ...publicJob(job), message: '本地视频已交付，平台结算状态尚未更新' };
         job.status = result.status;
+        if (typeof result.progress === 'number' && Number.isFinite(result.progress) && result.progress >= 0 && result.progress <= 100) job.progress = result.progress;
         if (result.status === 'succeeded' && videoHistoryURL(result.url)) job.url = videoHistoryURL(result.url);
         if (result.usage) job.usage = result.usage;
         recordBilling();
@@ -223,7 +235,7 @@ export class VideoGeneration {
           job.completedAt = completedAt;
           recordBilling();
           Object.assign(job, output); this.saveJob(job);
-          return { ...publicJob(job), bytes: output.bytes, message: '视频已下载并完成 MP4 基本校验，界面已可播放。请立即返回视频链接、实际模型与消耗；用户未要求时无需额外截图、解码检查或外发。' };
+          return { ...publicJob(job), bytes: output.bytes, message: '视频已下载并完成 MP4 基本校验，界面会在回复底部统一显示可播放的视频交付卡片。正文只简短说明实际厂家/模型与消耗，不要重复输出视频链接或裸路径（若重命名或移动再提供一次最终路径链接）；用户未要求时无需额外截图、解码检查或外发。' };
         }
         if (['failed', 'cancelled'].includes(job.status)) return { ...publicJob(job), error: result.error || '视频任务未完成' };
         if (Date.now() >= deadline) break;
@@ -242,7 +254,7 @@ export class VideoGeneration {
 export function videoTool(cwd, getService) {
   return {
     name: 'video_generate', label: '视频生成',
-    description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。调用收费视频生成 API 前必须由用户在对话内的视频参数确认区域明确同意，即使用户说生成视频也不能跳过确认。未确认或拒绝时改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。先用 models 查看同一套 default_config 和参数要求。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后立即返回 Markdown 视频链接，说明实际 provider_name、model 和 usage.amount/usage.unit；usage 为 null 时说明平台未返回实际消耗，不以预估代替。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
+    description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。调用收费视频生成 API 前必须由用户在对话内的视频参数确认区域明确同意，即使用户说生成视频也不能跳过确认。未确认或拒绝时改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。先用 models 查看同一套 default_config 和参数要求。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后界面会在回复底部统一显示视频交付卡片，正文只需简短说明实际 provider_name、model 和 usage.amount/usage.unit（usage 为 null 时说明平台未返回实际消耗，不以预估代替），不要重复输出播放链接或裸路径（仅重命名/移动后给出一次最终路径链接）。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['generate', 'status', 'list', 'models'] },
       prompt: { type: 'string', description: '完整视频场景文本。用户已有完整可执行场景、连续动作脚本、分镜或多项具体视觉约束时，默认原文保留措辞、分段、时序与细节，不润色、概括或压缩；后续只说生成也沿用该脚本。仅明确要求优化或场景信息不足的简单请求才按 halo-video-prompt 补全，用户禁止改写时始终用原文。' },

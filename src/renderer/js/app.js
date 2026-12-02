@@ -8,6 +8,7 @@ import { syncConversationSelection } from './conversation-selection.mjs';
 import { createConversationMotion } from './conversation-motion.mjs';
 import { resolvePreviewPath } from './preview-path.mjs';
 import { mountPDFPreview } from './pdf-preview.mjs';
+import { renderDelimitedTable } from './csv-preview.mjs';
 import { previewEmpty, initPreviewClock } from './preview-empty.mjs';
 import { artifactPath, replyArtifacts, decorateArtifactCard, filterArtifactPlayback } from "./artifacts.mjs";
 import { initAppUpdates } from './app-updates.mjs';
@@ -35,6 +36,7 @@ import { toolIcon, thinkingIcon } from './tool-icons.mjs';
 import { wireToolDetails, setToolDetailsOpen } from './tool-details.mjs';
 import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
+import { mountVideoProgress } from './video-progress.mjs';
 import { starterPrompts } from './starter-prompts.mjs';
 import { portKey as serverPortKey, createServerUI } from './server-ui.mjs';
 import { formatQuotaShort, createQuotaUI } from './quota-ui.mjs';
@@ -64,10 +66,12 @@ let proxySettings;
 let digitalHuman;
 let gitRepositoriesUI;
 let projectRows = [];
+let repoProjects = [];
+let serverConversations = [];
 
 /* ---- 渲染层常量（与主进程 LIMITS 对应，收敛魔法数字） ---- */
 const CONFIRM_RESET_MS = 2600;        // 两步删除确认：未二次确认时恢复的毫秒数
-const TRUNC_TOOL_ARG = 120;           // 工具参数展示截断长度
+const TRUNC_TOOL_ARG = 240;           // 工具参数展示截断长度（由 CSS text-overflow 负责视口裁剪）
 const IMG_DOWNSCALE = { maxBytes: 400 * 1024, maxEdge: 1600, quality: 0.85 }; // 附件图片降采样阈值
 
 // 预览帧触摸脚本回报滚动位置（仅接受当前活动预览 iframe 的消息）
@@ -167,7 +171,9 @@ document.addEventListener("DOMContentLoaded", () => {
         active: !S.state?.serverId && normPath(S.state?.cwd) === normPath(repository.localPath),
         repository,
       }));
+      repoProjects = projects;
       renderProjectGroups(container, projects, { onManage });
+      syncWorkspaceLabel();
     },
     onChanged: async cwd => {
       await loadProjects();
@@ -327,6 +333,7 @@ const portKey = serverPortKey;
 const {
   updatePortSelection,
   refreshServers,
+  startNewServerSession,
   closeServerMenus,
   initServerUI,
 } = createServerUI({
@@ -339,6 +346,7 @@ const {
   restoreHistory, loadSessions, removeWorkspaceItem, setConversationWaiting,
   clearChat, loadQuota, finishSessionSwitch, openSession, requestDeleteSession,
   conversationActions, syncSessionDeleteControls,
+  onServersRefreshed: (conversations = []) => { serverConversations = conversations; syncWorkspaceLabel(); },
   stateRef: {
     getBrowsingServerId: () => browsingServerId,
     setBrowsingServerId: (v) => { browsingServerId = v; },
@@ -350,6 +358,168 @@ const {
     bumpPortPreviewRequest: () => ++portPreviewRequest,
   },
 });
+
+function resolveWorkspaceInfo(st = S.state) {
+  if (!st) return { name: "", folder: "", kind: "project" };
+  const folder = st.cwd ? (st.cwd.split(/[\\/]/).filter(Boolean).pop() || st.cwd) : "";
+  if (st.serverId) {
+    const serverEl = document.querySelector(`.server-group[data-server-id="${CSS.escape(st.serverId)}"] .server-group-toggle span`);
+    return { name: serverEl?.textContent || st.projectName || folder, folder: "", kind: "server" };
+  }
+  if (st.cwd) {
+    const key = normPath(st.cwd);
+    const repo = repoProjects.find(project => normPath(project.cwd) === key);
+    if (repo?.name) return { name: repo.name, folder, kind: "repo" };
+    const project = projectRows.find(item => normPath(item.cwd) === key);
+    if (project?.name) return { name: project.name, folder, kind: project.kind === 'repository' ? "repo" : "project" };
+  }
+  return { name: st.projectName || folder, folder, kind: "project" };
+}
+
+function currentWorkspaceSessions(st = S.state) {
+  if (!st) return [];
+  if (st.serverId) {
+    return serverConversations.filter(c => c.serverId === st.serverId && sessionNotDeleted(c));
+  }
+  if (st.cwd) {
+    const key = normPath(st.cwd);
+    const project = projectRows.find(item => normPath(item.cwd) === key);
+    const rows = project?.sessions?.length ? project.sessions : (S.sessions || []);
+    return rows.filter(sessionNotDeleted);
+  }
+  return (S.sessions || []).filter(sessionNotDeleted);
+}
+
+let chatSessionMenuCloseTimer = null;
+function closeChatSessionMenu(immediate = false) {
+  clearTimeout(chatSessionMenuCloseTimer);
+  const hide = () => {
+    const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
+    if (menu) menu.hidden = true;
+    btn?.setAttribute("aria-expanded", "false");
+    wrap?.classList.remove("is-open");
+  };
+  if (immediate) hide();
+  else chatSessionMenuCloseTimer = setTimeout(hide, 160);
+}
+
+function renderChatSessionMenu() {
+  const menu = $("#chatSessionMenu");
+  if (!menu) return;
+  const st = S.state;
+  const { name, kind } = resolveWorkspaceInfo(st);
+  const sessions = currentWorkspaceSessions(st);
+  const curFile = normPath(st?.sessionFile || "");
+  menu.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "chat-session-menu-head";
+  const pathText = document.createElement("span");
+  pathText.className = "chat-session-menu-path";
+  pathText.textContent = kind === "server" ? `${name} · 服务器对话` : (st?.cwd || name);
+  pathText.title = pathText.textContent;
+  head.append(pathText);
+  if (sessions.length) {
+    const count = document.createElement("span");
+    count.className = "chat-session-menu-count";
+    count.textContent = `${sessions.length} 条`;
+    head.append(count);
+  }
+  menu.append(head);
+
+  if (!sessions.length) {
+    const empty = document.createElement("div");
+    empty.className = "chat-session-empty";
+    empty.textContent = "当前目录暂无其他对话";
+    menu.append(empty);
+    return;
+  }
+
+  const list = document.createElement("div");
+  list.className = "chat-session-menu-list";
+  for (const session of sessions) {
+    const active = curFile && normPath(session.file) === curFile;
+    const item = document.createElement("button");
+    item.type = "button";
+    item.role = "menuitem";
+    item.className = "chat-session-item" + (active ? " is-active" : "");
+    item.dataset.conversationFile = session.file || "";
+    const label = session.name || "新会话";
+    item.title = session.running ? `${label} · 正在执行` : label;
+
+    const status = document.createElement("span");
+    status.className = "chat-session-item-status";
+    status.setAttribute("aria-hidden", "true");
+    if (session.running) {
+      const spin = document.createElement("i");
+      spin.className = "conversation-spinner";
+      status.append(spin);
+    } else if (active) {
+      status.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m3.5 8.5 3 3 6-6.5"/></svg>';
+    }
+
+    const text = document.createElement("span");
+    text.className = "chat-session-item-name";
+    text.textContent = label;
+    item.append(status, text);
+
+    item.addEventListener("click", async () => {
+      closeChatSessionMenu(true);
+      if (active) return;
+      if (st?.serverId) {
+        browsingServerId = st.serverId;
+        await openSession(session.file);
+        void refreshServers();
+      } else {
+        await openSession(session.file);
+        void loadProjects();
+      }
+    });
+    list.append(item);
+  }
+  menu.append(list);
+}
+
+let lastChatMenuRefresh = 0;
+function openChatSessionMenu() {
+  clearTimeout(chatSessionMenuCloseTimer);
+  renderChatSessionMenu();
+  const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
+  if (menu) menu.hidden = false;
+  btn?.setAttribute("aria-expanded", "true");
+  wrap?.classList.add("is-open");
+  if (Date.now() - lastChatMenuRefresh > 2000) {
+    lastChatMenuRefresh = Date.now();
+    if (S.state?.serverId) void refreshServers();
+    else void loadSessions();
+  }
+}
+
+function syncWorkspaceLabel(st = S.state) {
+  const { name, kind } = resolveWorkspaceInfo(st);
+  if (!name) return;
+  const title = st?.cwd || name;
+  const sp = $("#sessionProjectName");
+  if (sp) { sp.textContent = name; sp.title = title; }
+  const wp = $("#welcomeProjectName");
+  if (wp) { wp.textContent = name; wp.title = title; }
+  const group = $("#chatWorkspaceGroup");
+  if (group) group.hidden = false;
+  const ws = $("#chatWorkspace");
+  if (ws) {
+    ws.dataset.kind = kind;
+    const wsName = $("#chatProjectName");
+    if (wsName) wsName.textContent = name;
+  }
+  const addBtn = $("#btnChatNewSession");
+  if (addBtn) {
+    const label = `在「${name}」新建对话`;
+    addBtn.title = label;
+    addBtn.setAttribute("aria-label", label);
+  }
+  const menu = $("#chatSessionMenu");
+  if (menu && !menu.hidden) renderChatSessionMenu();
+}
 
 function applyState(st) {
   document.documentElement.dataset.projectCwd = st?.cwd || "";
@@ -370,11 +540,7 @@ function applyState(st) {
   syncConversationSelection(st.sessionFile);
   document.dispatchEvent(new Event("projectstatechange"));
   if (st.ready) saveWorkspace();
-  if (st.cwd) {
-    const name = st.cwd.split(/[\\/]/).filter(Boolean).pop() || st.cwd;
-    $("#sessionProjectName").textContent = name;
-    $("#sessionProjectName").title = st.cwd;
-  }
+  syncWorkspaceLabel(st);
   const m = st.model;
   $("#modelChipName").textContent = m ? m.name : "模型";
   $("#btnModel").title = m ? m.name : "选择模型";
@@ -670,7 +836,6 @@ function compactToolTimeline(turn) {
       turn.insertBefore(archive, node);
     }
     archive.querySelector('.process-body').appendChild(node);
-    archive.querySelector('.process-label').textContent = `执行过程 · ${archive.querySelector('.process-body').children.length} 步`;
   }
 }
 
@@ -685,7 +850,7 @@ function updateProcessActivity(turn) {
     const active = running || thinking || waiting;
     group.classList.toggle('is-running', active);
     group.setAttribute('aria-busy', String(active));
-    group.querySelector('.process-label').textContent = `${active ? running ? '执行中' : '思考中' : '执行过程'} · ${group.querySelector('.process-body').children.length} 步`;
+    group.querySelector('.process-label').textContent = active ? (running ? '执行中' : '思考中') : '执行过程';
   }
 }
 
@@ -800,14 +965,14 @@ async function showTurnArtifacts(turn) {
   for (const result of turn.__videoResults?.values() || []) {
     if (!result.sha256) result.sha256 = hashes.get(normPath(artifactPath(result.file, cwd) || ''));
   }
-  // Final-reply paths come first. Only identical video bytes are duplicates;
+  // Final-reply paths come first. Only identical media bytes are duplicates;
   // filenames, dimensions and durations cannot identify a different edit.
-  const seenVideos = new Set();
+  const seenMedia = new Set();
   paths = paths.filter(file => {
-    const hash = /\.(mp4|webm)$/i.test(file) && hashes.get(normPath(file));
+    const hash = /\.(mp4|webm|mov|m4v|ogv|png|jpe?g|webp|gif|bmp)$/i.test(file) && hashes.get(normPath(file));
     if (!hash) return true;
-    if (seenVideos.has(hash)) return false;
-    seenVideos.add(hash);
+    if (seenMedia.has(hash)) return false;
+    seenMedia.add(hash);
     return true;
   });
   let box = turn.querySelector(':scope > .turn-artifacts');
@@ -851,8 +1016,11 @@ async function showTurnArtifacts(turn) {
     let entry = button;
     {
       const image = /\.(png|jpe?g|webp|gif|bmp)$/i.test(file);
-      const label = /\.gif$/i.test(file) ? '动图' : image ? '图片' : '文件';
-      const row=document.createElement('div');row.className='artifact-image-row';
+      const video = /\.(mp4|webm|mov|m4v|ogv)$/i.test(file);
+      const audio = /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(file);
+      const label = /\.gif$/i.test(file) ? '动图' : image ? '图片' : video ? '视频' : audio ? '音频' : '文件';
+      const row = document.createElement('div');
+      row.className = `artifact-image-row ${video ? 'artifact-video-row artifact-row-video' : image ? 'artifact-row-image' : audio ? 'artifact-row-audio' : 'artifact-row-file'}`;
       const copy=document.createElement('button');copy.className='artifact-copy-button';copy.type='button';
       copy.title='复制'+label;copy.setAttribute('aria-label','复制'+label);
       copy.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>';
@@ -868,22 +1036,21 @@ async function showTurnArtifacts(turn) {
     entry.dataset.artifactHash = hash || '';
     box.insertBefore(entry, box.children[index++] || null);
   }
-  if (!box.isConnected) turn.appendChild(box);
-  // A renamed identical copy also belongs to the delivered video card. Match
-  // only verified paths/hashes, never a basename or a similar-looking clip.
-  const deliveredVideoHashes = new Set(paths.filter(file => /\.(mp4|webm)$/i.test(file)).map(file => hashes.get(normPath(file))).filter(Boolean));
+  // Keep delivery cards in one consistent bottom slot (after prose, before website/error cards).
+  const tailAnchor = turn.querySelector(':scope > .website-deliveries, :scope > .error-card');
+  if (tailAnchor) turn.insertBefore(box, tailAnchor);
+  else turn.appendChild(box);
+  // A renamed identical copy also belongs to the delivered card. Match only
+  // verified paths/hashes, never a basename or a similar-looking file.
+  const deliveredMediaHashes = new Set(
+    paths.filter(file => /\.(mp4|webm|mov|m4v|ogv|png|jpe?g|webp|gif|bmp)$/i.test(file))
+      .map(file => hashes.get(normPath(file)))
+      .filter(Boolean)
+  );
   turn.__playbackFiles = checked.data.map(item => typeof item === 'string' ? item : item.file).filter(file =>
-    /\.(mp4|webm|mp3|wav|m4a|aac|ogg|flac)$/i.test(file) &&
-    (wanted.has(normPath(file)) || (/\.(mp4|webm)$/i.test(file) && deliveredVideoHashes.has(hashes.get(normPath(file))))));
+    wanted.has(normPath(file)) ||
+    (/\.(mp4|webm|mov|m4v|ogv|png|jpe?g|webp|gif|bmp)$/i.test(file) && deliveredMediaHashes.has(hashes.get(normPath(file)))));
   filterTurnArtifactPlayback(turn);
-  // The file card is the preview entry; avoid repeating the same image at full size.
-  for (const img of turn.querySelectorAll('.md img')) {
-    const file = artifactPath(img.getAttribute('src'), cwd);
-    if (!file || !paths.some(p => normPath(p) === normPath(file))) continue;
-    const paragraph = img.closest('p');
-    img.remove();
-    if (paragraph && !paragraph.textContent.trim() && !paragraph.querySelector('img, a, code')) paragraph.remove();
-  }
   scrollDown();
 }
 function collectArtifactResult(turn, toolName, text, toolDurationMs, details) {
@@ -920,7 +1087,11 @@ function finalizeTurn() {
   const turn = S.turn;
   S.turn = null;
   if (!turn) return;
-  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running') && turn.contains(rec.card)) rec.imageProgress?.finish('ended');
+  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running') && turn.contains(rec.card)) {
+    rec.imageProgress?.finish('ended');
+    rec.videoProgressCard?.finish('ended');
+  }
+  $$(".tool.has-progress-card", turn).forEach((el) => el.classList.remove("has-progress-card"));
   collapseThink();
   $$(".think[open]", turn).forEach((d) => { d.open = false; });
   $(".turn-status", turn)?.remove();
@@ -938,21 +1109,24 @@ function finalizeTurn() {
       : Math.max(1, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
     const durationLabel = elapsed == null ? '执行过程' : (turn.__estimated ? '约用时 ' : '用时 ') +
       formatDuration(elapsed);
-    const errors = $$(".tool.error", turn).length;
     const hasProcess = processNodes.length > 0;
     const group = document.createElement(hasProcess ? 'details' : 'div');
     group.className = "process-group";
     const head = hasProcess ? 'summary' : 'div';
+    const avgRate = turn.__outputRate?.average() || '';
+    const labelHtml = `<span class="process-label"><span class="process-duration">${durationLabel}</span>${avgRate ? `<span class="process-sep"> · </span><span class="process-rate">${avgRate}</span>` : ''}</span>`;
+    const costHtml = turn.__turnCost
+      ? `<span class="turn-cost" title="${esc(turn.__turnCost.format(S.state?.billingFx, S.models).title)}">${esc(turn.__turnCost.format(S.state?.billingFx, S.models).text)}</span>`
+      : '';
     group.innerHTML = `
-      <${head} ${hasProcess ? `title="展开执行过程 · ${processNodes.length} 个步骤${errors ? ` · ${errors} 个失败` : ''}"` : 'class="process-static"'}>
-        <span class="process-label">${durationLabel}${turn.__outputRate?.average() ? ` · ${turn.__outputRate.average()}` : ''}</span>
-        ${turn.__turnCost ? `<span class="turn-cost" title="${esc(turn.__turnCost.format(S.state?.billingFx, S.models).title)}">${esc(turn.__turnCost.format(S.state?.billingFx, S.models).text)}</span>` : ''}
+      <${head} ${hasProcess ? 'title="展开或收起执行过程"' : 'class="process-static"'}>
+        ${labelHtml}${costHtml}
         ${hasProcess ? '<svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>' : ''}
       </${head}>
       ${hasProcess ? '<div class="process-body"></div>' : ''}`;
     const anchor = processNodes[0] || finalAnswer;
     if (anchor) anchor.parentNode.insertBefore(group, anchor);
-    else turn.appendChild(group);
+    else insertTurnContent(turn, group);
     const body = $(".process-body", group);
     for (const node of processNodes) body.appendChild(node);
   }
@@ -974,15 +1148,19 @@ function turnStatusText() {
   }
   if (S.streamingTool === 'video_generate') {
     const rec = [...S.toolCards.values()].reverse().find(item => item.toolName === 'video_generate' && item.card.classList.contains('running'));
+    if (rec?.videoProgressCard) return rec.videoProgressCard.statusText;
     if (rec?.videoProgress) return rec.videoProgress;
   }
-  if (S.streamingTool) return `正在执行 ${S.streamingTool}`;
+  if (S.streamingTool) return `正在执行 ${toolLabel(S.streamingTool)}`;
   if (S.assistant) return "正在回复…";
   if (S.streaming) return "正在思考…";
   return "";
 }
 function updateTurnStatus() {
-  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running')) rec.imageProgress?.tick();
+  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running')) {
+    rec.imageProgress?.tick();
+    rec.videoProgressCard?.tick();
+  }
   const turn = S.turn;
   updateProcessActivity(turn);
   const row = turn && $(".turn-status", turn);
@@ -992,9 +1170,17 @@ function updateTurnStatus() {
   if (!txt) return;
   $(".turn-status-text", row).textContent = txt;
   const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
-  const toolCount = turn.__toolCount || 0;
-  $(".turn-status-meta", row).textContent =
-    `${elapsed < 2 ? "刚刚开始" : `已运行 ${formatDuration(elapsed)}`} · ${turn.__outputRate?.live() || '约 0.0 token/s'}${toolCount ? ` · ${toolCount} 个工具` : ""}`;
+  const liveRate = turn.__outputRate?.live() || '';
+  const hasRichProgress = (S.streamingTool === 'image_generate' && !!turn.querySelector(':scope > .image-generation-progress'))
+    || (S.streamingTool === 'video_generate' && !!turn.querySelector(':scope > .video-generation-progress'));
+  const hideIdleRate = !liveRate || liveRate === '约 0.0 token/s';
+  const metaParts = hasRichProgress ? [] : [
+    elapsed < 2 ? "" : formatDuration(elapsed),
+    hideIdleRate ? "" : liveRate,
+  ].filter(Boolean);
+  const metaEl = $(".turn-status-meta", row);
+  metaEl.textContent = metaParts.join(' · ');
+  metaEl.hidden = !metaParts.length;
   const parent = turn;
   if (row.parentElement !== parent || parent.firstElementChild !== row) parent.prepend(row);
   scrollDown();
@@ -1007,13 +1193,19 @@ function stopStatusTicker() {
   if (_statusTimer) { clearInterval(_statusTimer); _statusTimer = null; }
 }
 
+function insertTurnContent(turn, node) {
+  const tail = turn.querySelector(':scope > .turn-artifacts, :scope > .website-deliveries, :scope > .error-card');
+  if (tail) turn.insertBefore(node, tail);
+  else turn.appendChild(node);
+}
+
 /* 思考过程：流式展开；阶段结束后保留为一行自然语言步骤，点击可看全文。 */
 function ensureThink() {
   if (S.thinking) return S.thinking;
   const d = document.createElement("details");
   d.className = "think";
   d.innerHTML = `<summary>${thinkingIcon()}<span class="think-preview">正在分析下一步…</span><span class="think-label">思考中</span></summary><div class="think-body"></div>`;
-  ensureTurn().appendChild(d);
+  insertTurnContent(ensureTurn(), d);
   compactToolTimeline(S.turn);
   updateTurnStatus();
   d.open = true;
@@ -1022,7 +1214,7 @@ function ensureThink() {
 }
 
 const thinkPreviewText = (buf) =>
-  String(buf).replace(/[*_#`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 96);
+  String(buf).replace(/[*_#`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 240);
 
 function collapseThink() {
   const t = S.thinking;
@@ -1040,7 +1232,7 @@ function ensureTextBlock() {
   if (S.assistant) return S.assistant;
   const md = document.createElement("div");
   md.className = "md";
-  ensureTurn().appendChild(md);
+  insertTurnContent(ensureTurn(), md);
   S.assistant = md;
   updateTurnStatus();
   return md;
@@ -1220,6 +1412,14 @@ function renderFatalError(raw) {
 /* ---- tool timeline ---- */
 const TOOL_LABELS = {
   image_generate: "图片生成",
+  video_generate: "视频生成",
+  office_document: "文档生成",
+  cloudflare_deploy: "云端部署",
+  ssh_exec: "远程运行",
+  preview_control: "页面操作",
+  preview_inspect: "查看预览",
+  desktop_control: "桌面操作",
+  icon_library: "图标库",
   read: "读取", write: "写入", edit: "编辑", grep: "搜索", glob: "查找",
   find: "查找", ls: "浏览", bash: "运行", powershell: "运行",
   web_search: "联网搜索", browser: "浏览器", task: "委派",
@@ -1230,12 +1430,61 @@ function toolDesc(toolName, args = {}) {
   const a = args || {};
   switch (toolName) {
     case "read": case "write": case "edit": return a.path || "";
-    case "bash": case "powershell": return a.command || a.cmd || "";
+    case "bash": case "powershell": case "ssh_exec": return a.command || a.cmd || "";
     case "grep": return `${a.pattern || ""}${a.path ? "  ·  " + a.path : ""}`;
     case "glob": case "find": return a.pattern || a.path || "";
     case "ls": return a.path || ".";
-    default: return Object.entries(a).slice(0, 2).map(([k, v]) => `${k}: ${trunc(String(v), 60)}`).join("  ·  ");
+    case "image_generate": {
+      const refs = Array.isArray(a.references) && a.references.length ? ` · ${a.references.length} 张参考图` : "";
+      return `${a.prompt || ""}${refs}`.trim();
+    }
+    case "video_generate": return a.prompt || a.action || "";
+    case "web_search": return a.query || (Array.isArray(a.queries) ? a.queries.join(" · ") : "") || "";
+    case "office_document": return a.title || a.path || a.output || a.action || "";
+    case "browser": case "preview_control": case "desktop_control": return a.url || a.action || "";
+    default: return Object.entries(a).filter(([, v]) => v !== undefined && v !== null && v !== "")
+      .slice(0, 2).map(([k, v]) => `${k}: ${trunc(Array.isArray(v) ? v.join(", ") : String(v), 60)}`).join("  ·  ");
   }
+}
+const FILE_TOOLS = new Set(["read", "write", "edit"]);
+function renderToolArg(el, toolName, args = {}) {
+  const a = args || {};
+  if (FILE_TOOLS.has(toolName)) {
+    const raw = String(a.path || a.file || "").trim();
+    if (raw) {
+      const normalized = raw.replace(/\\/g, "/");
+      const parts = normalized.split("/").filter(Boolean);
+      const base = parts.pop() || raw;
+      const dir = parts.slice(-2).join("/");
+      el.classList.add("is-file");
+      el.innerHTML = `<span class="tool-file-target" title="${esc(raw)}">${fileIconFor(base)}<span class="tool-file-name">${esc(base)}</span>${dir ? `<span class="tool-file-dir">${esc(dir)}</span>` : ""}</span>`;
+      return;
+    }
+  }
+  el.classList.remove("is-file");
+  el.textContent = trunc(toolDesc(toolName, a), TRUNC_TOOL_ARG);
+}
+function diffLineCounts(diff, toolName, args) {
+  if (diff) {
+    let add = 0, del = 0;
+    for (const line of String(diff).split("\n")) {
+      if (line.startsWith("+") && !line.startsWith("+++")) add++;
+      else if (line.startsWith("-") && !line.startsWith("---")) del++;
+    }
+    if (add || del) return { add, del };
+  }
+  if (toolName === "write" && typeof args?.content === "string" && args.content.length) {
+    return { add: args.content.split(/\r?\n/).length, del: 0 };
+  }
+  return null;
+}
+function applyToolDiffStat(card, diff, toolName, args) {
+  const stats = diffLineCounts(diff, toolName, args);
+  const slot = $(".tool-diff-stat", card);
+  if (!slot) return;
+  if (!stats) { slot.hidden = true; slot.innerHTML = ""; return; }
+  slot.hidden = false;
+  slot.innerHTML = `<span class="diff-add">+${stats.add}</span><span class="diff-del">-${stats.del}</span>`;
 }
 const trunc = (s, n) => (s && s.length > n ? s.slice(0, n) + "…" : s || "");
 function debounce(fn, ms) {
@@ -1254,18 +1503,20 @@ function onToolStart(ev) {
 
   // 时间线工具步骤：动作 + 目标；输出按需展开，搜索类结果默认展示。
   const card = document.createElement("div");
-  card.className = "tool running";
+  card.className = "tool running" + (FILE_TOOLS.has(toolName) ? " is-file-tool" : "");
   card.innerHTML = `
     <div class="tool-line" title="${esc(toolName)}">
       ${toolIcon(toolName)}
       <span class="tool-name">${esc(toolLabel(toolName))}</span>
-      <span class="tool-arg">${esc(trunc(toolDesc(toolName, args), TRUNC_TOOL_ARG))}</span>
+      <span class="tool-arg"></span>
+      <span class="tool-diff-stat" hidden></span>
       <span class="tool-elapsed"></span>
       <svg class="tool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
     </div>
     <div class="tool-out" hidden></div>`;
+  renderToolArg($(".tool-arg", card), toolName, args);
   wireToolDetails(card, args);
-  turn.appendChild(card);
+  insertTurnContent(turn, card);
   compactToolTimeline(turn);
   updateTurnStatus();
   S.toolCards.set(toolCallId, {
@@ -1275,14 +1526,48 @@ function onToolStart(ev) {
     elapsedEl: $(".tool-elapsed", card),
     path: (args && (args.path || args.file)) || "",
     command: (args && (args.command || args.cmd)) || "",
+    args: args || {},
     toolName,
     startedAt: Date.now(),
   });
   if (toolName === 'image_generate') {
     const rec = S.toolCards.get(toolCallId);
-    rec.imageProgress = mountImageProgress(turn, { startedAt: rec.startedAt });
+    rec.card.classList.add('has-progress-card');
+    rec.imageProgress = mountImageProgress(turn, {
+      startedAt: rec.startedAt,
+      prompt: args?.prompt || '',
+      referenceCount: Array.isArray(args?.references) ? args.references.length : 0,
+    });
+    insertTurnContent(turn, rec.imageProgress.card);
+    updateTurnStatus();
+  } else if (toolName === 'video_generate' && args?.action === 'status') {
+    const rec = S.toolCards.get(toolCallId);
+    ensureVideoProgress(rec, {
+      status: 'running',
+      provider: args?.provider || '',
+      task_id: args?.task_id || '',
+    });
+    updateTurnStatus();
   }
   scrollDown();
+}
+
+function ensureVideoProgress(rec, details = {}) {
+  const ownerTurn = rec?.card?.closest('.turn');
+  if (!ownerTurn) return null;
+  if (!rec.videoProgressCard) {
+    rec.card.classList.add('has-progress-card');
+    rec.videoProgressCard = mountVideoProgress(ownerTurn, {
+      startedAt: details.startedAt || rec.startedAt || Date.now(),
+      prompt: details.prompt || rec.args?.prompt || rec.prompt || '',
+      hasFirstFrame: Boolean(details.hasFirstFrame || rec.args?.first_frame),
+      ...details,
+    });
+    insertTurnContent(ownerTurn, rec.videoProgressCard.card);
+  } else {
+    rec.videoProgressCard.update(details);
+  }
+  return rec.videoProgressCard;
 }
 
 function onToolUpdate(ev) {
@@ -1298,6 +1583,11 @@ function onToolUpdate(ev) {
     const partial = ev.partialResult || ev.partial || ev.result;
     const details = partial?.details;
     if (details?.confirmation) {
+      if (rec.videoProgressCard) {
+        rec.videoProgressCard.remove();
+        rec.videoProgressCard = null;
+        rec.card.classList.remove('has-progress-card');
+      }
       mountVideoConfirmation(rec.card, details.confirmation);
       const archive = rec.card.closest('details.tool-history');
       if (archive) archive.open = true;
@@ -1307,12 +1597,24 @@ function onToolUpdate(ev) {
       const status = { awaiting_confirmation: '等待确认', preparing: '提交中', queued: '排队中', running: '正在生成', succeeded: '正在下载', failed: '生成失败', cancelled: '已取消' }[details.status] || '正在生成';
       rec.videoProgress = `${details.provider_name || details.provider} · ${details.model} · ${status}`;
       rec.arg.textContent = rec.videoProgress;
+      if (!details.confirmation && details.status !== 'awaiting_confirmation') {
+        ensureVideoProgress(rec, { ...details, prompt: details.prompt || rec.args?.prompt || rec.prompt || '' });
+      }
       updateTurnStatus();
       return;
     }
   }
   const args = ev.partial?.args || ev.args;
-  if (args) rec.arg.textContent = trunc(toolDesc(rec.toolName, args), TRUNC_TOOL_ARG);
+  if (args) {
+    rec.args = args;
+    renderToolArg(rec.arg, rec.toolName, args);
+    if (rec.imageProgress) {
+      rec.imageProgress.update({
+        prompt: args.prompt || '',
+        referenceCount: Array.isArray(args.references) ? args.references.length : 0,
+      });
+    }
+  }
 }
 
 function onToolEnd(ev) {
@@ -1336,6 +1638,17 @@ function onToolEnd(ev) {
     const cancelled = isError && /abort|cancel|取消/i.test(text);
     rec.imageProgress.finish(isError ? cancelled ? 'cancelled' : 'failed' : 'succeeded');
   }
+  if (rec.videoProgressCard) {
+    const details = result?.details || {};
+    if (details.model || details.usage || details.task_id) rec.videoProgressCard.update(details);
+    const hasFile = !isError && Boolean(details.file);
+    const isCancelled = details.status === 'cancelled' || (isError && /abort|cancel|取消/i.test(text));
+    const isFailed = isError || details.status === 'failed' || Boolean(details.error);
+    if (hasFile) rec.videoProgressCard.finish('succeeded');
+    else if (isCancelled) rec.videoProgressCard.finish('cancelled', details.error || '');
+    else if (isFailed) rec.videoProgressCard.finish('failed', details.error || (isError ? trunc(text, 160) : ''));
+    else rec.videoProgressCard.finish('ended', details.message || '');
+  }
   const turn = rec.card.closest('.turn');
   updateProcessActivity(turn);
   if (!isError) {
@@ -1344,13 +1657,27 @@ function onToolEnd(ev) {
     // thinking or running unrelated tools before its final response.
     if (turn?.isConnected && ['video_generate','image_generate'].includes(rec.toolName)) {
       const artifactsReady = showTurnArtifacts(turn);
-      if (rec.imageProgress) void artifactsReady.then(() => rec.imageProgress.remove(), () => rec.imageProgress.remove());
+      if (rec.imageProgress) {
+        const cleanupProgress = () => {
+          rec.imageProgress.remove();
+          rec.card.classList.remove('has-progress-card');
+        };
+        void artifactsReady.then(cleanupProgress, cleanupProgress);
+      }
+      if (rec.videoProgressCard && result?.details?.file) {
+        const cleanupVideoProgress = () => {
+          rec.videoProgressCard.remove();
+          rec.card.classList.remove('has-progress-card');
+        };
+        void artifactsReady.then(cleanupVideoProgress, cleanupVideoProgress);
+      }
       if (rec.toolName === 'video_generate') void loadVideoBalance();
       scheduleTreeRefresh();
     }
   }
   const diff = result?.details?.diff || result?.details?.patch;
   if (diff && !text) text = diff;
+  if (!isError && FILE_TOOLS.has(rec.toolName)) applyToolDiffStat(rec.card, diff, rec.toolName, rec.args);
 
   // Background writes refresh the current page without selecting or revealing another preview.
   if (!isError && (rec.toolName === "write" || rec.toolName === "edit") && rec.path) {
@@ -1674,7 +2001,8 @@ function renderUserMsg(text, images) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "message-file";
-      card.innerHTML = `${fileIconFor(file.name)}<span class="message-file-info"><span class="message-file-name">${esc(file.name)}</span><span class="message-file-type">${esc(file.name.includes('.') ? file.name.split('.').pop().toUpperCase() : '文件')}</span></span>`;
+      const extLabel = file.name.includes('.') ? file.name.split('.').pop().toUpperCase() : '文件';
+      card.innerHTML = `<span class="message-file-icon" aria-hidden="true">${fileIconFor(file.name)}</span><span class="message-file-info"><span class="message-file-name">${esc(file.name)}</span><span class="message-file-type">${esc(extLabel)}</span></span><svg class="message-file-open" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>`;
       card.title = `预览 ${file.name}`;
       card.setAttribute('aria-label', `预览 ${file.name}`);
       const typeLabel = card.querySelector('.message-file-type');
@@ -1747,7 +2075,17 @@ async function restoreHistory(viewOverride) {
         if (!m.isError) collectArtifactResult(S.turn, rec.toolName, text,
           m.timestamp && rec.startedAt ? new Date(m.timestamp) - rec.startedAt : undefined, m.details);
         rec.out.dataset.has = "1";
-        rec.out.textContent = text ? trunc(text, 4000) : (m.isError ? "（无输出）" : "（完成）");
+        const diff = m.details?.diff || m.details?.patch;
+        if (!m.isError && FILE_TOOLS.has(rec.toolName)) applyToolDiffStat(rec.card, diff, rec.toolName, rec.args);
+        if (diff) {
+          rec.out.innerHTML = esc(String(diff)).split("\n").map((l) => {
+            if (l.startsWith("+") && !l.startsWith("+++")) return `<span class="diff-add">${l}</span>`;
+            if (l.startsWith("-") && !l.startsWith("---")) return `<span class="diff-del">${l}</span>`;
+            return l;
+          }).join("\n");
+        } else {
+          rec.out.textContent = text ? trunc(text, 4000) : (m.isError ? "（无输出）" : "（完成）");
+        }
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
         rec.card.classList.remove("running");
         rec.card.classList.add(m.isError ? "error" : "done");
@@ -1784,20 +2122,28 @@ async function restoreHistory(viewOverride) {
       } else if (c.type === "toolCall") {
         // 与实时渲染一致的工具时间线，输出区待对应 toolResult 回填
         const card = document.createElement("div");
-        card.className = "tool running";
+        card.className = "tool running" + (FILE_TOOLS.has(c.name) ? " is-file-tool" : "");
         card.innerHTML = `
           <div class="tool-line" title="${esc(c.name)}">
             ${toolIcon(c.name)}
             <span class="tool-name">${esc(toolLabel(c.name))}</span>
-            <span class="tool-arg">${esc(trunc(toolDesc(c.name, c.arguments), TRUNC_TOOL_ARG))}</span>
+            <span class="tool-arg"></span>
+            <span class="tool-diff-stat" hidden></span>
             <span class="tool-elapsed"></span>
             <svg class="tool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
           </div>
           <div class="tool-out" hidden></div>`;
+        renderToolArg($(".tool-arg", card), c.name, c.arguments);
         const out = $(".tool-out", card);
         wireToolDetails(card, c.arguments);
         turn.appendChild(card);
-        toolCards.set(c.id, { card, out, arg: $(".tool-arg", card), elapsedEl: $(".tool-elapsed", card), toolName: c.name, startedAt: m.timestamp ? new Date(m.timestamp).getTime() : 0 });
+        toolCards.set(c.id, {
+          card, out, arg: $(".tool-arg", card), elapsedEl: $(".tool-elapsed", card), toolName: c.name,
+          args: c.arguments || {},
+          prompt: c.arguments?.prompt || '',
+          referenceCount: Array.isArray(c.arguments?.references) ? c.arguments.references.length : 0,
+          startedAt: m.timestamp ? new Date(m.timestamp).getTime() : 0,
+        });
       } else if (c.type === "text") {
         if (!c.text || !c.text.trim()) continue;
         const md = document.createElement("div");
@@ -1840,8 +2186,19 @@ async function restoreHistory(viewOverride) {
   const live = !!view.state?.isStreaming;
   for (const [id, rec] of toolCards) {
     if (rec.card.classList.contains("running") && live) {
-      if (rec.toolName === 'image_generate') rec.imageProgress = mountImageProgress(rec.card.closest('.turn'),
-        { startedAt: rec.startedAt || view.startedAt || Date.now(), stage: 'generating', ...view.imageProgress?.[id] });
+      if (rec.toolName === 'image_generate') {
+        rec.card.classList.add('has-progress-card');
+        const ownerTurn = rec.card.closest('.turn');
+        rec.imageProgress = mountImageProgress(ownerTurn,
+          { startedAt: rec.startedAt || view.startedAt || Date.now(), stage: 'generating', prompt: rec.prompt, referenceCount: rec.referenceCount, ...view.imageProgress?.[id] });
+        insertTurnContent(ownerTurn, rec.imageProgress.card);
+      } else if (rec.toolName === 'video_generate' && view.videoProgress?.[id] && view.videoProgress[id].status !== 'awaiting_confirmation') {
+        ensureVideoProgress(rec, {
+          startedAt: rec.startedAt || view.startedAt || Date.now(),
+          prompt: rec.prompt,
+          ...view.videoProgress[id],
+        });
+      }
       S.toolCards.set(id, rec);
       continue;
     }
@@ -1868,13 +2225,18 @@ async function restoreHistory(viewOverride) {
   $("#messages").replaceChildren(...historyHost.childNodes);
   S.historyHost = null;
   scrollDown(true);
-  conversationMotion.reveal($("#messages").childElementCount ? $("#messages") : $("#chatWelcome"));
+  conversationMotion.reveal($("#messages").childElementCount ? $("#messages") : ($("#chatStage") || $("#chatWelcome")));
   if (live && window.halo.videoConfirmations) {
     const pending = await window.halo.videoConfirmations().catch(() => null);
     if (switchSeq !== S.sessionSwitchSeq) return;
     for (const request of pending?.ok ? pending.data : []) {
       const rec = S.toolCards.get(request.callId);
       if (rec?.toolName === 'video_generate' && rec.card.classList.contains('running') && normPath(request.cwd) === normPath(S.state?.cwd || '')) {
+        if (rec.videoProgressCard) {
+          rec.videoProgressCard.remove();
+          rec.videoProgressCard = null;
+          rec.card.classList.remove('has-progress-card');
+        }
         mountVideoConfirmation(rec.card, request);
         const archive = rec.card.closest('details.tool-history');
         if (archive) archive.open = true;
@@ -1896,6 +2258,7 @@ async function loadSessions() {
   const r = await window.halo.listSessions();
   if (request !== sessionListRequest || cwd !== S.state?.cwd) return;
   S.sessions = (r?.data || []).filter(sessionNotDeleted);
+  if (!$("#chatSessionMenu")?.hidden) renderChatSessionMenu();
   const cur = normPath(S.state?.sessionFile || "");
   const list = $("#sessionList");
   if (!S.sessions.length) {
@@ -2086,7 +2449,7 @@ async function newSession(projectCwd) {
   const previousMessages = [...messages.childNodes];
   const previousScroll = messages.scrollTop;
   messages.replaceChildren();
-  conversationMotion.reveal($("#chatWelcome"));
+  conversationMotion.reveal($("#chatStage") || $("#chatWelcome"));
   $("#chat").setAttribute("aria-busy", "true");
   try {
     const r = await window.halo.newSession(targetCwd);
@@ -2219,9 +2582,12 @@ async function openFileExternally(file) {
 
 function wireUI() {
   const starterIcons = [...document.querySelectorAll('[data-starter-id] .starter-icon')].map(icon => icon.innerHTML);
-  $('.welcome-prompts').innerHTML = starterPrompts.map((entry,index) => `<div class="starter-entry">
-    <button type="button" data-starter="${esc(entry.prompt)}"><span class="starter-icon" aria-hidden="true">${starterIcons[index]}</span><span><strong>${esc(entry.title)}</strong><small>${esc(entry.subtitle)}</small></span><span class="starter-arrow" aria-hidden="true">↗</span></button>
-    <a class="starter-source" href="${esc(entry.sourceURL)}" title="${esc(entry.evidence)}" aria-label="查看${esc(entry.title)}的来源和验证范围">来源</a>
+  $('.welcome-prompts').innerHTML = starterPrompts.map((entry, index) => `<div class="starter-entry" data-starter-id="${esc(entry.id)}">
+    <button type="button" data-starter="${esc(entry.prompt)}">
+      <span class="starter-head"><span class="starter-icon" aria-hidden="true">${starterIcons[index]}</span>${entry.sourceURL ? '' : '<span class="starter-arrow" aria-hidden="true">↗</span>'}</span>
+      <span class="starter-copy"><strong>${esc(entry.title)}</strong><small>${esc(entry.subtitle)}</small></span>
+    </button>
+    ${entry.sourceURL ? `<a class="starter-source" href="${esc(entry.sourceURL)}" title="${esc(entry.evidence || '')}" aria-label="查看${esc(entry.title)}的来源和验证范围">来源<span aria-hidden="true"> ↗</span></a>` : ''}
   </div>`).join('');
   document.querySelectorAll('.starter-source').forEach(link => link.addEventListener('click', event => {
     event.preventDefault(); void window.halo.openExternal(link.href);
@@ -2326,6 +2692,22 @@ function wireUI() {
   $("#modelSearch").addEventListener("input", (e) => renderModelList(e.target.value));
 
   // attachments & project
+  const DIGITAL_HUMAN_VISIBLE_KEY = 'halo.showDigitalHuman';
+  const isDigitalHumanVisible = () => {
+    try { return localStorage.getItem(DIGITAL_HUMAN_VISIBLE_KEY) === '1'; } catch { return false; }
+  };
+  const syncDigitalHumanEntry = (visible = isDigitalHumanVisible()) => {
+    const btn = $('#btnDigitalHuman');
+    if (btn) btn.hidden = !visible;
+    const toggle = $('#digitalHumanEntryToggle');
+    if (toggle) toggle.checked = !!visible;
+  };
+  syncDigitalHumanEntry();
+  $('#digitalHumanEntryToggle')?.addEventListener('change', event => {
+    const visible = !!event.currentTarget.checked;
+    try { localStorage.setItem(DIGITAL_HUMAN_VISIBLE_KEY, visible ? '1' : '0'); } catch {}
+    syncDigitalHumanEntry(visible);
+  });
   $('#btnDigitalHuman').addEventListener('click', () => {
     void getDigitalHuman().open();
   });
@@ -2333,6 +2715,39 @@ function wireUI() {
   $("#projAdd").addEventListener("click", pickProject);
 
   // chat header
+  const wsWrap = $("#chatWorkspaceWrap"), wsBtn = $("#chatWorkspace"), wsMenu = $("#chatSessionMenu");
+  if (wsWrap && wsBtn && wsMenu) {
+    wsWrap.addEventListener("pointerenter", openChatSessionMenu);
+    wsWrap.addEventListener("pointerleave", () => closeChatSessionMenu(false));
+    wsBtn.addEventListener("click", () => {
+      if (wsMenu.hidden) openChatSessionMenu();
+      else closeChatSessionMenu(true);
+    });
+    document.addEventListener("pointerdown", event => {
+      if (!wsWrap.contains(event.target)) closeChatSessionMenu(true);
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !wsMenu.hidden) {
+        closeChatSessionMenu(true);
+        wsBtn.focus();
+      }
+    });
+  }
+  $("#btnChatNewSession")?.addEventListener("click", async () => {
+    closeChatSessionMenu(true);
+    if (S.state?.serverId) {
+      await startNewServerSession(S.state.serverId);
+      return;
+    }
+    const cwd = S.state?.cwd;
+    if (cwd) {
+      collapsedProjects.delete(normPath(cwd));
+      saveProjectFolds();
+    }
+    await newSession(cwd);
+    await loadProjects();
+    $("#input").focus();
+  });
   let expandingPreviewWindow = false;
   $("#btnPreviewToggle").addEventListener("click", async () => {
     if (expandingPreviewWindow) return;
@@ -2799,6 +3214,14 @@ function mountDocumentResult(body, data, loadPage, request) {
 }
 
 async function setPreview(p, force, { reveal = true, attachment } = {}) {
+  const DOC_PREVIEW_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt']);
+  const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
+  const VIDEO_PREVIEW_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv']);
+  const AUDIO_PREVIEW_EXTS = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac']);
+  const BINARY_UNPREVIEWABLE_EXTS = new Set([
+    'exe', 'dll', 'so', 'dylib', 'bin', 'zip', '7z', 'gz', 'tgz', 'tar', 'rar', 'bz2', 'xz',
+    'wasm', 'mkv', 'avi', 'ttf', 'otf', 'woff', 'woff2', 'sqlite', 'db', 'sqlite3', 'psd', 'ai',
+  ]);
   p = resolvePreviewPath(p, S.state?.cwd);
   if (!p) return;
   const remembered = sessionPreviewState.target();
@@ -2814,13 +3237,19 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
   S.previewFile = p;
   sessionPreviewState.rememberTarget({ kind: "file", file: p, mode: S.previewMode, ...(attachment ? { attachment: true } : {}) });
   $("#btnOpenFile").hidden = !p;
-  const ext = p.split(".").pop().toLowerCase();
-  fileEditor.select(p, !['pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac',
-    'mp4', 'webm', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'exe', 'dll', 'zip', '7z', 'gz', 'wasm'].includes(ext));
-  $("#pvName").textContent = p.split(/[\\\\/]/).pop();
+  const baseName = p.split(/[\\/]/).pop() || "";
+  const dotIdx = baseName.lastIndexOf(".");
+  const ext = dotIdx > 0 ? baseName.slice(dotIdx + 1).toLowerCase() : "";
+  const isNonEditable = DOC_PREVIEW_EXTS.has(ext) || AUDIO_PREVIEW_EXTS.has(ext) || VIDEO_PREVIEW_EXTS.has(ext)
+    || IMAGE_PREVIEW_EXTS.has(ext) || BINARY_UNPREVIEWABLE_EXTS.has(ext);
+  fileEditor.select(p, !isNonEditable);
+  $("#pvName").textContent = baseName;
   const body = $("#pvBody");
   const isHtml = ext === "html" || ext === "htm";
   const isMarkdown = ext === "md" || ext === "markdown";
+  const isSvg = ext === "svg";
+  const isCsv = ext === "csv" || ext === "tsv";
+  const hasDualMode = isHtml || isMarkdown || isSvg || isCsv;
   const modeCtl = $("#pvMode");
   if (attachment) {
     fileEditor.select(p, false);
@@ -2836,11 +3265,24 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
     } else if (data.mediaType) {
       const tag = data.mediaType.startsWith('image/') ? 'img' : data.mediaType.startsWith('audio/') ? 'audio' : 'video';
       const media = document.createElement(tag);
-      media.src = data.url;
       media.setAttribute('aria-label', '附件预览');
-      if (tag === 'img') { media.className = 'pv-img'; media.alt = p.split(/[\\/]/).pop(); }
-      else { media.controls = true; media.preload = 'metadata'; if (tag === 'video') media.className = 'pv-video'; }
+      if (tag === 'img') {
+        media.className = data.mediaType === 'image/svg+xml' ? 'pv-img pv-svg' : 'pv-img';
+        media.alt = baseName;
+        media.onerror = () => { if (request === portPreviewRequest) body.innerHTML = '<div class="fv-note">图片附件无法解析或已失效。</div>'; };
+      } else {
+        media.controls = true; media.preload = 'metadata';
+        if (tag === 'video') media.className = 'pv-video';
+        media.onerror = () => {
+          if (request === portPreviewRequest) body.innerHTML = `<div class="fv-note">该${tag === 'video' ? '视频' : '音频'}格式或编码暂不支持内置播放。</div>`;
+        };
+      }
+      media.src = data.url;
       body.replaceChildren(mediaPreviewShell(media));
+    } else if (data.ext === 'md' || data.ext === 'markdown') {
+      body.innerHTML = `<div class="md-view">${data.truncated ? '<div class="fv-note">文件较大，仅显示前 512 KB</div>' : ''}${mdRender(data.content, p)}</div>`;
+    } else if (data.ext === 'csv' || data.ext === 'tsv') {
+      body.innerHTML = renderDelimitedTable(data.content, { ext: data.ext, truncated: data.truncated });
     } else {
       body.innerHTML = `<div class="file-view">${data.truncated ? '<div class="fv-note">文件较大，仅显示前 512 KB</div>' : ''}<pre class="attachment-text"></pre></div>`;
       body.querySelector('pre').textContent = data.content;
@@ -2848,17 +3290,17 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
     return;
   }
   if (modeCtl) {
-    modeCtl.hidden = !isHtml && !isMarkdown;
+    modeCtl.hidden = !hasDualMode;
     modeCtl.textContent = S.previewMode === "source" ? "预览" : "源码";
     modeCtl.title = S.previewMode === "source" ? "预览文件" : "编辑源代码";
     modeCtl.ariaLabel = modeCtl.title;
   }
-  if ((!isHtml && !isMarkdown) || S.previewMode === 'source' || (!isMarkdown && fileEditor.hasDraft(p))) {
+  if (!hasDualMode || S.previewMode === 'source' || (isHtml && fileEditor.hasDraft(p))) {
     body.innerHTML = '<div class="fv-note">加载中…</div>';
     const opened = await fileEditor.open({ quiet: true });
     if (request !== portPreviewRequest || opened) return;
   }
-  if (["pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt"].includes(ext)) {
+  if (DOC_PREVIEW_EXTS.has(ext)) {
     body.innerHTML = '<div class="fv-note">正在加载文档…</div>';
     const load = async () => {
       const r = await window.halo.documentPreview(p);
@@ -2867,18 +3309,46 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
       mountDocumentResult(body, r.data, page => window.halo.documentPreview(p, page), request);
     };
     await load();
-  } else if (["mp3", "wav", "m4a", "aac", "ogg", "flac"].includes(ext)) {
+  } else if (AUDIO_PREVIEW_EXTS.has(ext)) {
     const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata';
-    player.src = previewURL(p); player.setAttribute('aria-label', '音频预览');
+    player.setAttribute('aria-label', '音频预览');
+    player.onerror = () => {
+      if (request === portPreviewRequest) body.innerHTML = '<div class="fv-note">该音频格式或编码暂不支持内置播放，可点击右上角「在外部打开」查看。</div>';
+    };
+    player.src = previewURL(p);
     const panel = document.createElement('div'); panel.className = 'pv-empty'; panel.append(player); body.replaceChildren(panel);
-  } else if (["mp4", "webm"].includes(ext)) {
+  } else if (VIDEO_PREVIEW_EXTS.has(ext)) {
     const player = document.createElement('video'); player.className = 'pv-video'; player.controls = true; player.preload = 'metadata';
-    player.src = previewURL(p); player.setAttribute('aria-label', '视频预览'); body.replaceChildren(mediaPreviewShell(player));
-  } else if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(ext)) {
-    const img=document.createElement('img');img.className='pv-img';img.alt='图片预览';
-    img.onerror=()=>{if(request===portPreviewRequest)body.innerHTML='<div class="fv-note">图片已移动、删除或无法读取，请从文件列表重新选择。</div>';};
-    img.src=previewURL(p);body.replaceChildren(mediaPreviewShell(img));
-  } else if (["md", "markdown"].includes(ext)) {
+    player.setAttribute('aria-label', '视频预览');
+    player.onerror = () => {
+      if (request === portPreviewRequest) body.innerHTML = '<div class="fv-note">该视频格式或编码暂不支持内置播放，可点击右上角「在外部打开」查看。</div>';
+    };
+    player.src = previewURL(p); body.replaceChildren(mediaPreviewShell(player));
+  } else if (isSvg) {
+    const draft = fileEditor.draftContent(p);
+    const img = document.createElement('img');
+    img.className = 'pv-img pv-svg';
+    img.alt = baseName || 'SVG 预览';
+    img.onerror = () => {
+      if (request === portPreviewRequest) {
+        body.innerHTML = `<div class="fv-note">${draft !== undefined ? 'SVG 内容暂无法渲染，请切换「源码」检查标签语法。' : 'SVG 图片已移动、删除或无法解析，可切换「源码」查看。'}</div>`;
+      }
+    };
+    img.src = draft !== undefined ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(draft)}` : previewURL(p);
+    body.replaceChildren(mediaPreviewShell(img));
+  } else if (IMAGE_PREVIEW_EXTS.has(ext)) {
+    const img = document.createElement('img'); img.className = 'pv-img'; img.alt = baseName || '图片预览';
+    img.onerror = () => { if (request === portPreviewRequest) body.innerHTML = '<div class="fv-note">图片已移动、删除或无法读取，请从文件列表重新选择。</div>'; };
+    img.src = previewURL(p); body.replaceChildren(mediaPreviewShell(img));
+  } else if (isCsv) {
+    body.innerHTML = '<div class="fv-note">正在加载表格…</div>';
+    const draft = fileEditor.draftContent(p);
+    const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, truncated: false } };
+    if (request !== portPreviewRequest) return;
+    body.innerHTML = r?.data
+      ? renderDelimitedTable(r.data.content, { ext, truncated: r.data.truncated })
+      : `<div class="pv-empty"><p>无法读取：${esc(r?.error || "")}</p></div>`;
+  } else if (isMarkdown) {
     body.innerHTML = `<div class="md-view">加载中…</div>`;
     const draft = fileEditor.draftContent(p);
     const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, path: p } };
@@ -2886,12 +3356,12 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
     body.innerHTML = r?.data
       ? `<div class="md-view">${mdRender(r.data.content, r.data.path || p)}</div>`
       : `<div class="pv-empty"><p>无法读取：${esc(r?.error || "")}</p></div>`;
-  } else if (["html", "htm"].includes(ext)) {
+  } else if (isHtml) {
     if (S.previewMode === "source") {
       // 源码模式：语法高亮 + 行号（HTML 源码可读）
       body.innerHTML = `<div class="file-view"><div class="fv-note">加载中…</div></div>`;
       const r = await window.halo.readFile(p);
-    if (request !== portPreviewRequest) return;
+      if (request !== portPreviewRequest) return;
       if (!r?.data) {
         body.innerHTML = `<div class="file-view"><div class="fv-note">无法读取：${esc(r?.error || "")}</div></div>`;
         return;
@@ -2904,6 +3374,8 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
       body.innerHTML = `<div class="dev-shell dev-html-shell">${previewDeviceStatusbar()}<div class="dev-screen"><iframe src="${previewURL(p)}"></iframe></div></div>`;
       window.halo.previewTouch?.(previewUsesTouch());
     }
+  } else if (BINARY_UNPREVIEWABLE_EXTS.has(ext)) {
+    body.innerHTML = `<div class="pv-empty"><div class="pv-unsupported"><p class="pv-unsupported-title">暂不支持内置预览 .${esc(ext.toUpperCase())} 文件</p><p class="pv-unsupported-desc">可点击右上角「在外部打开」使用系统默认应用查看。</p></div></div>`;
   } else {
     // 文本文件：代码类 → 语法高亮行号视图；纯文本类 → 阅读视图
     body.innerHTML = `<div class="file-view"><div class="fv-note">加载中…</div></div>`;
@@ -3245,6 +3717,7 @@ async function loadProjects() {
   projectRows = list;
   renderProjectGroups(box, list.filter(project => project.kind !== 'repository'));
   gitRepositoriesUI?.updateProjects();
+  syncWorkspaceLabel();
 }
 function renderProjectGroups(box, list, { onManage } = {}) {
   box.replaceChildren();

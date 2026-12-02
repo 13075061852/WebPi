@@ -20,17 +20,39 @@ export function renderWebsiteCards(turn, open) {
   if (!urls.length) return;
   // The deployment card owns the URL; also deduplicate restored older replies.
   const delivered = new Set(urls.map(websiteURL));
+  const labelPrefix = /^(?:访问|打开|预览|查看|点击|点此|线上|网站|网页|部署|地址|链接|网址|url|link|site|open|visit|preview)+$/i;
   for (const link of turn.querySelectorAll('.md a[href]')) {
     if (!delivered.has(websiteURL(link.getAttribute('href')))) continue;
     const block = link.closest('p, li');
-    if (block && block.textContent.trim() === link.textContent.trim() && block.querySelectorAll('a').length === 1) {
-      block.remove();
-    } else {
-      link.replaceWith(delivered.has(websiteURL(link.textContent.trim())) ? '' : link.textContent);
+    if (block && block.querySelectorAll('a').length === 1) {
+      const outside = block.textContent.replace(link.textContent, '').replace(/[\s\p{P}↗🔗🌐]/gu, '');
+      if (!outside || labelPrefix.test(outside)) {
+        const list = block.tagName === 'LI' ? block.closest('ul, ol') : null;
+        block.remove();
+        if (list && !list.children.length) list.remove();
+        continue;
+      }
+    }
+    link.replaceWith(delivered.has(websiteURL(link.textContent.trim())) ? '' : link.textContent);
+  }
+  for (const code of turn.querySelectorAll('.md code')) {
+    if (code.closest('pre')) continue;
+    if (!delivered.has(websiteURL(code.textContent.trim()))) continue;
+    const block = code.closest('p, li');
+    if (block) {
+      const outside = block.textContent.replace(code.textContent, '').replace(/[\s\p{P}↗🔗🌐]/gu, '');
+      if (!outside || labelPrefix.test(outside)) {
+        const list = block.tagName === 'LI' ? block.closest('ul, ol') : null;
+        block.remove();
+        if (list && !list.children.length) list.remove();
+      }
     }
   }
   let box = turn.querySelector(':scope > .website-deliveries');
-  if (!box) { box = document.createElement('div'); box.className = 'website-deliveries'; turn.append(box); }
+  if (!box) { box = document.createElement('div'); box.className = 'website-deliveries'; }
+  const errorAnchor = turn.querySelector(':scope > .error-card');
+  if (errorAnchor) turn.insertBefore(box, errorAnchor);
+  else turn.appendChild(box);
   box.replaceChildren();
   for (const url of urls) {
     const card = document.createElement('div'); card.className = 'website-card';

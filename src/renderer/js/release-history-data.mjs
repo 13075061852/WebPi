@@ -1,6 +1,12 @@
 // Snapshot of public releases; live history is merged when available.
 export const bundledReleases = [
   {
+    "version": "1.0.29",
+    "date": "2026-11-30T02:45:07Z",
+    "body": "## Pi Halo 1.0.29\n\n- 新增 NaiveAI 模型供应商（`naive-n0.5-flash` / `naive-n0.5-lite`），支持 API Key 登录及多会话独立鉴权复用。\n- Git 仓库管理“刷新状态”支持拉取远端分支状态，准确提示云端待同步提交数量。\n- Windows 桌面控制授权改为原生弹窗显式确认（默认拒绝）；收紧 Markdown 链接白名单与预览消息来源校验，移除内置 AutoClaw 密钥后备。\n- 升级 `wrangler`、`sharp`、`undici`、`fast-xml-parser` 等运行依赖修复安全漏洞，剔除冗余打包文件并压缩图标体积。\n- 降低自动更新、服务器延迟与模型额度后台轮询频率，优化文件编辑器行号渲染、长历史渲染与会话重命名性能。\n- 模块化拆分主进程/IPC 与渲染层核心模块，扩展全仓 ESLint 覆盖、并发离线回归与 Windows CI 冒烟检查。\n\nWindows x64：下载 `Pi-Halo-Setup-1.0.29.exe` 安装，或在软件内检查更新。\n",
+    "url": "https://github.com/13075061852/WebPi/releases/tag/v1.0.29"
+  },
+  {
     "version": "1.0.28",
     "date": "2026-11-08T09:27:18Z",
     "body": "## Pi Halo 1.0.28\n\n- 新增 Windows 桌面控制。你可以让星环查找和操作已打开的软件，包括查看控件、截图、点击、输入和快捷键。\n- 在当前会话直接授权任务涉及的窗口。停止任务或切换会话会撤销授权。\n- Windows x64 安装包内置 WinApp CLI 0.8.0，安装后可直接使用桌面控制，无需额外安装插件。\n",

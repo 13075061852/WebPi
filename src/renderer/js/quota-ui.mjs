@@ -13,6 +13,7 @@ const PROVIDER_NAMES = Object.freeze({
   minimax: "MiniMax",
   "minimax-cn": "MiniMax",
   longcat: "LongCat",
+  stepfun: "StepFun",
   zai: "Z.AI",
   "zai-coding-cn": "智谱",
 });
@@ -105,20 +106,20 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     if (st.model?.provider && S.quota.provider !== st.model.provider) loadQuota(st.model.provider, true);
     const allZero = !u.input && !u.output && !u.cacheRead && !u.cacheWrite && !u.cost;
     if (allZero) {
-      $("#chatStats").innerHTML = `<span title="当前网关未返回用量统计">— tokens</span>`;
+      $("#chatStats").innerHTML = `<span class="chat-stats-empty" title="当前会话暂无上下文统计">— tokens</span>`;
       return;
     }
-    const ctxPart = win
-      ? `${fmtTokens(ctx)}/${fmtTokens(win)} · ${((ctx / win) * 100).toFixed(1)}%`
-      : `${fmtTokens(ctx)}`;
+    const pct = win ? (ctx / win) * 100 : null;
+    const est = st.contextEstimated ? "约 " : "";
+    const ctxLabel = pct != null ? `${est}${pct.toFixed(1)}%` : `${est}${fmtTokens(ctx)}`;
+    const ctxDetail = pct != null ? `${est}${fmtTokens(ctx)} / ${fmtTokens(win)} (${pct.toFixed(1)}%)` : `${est}${fmtTokens(ctx)}`;
     const promptAll = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
-    const ch = promptAll > 0 ? ((u.cacheRead || 0) / promptAll * 100).toFixed(1) + "%" : "—";
+    const ch = promptAll > 0 ? ((u.cacheRead || 0) / promptAll * 100).toFixed(1) + "%" : "";
+    const tip = `上下文：${ctxDetail}${ch ? ` · 缓存命中 ${ch}` : ""}\n累计输入：${fmtTokens(u.input)} · 输出：${fmtTokens(u.output)} · 缓存读取：${fmtTokens(u.cacheRead)}`;
+    const levelClass = pct != null && pct >= 92 ? " is-crit" : pct != null && pct >= 80 ? " is-warn" : "";
     $("#chatStats").innerHTML =
-      `<span title="输入 tokens（累计）">↑ ${fmtTokens(u.input)}</span>` +
-      `<span title="输出 tokens（累计）">↓ ${fmtTokens(u.output)}</span>` +
-      `<span title="缓存读取（累计）">R ${fmtTokens(u.cacheRead)}</span>` +
-      `<span title="缓存命中率（缓存读取 / 全部提示 tokens）">CH ${ch}</span>` +
-      `<span title="上下文占用（当前会话 / 模型窗口）；压缩后在下一次模型回复前为估算">${st.contextEstimated ? '约 ' : ''}${esc(ctxPart)}</span>`;
+      `<span class="ctx-stat${levelClass}" title="${esc(tip)}">上下文 ${esc(ctxLabel)}</span>` +
+      (ch ? `<span class="ch-stat" title="${esc(tip)}">缓存 ${esc(ch)}</span>` : "");
   }
 
   return { renderQuotaChip, renderStats };

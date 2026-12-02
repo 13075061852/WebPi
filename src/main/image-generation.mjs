@@ -17,6 +17,31 @@ export async function resolveImageCredential(runtime) {
 let busy = false;
 const LIMIT = 32 * 1024 * 1024;
 
+function formatImageErrorReason(error) {
+  if (!error) return '';
+  const code = String(error.code || error.type || '');
+  const message = String(error.message || error.reason || '').trim();
+  if (code === 'server_is_overloaded' || /overloaded/i.test(message)) {
+    return 'OpenAI 服务端当前过载，请稍后重试';
+  }
+  if (code === 'content_policy_violation' || /safety|policy|refus/i.test(message)) {
+    return `触发内容安全限制${message ? `：${message}` : ''}`;
+  }
+  return message || code;
+}
+
+function extractMessageFeedback(output) {
+  if (!Array.isArray(output)) return '';
+  for (const item of output) {
+    if (item?.type !== 'message' || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      const text = String(part?.refusal || part?.text || '').trim();
+      if (text) return text.slice(0, 200);
+    }
+  }
+  return '';
+}
+
 export async function readGeneratedImage(response, signal, onProgress) {
   if (!response.ok) {
     await response.body?.cancel();
@@ -25,17 +50,44 @@ export async function readGeneratedImage(response, signal, onProgress) {
   const reader = response.body.getReader();
   onProgress?.('generating');
   const decoder = new TextDecoder();
-  let pending = '', bytes = 0, image = null, completed = false;
+  let pending = '', bytes = 0, image = null, completed = false, streamError = null, messageFeedback = '';
+  const findCompletedImage = output => Array.isArray(output)
+    ? output.find(item => item?.type === 'image_generation_call' && item.result && (!item.status || item.status === 'completed'))?.result || null
+    : null;
   const parse = line => {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
     if (!data || data === '[DONE]') return;
     const event = JSON.parse(data);
-    if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') throw Error('生图服务未完成请求，请检查账户权限或稍后重试');
-    if (event.type === 'response.output_item.done' && event.item?.type === 'image_generation_call' && event.item.result) image = event.item.result;
-    if (event.type === 'response.completed') {
+    if (event.type === 'error') {
+      // Wait for any trailing response.failed payload: Codex may already include
+      // a completed image_generation_call before failing the post-image text turn.
+      streamError = event.error || event;
+      return;
+    }
+    if (event.type === 'response.output_item.done' && event.item?.type === 'image_generation_call' && event.item.result) {
+      image = event.item.result;
+    }
+    if (event.type === 'response.completed' || event.type === 'response.done') {
       completed = true;
-      image ||= event.response?.output?.find(item => item.type === 'image_generation_call')?.result;
+      image ||= findCompletedImage(event.response?.output);
+      messageFeedback ||= extractMessageFeedback(event.response?.output);
+      return;
+    }
+    if (event.type === 'response.failed' || event.type === 'response.incomplete') {
+      streamError = event.response?.error || event.error || event.response?.incomplete_details || streamError || { type: event.type };
+      const rescued = findCompletedImage(event.response?.output);
+      if (rescued) {
+        image = rescued;
+        completed = true;
+        return;
+      }
+      if (image) {
+        completed = true;
+        return;
+      }
+      const reason = formatImageErrorReason(streamError);
+      throw Error(reason ? `生图服务未完成请求（${reason}）` : '生图服务未完成请求，请检查账户权限或稍后重试');
     }
   };
   try {
@@ -54,7 +106,15 @@ export async function readGeneratedImage(response, signal, onProgress) {
     }
     pending += decoder.decode();
     if (pending.trim()) parse(pending);
-    if (!completed || !image) throw Error('服务未返回完整图片；未保存文件，也不会自动重复扣用额度');
+    if (streamError && (!completed || !image)) {
+      const reason = formatImageErrorReason(streamError);
+      throw Error(reason ? `生图服务未完成请求（${reason}）` : '生图服务未完成请求，请检查账户权限或稍后重试');
+    }
+    if (!completed || !image) {
+      throw Error(messageFeedback
+        ? `服务未返回完整图片（${messageFeedback}）；未保存文件，也不会自动重复扣用额度`
+        : '服务未返回完整图片；未保存文件，也不会自动重复扣用额度');
+    }
     const buffer = Buffer.from(image, 'base64');
     const png = buffer.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
     const jpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
@@ -67,7 +127,7 @@ export async function readGeneratedImage(response, signal, onProgress) {
 export function imageTool(cwd, getCredential) {
   return {
     name:'image_generate', label:'图片生成',
-    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。先读取 halo-imagegen 技能。只返回最终文件路径，不返回 base64。',
+    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。先读取 halo-imagegen 技能。只返回最终文件路径，不返回 base64；成功后由回复底部交付卡片统一展示图片，正文简短说明结果即可，不要重复输出图片链接或裸路径（仅重命名/移动后提供一次最终路径链接）。',
     parameters:{type:'object',properties:{prompt:{type:'string',description:'要生成的图片、用途、构图和需要保留的内容'},references:{type:'array',items:{type:'string'},maxItems:3,description:'可选，用户指定的本地参考图片路径，最多3张'}},required:['prompt']},
     execute:async(_id,args,signal,onUpdate)=>{
       const startedAt = Date.now();

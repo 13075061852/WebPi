@@ -10,7 +10,7 @@ export function createServerUI({
   sessionNotDeleted, addConversationFold, applyState, restoreHistory, loadSessions,
   removeWorkspaceItem, setConversationWaiting, clearChat, loadQuota, finishSessionSwitch,
   openSession, requestDeleteSession, conversationActions, syncSessionDeleteControls,
-  stateRef, api = window.halo,
+  onServersRefreshed, stateRef, api = window.halo,
 }) {
   let serverListRequest = 0;
   let draggedServer = null;
@@ -183,6 +183,21 @@ export function createServerUI({
     updateServerAuthField(); openModal("serverModal");
   }
 
+  async function startNewServerSession(serverId) {
+    if (!serverId || S.switchingSession) return;
+    S.switchingSession = true;
+    setConversationWaiting(true);
+    try {
+      const result = await api.serverNewSession(serverId);
+      if (!result.ok) throw Error(result.error);
+      clearChat(); applyState(result.data);
+      void loadQuota(S.state?.model?.provider, true);
+      await restoreHistory();
+      collapsedServers.delete(serverId); await refreshServers(); await loadSessions(); $("#input").focus();
+    } catch (e) { toast(e.message, "err"); }
+    finally { finishSessionSwitch(); }
+  }
+
   async function refreshServers() {
     const request = ++serverListRequest;
     const r = await api.serverList();
@@ -249,20 +264,7 @@ export function createServerUI({
       $(".server-group-remove", group).addEventListener("click", async () => {
         await removeWorkspaceItem(() => api.serverRemove(server.id), server.id);
       });
-      $(".server-group-new", group).addEventListener("click", async () => {
-        if (S.switchingSession) return;
-        S.switchingSession = true;
-        setConversationWaiting(true);
-        try {
-          const result = await api.serverNewSession(server.id);
-          if (!result.ok) throw Error(result.error);
-          clearChat(); applyState(result.data);
-          void loadQuota(S.state?.model?.provider, true);
-          await restoreHistory();
-          collapsedServers.delete(server.id); await refreshServers(); await loadSessions(); $("#input").focus();
-        } catch (e) { toast(e.message, "err"); }
-        finally { finishSessionSwitch(); }
-      });
+      $(".server-group-new", group).addEventListener("click", () => void startNewServerSession(server.id));
       const rows = conversations.filter(c => c.serverId === server.id);
       if (!rows.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
       for (const conversation of rows) {
@@ -292,6 +294,7 @@ export function createServerUI({
       if (server.id === selected) group.classList.add("current");
       list.appendChild(group);
     }
+    onServersRefreshed?.(conversations);
     refreshServerLatencies();
   }
 
@@ -325,5 +328,5 @@ export function createServerUI({
     $("#treeRefresh").addEventListener("click", (e) => { if (portServerId) { e.stopImmediatePropagation(); loadServerPorts(true); } }, true);
   }
 
-  return { updatePortSelection, syncServerPorts, loadServerPorts, refreshServers, closeServerMenus, initServerUI };
+  return { updatePortSelection, syncServerPorts, loadServerPorts, refreshServers, startNewServerSession, closeServerMenus, initServerUI };
 }

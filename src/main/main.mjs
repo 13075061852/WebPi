@@ -838,12 +838,17 @@ function bootstrap() {
     // preview protocol: serve workspace files to the Preview iframe safely
     const MIME = {
       ".html": "text/html", ".htm": "text/html", ".css": "text/css",
-      ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json",
+      ".js": "text/javascript", ".mjs": "text/javascript", ".cjs": "text/javascript",
+      ".json": "application/json", ".xml": "application/xml", ".csv": "text/csv", ".tsv": "text/tab-separated-values",
       ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
       ".gif": "image/gif", ".webp": "image/webp", ".svg": "image/svg+xml",
-      ".md": "text/markdown", ".txt": "text/plain", ".mp4": "video/mp4",
-      ".webm": "video/webm", ".pdf": "application/pdf",
-      ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac",
+      ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif",
+      ".md": "text/markdown", ".markdown": "text/markdown", ".txt": "text/plain",
+      ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4", ".ogv": "video/ogg",
+      ".pdf": "application/pdf",
+      ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac",
+      ".ogg": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac",
+      ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
     };
     protocol.handle("halo-preview", async (request) => {
       try {
@@ -857,7 +862,7 @@ function bootstrap() {
         const st = await fs.promises.stat(p).catch(() => null);
         if (!st) return new Response("not found", { status: 404 });
         if (!st.isFile()) return new Response("not found", { status: 404 });
-        if (/\.(mp4|webm)$/i.test(p)) return videoResponse(request, p, st.size, MIME[path.extname(p).toLowerCase()]);
+        if (/\.(mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(p)) return videoResponse(request, p, st.size, MIME[path.extname(p).toLowerCase()]);
         if (st.size > LIMITS.PREVIEW) return new Response("too large", { status: 413 });
         const ext = path.extname(p).toLowerCase();
         const buf = await fs.promises.readFile(p);

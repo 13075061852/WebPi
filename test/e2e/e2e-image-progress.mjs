@@ -39,6 +39,8 @@ try {
   assert.equal(await stage(),'正在生成');
   await waitUntil(()=>app.evaluate("parseInt(document.querySelector('.image-generation-elapsed').textContent)>=6"),'Elapsed time did not advance');
   await waitUntil(()=>app.evaluate("document.querySelector('.turn-status-text').textContent==='正在生成图片…'"),'Turn status did not show the image generation stage');
+  assert.equal(await app.evaluate("document.querySelector('.tool.running').getBoundingClientRect().height"),0,'Duplicate running tool row must stay hidden while image progress card is active');
+  assert.equal(await app.evaluate("document.querySelector('.turn-status-meta').hidden"),true,'Duplicate turn timer/count must stay hidden while image progress card is active');
   const animation=await app.evaluate("document.querySelector('.image-generation-icon').getAnimations()[0]?.currentTime");
   assert.ok(animation>0,'Live generation animation must play');
   async function screenshot(name) {
@@ -68,6 +70,18 @@ try {
   const result={file,timing:{totalMs:8000}};
   await dispatch({type:'tool_execution_end',toolCallId:'complete',isError:false,result:{content:[{type:'text',text:JSON.stringify(result)}],details:result}});
   await waitUntil(()=>app.evaluate("!!document.querySelector('.artifact-image')&&!document.querySelector('.image-generation-progress')"),'Completed image did not replace the progress card');
+  const replyText=`已生成火麒麟图片：\n\n[点击查看火麒麟](${file.replaceAll('\\','/')})`;
+  const finalMsg={role:'assistant',content:[{type:'text',text:replyText}],stopReason:'stop'};
+  await dispatch({type:'message_start',message:{role:'assistant',content:[]}});
+  await dispatch({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:replyText}});
+  await dispatch({type:'message_end',message:finalMsg});
+  await dispatch({type:'agent_end',messages:[finalMsg],willRetry:false});
+  await dispatch({type:'agent_settled'});
+  await waitUntil(()=>app.evaluate("document.querySelector('.turn > .md')?.innerText.includes('已生成火麒麟图片')"),'Image reply prose did not render');
+  assert.equal(await app.evaluate("Boolean(document.querySelector('.turn > .md').compareDocumentPosition(document.querySelector('.turn > .turn-artifacts')) & Node.DOCUMENT_POSITION_FOLLOWING)"),true,'Image card must sit below prose');
+  const gap=await app.evaluate("(()=>{const m=document.querySelector('.turn > .md').getBoundingClientRect(),a=document.querySelector('.turn > .turn-artifacts').getBoundingClientRect();return Math.round(a.top-m.bottom);})()");
+  assert.ok(gap>=4 && gap<=14,`Unexpected prose-to-artifact gap: ${gap}px`);
+  assert.equal(await app.evaluate("[...document.querySelectorAll('.turn > .md a')].filter(a=>a.getClientRects().length).length"),0,'Redundant image link must be hidden when card is shown');
   await reset();
   const startedAt=Date.now()-18000;
   const view={state:{...state,isStreaming:true},startedAt,activeTools:{restore:'image_generate'},imageProgress:{restore:{stage:'saving',startedAt}},messages:[

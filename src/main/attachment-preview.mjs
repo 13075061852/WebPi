@@ -4,8 +4,12 @@ import { splitMessageFiles } from '../shared/message-files.mjs';
 import { previewDocument } from './document-preview.mjs';
 import { readPreviewFile } from './read-preview-file.mjs';
 
-const media = { png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', gif:'image/gif', webp:'image/webp', bmp:'image/bmp',
-  mp3:'audio/mpeg', wav:'audio/wav', m4a:'audio/mp4', aac:'audio/aac', ogg:'audio/ogg', flac:'audio/flac', mp4:'video/mp4', webm:'video/webm' };
+const media = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+  webp: 'image/webp', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', svg: 'image/svg+xml',
+  mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/mp4', ogv: 'video/ogg',
+};
 const key = file => process.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
 
 // Separate read-only capability: only standalone file references in this chat's
@@ -37,7 +41,7 @@ export async function previewAttachment(file, page, messages) {
   const ext = path.extname(file).slice(1).toLowerCase();
   if (['pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt'].includes(ext)) return previewDocument(file, page);
   if (media[ext]) return { ext, mediaType: media[ext], url: `data:${media[ext]};base64,${(await fs.readFile(file)).toString('base64')}` };
-  if (/^(txt|md|markdown|csv|json|jsonc|xml|yaml|yml|toml|ini|log|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|svg|sql|sh|ps1|bat|srt|vtt)$/.test(ext)) {
+  if (/^(txt|md|markdown|csv|tsv|json|jsonc|xml|yaml|yml|toml|ini|log|js|mjs|cjs|ts|tsx|jsx|py|css|html|htm|sql|sh|ps1|bat|srt|vtt)$/.test(ext)) {
     return { ext, ...await readPreviewFile(file, 512 * 1024) };
   }
   throw Error('该文件类型暂不支持内置预览');

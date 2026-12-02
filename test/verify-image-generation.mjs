@@ -9,6 +9,13 @@ const stream=(events)=>new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n
 const done={type:'response.completed'};
 const output={type:'response.output_item.done',item:{type:'image_generation_call',result:png.toString('base64')}};
 assert.deepEqual((await readGeneratedImage(stream([output,done]))).buffer,png);
+assert.deepEqual((await readGeneratedImage(stream([output,{type:'response.done'}]))).buffer,png);
+// Recover completed image when post-image text continuation fails with server_is_overloaded.
+const overloaded={type:'error',error:{type:'service_unavailable_error',code:'server_is_overloaded',message:'Our servers are currently overloaded.'}};
+const failedWithImage={type:'response.failed',response:{status:'failed',error:overloaded.error,output:[{type:'image_generation_call',status:'completed',result:png.toString('base64')}]}};
+assert.deepEqual((await readGeneratedImage(stream([overloaded,failedWithImage]))).buffer,png);
+await assert.rejects(readGeneratedImage(stream([overloaded,{type:'response.failed',response:{status:'failed',error:overloaded.error,output:[]}}])),/服务端当前过载/);
+await assert.rejects(readGeneratedImage(stream([{type:'response.completed',response:{output:[{type:'message',content:[{type:'refusal',refusal:'Cannot generate weapon'}]}]}}])),/Cannot generate weapon/);
 await assert.rejects(readGeneratedImage(stream([output])),/完整图片/);
 await assert.rejects(readGeneratedImage(stream([{type:'response.failed'}])),/未完成/);
 await assert.rejects(readGeneratedImage(new Response('',{status:401})),/重新登录/);

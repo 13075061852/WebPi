@@ -175,10 +175,20 @@
     <!-- ------------- chat panel ------------- -->
     <section id="chat" class="fx t-r">
       <header id="chatHead">
-        <div class="chat-stats" id="chatStats">
-          <span title="输入 tokens">↑ 0</span><span title="输出 tokens">↓ 0</span>
-          <span title="缓存读取">R 0</span><span title="缓存写入">W 0</span>
-          <span title="花费">$0.0000</span>
+        <div id="chatWorkspaceGroup" class="chat-workspace-group" hidden>
+          <div id="chatWorkspaceWrap" class="chat-workspace-wrap">
+            <button id="chatWorkspace" class="chat-workspace" type="button" aria-haspopup="menu" aria-expanded="false">
+              <svg viewBox="0 0 24 24" class="ic ic-ws-project" aria-hidden="true"><path d="M3 7h6l2 2h10l-3 11H3Z M3 7V4h6l2 3h8v2"/></svg>
+              <svg viewBox="0 0 24 24" class="ic ic-ws-repo" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8v2a5 5 0 0 1-5 5H6"/></svg>
+              <svg viewBox="0 0 24 24" class="ic ic-ws-server" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/></svg>
+              <span class="chat-ws-name" id="chatProjectName"></span>
+              <svg viewBox="0 0 16 16" class="ic chat-ws-chev" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
+            </button>
+            <div id="chatSessionMenu" class="chat-session-menu" role="menu" aria-label="当前项目对话" hidden></div>
+          </div>
+          <button id="btnChatNewSession" class="pv-action chat-new-session" type="button" title="在当前项目新建对话" aria-label="在当前项目新建对话">
+            <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M14 5l5 5M10 14l1-5 7-7 5 5-7 7Z"/></svg>
+          </button>
         </div>
         <div class="chat-actions">
           <button id="btnChatSidebar" class="pv-action" title="收起/展开侧栏" aria-label="收起/展开侧栏" aria-controls="sidebar"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M11 4v16M6 8h2M6 12h2M6 16h2"/></svg></button>
@@ -197,53 +207,72 @@
         <button id="startupRetry" class="mini-btn" type="button" hidden>重试</button>
       </section>
       <div id="conversationWaiting" role="status" aria-live="polite" hidden><i aria-hidden="true"></i><span>正在切换…</span></div>
-      <div id="messages"></div>
-      <section id="chatWelcome" aria-label="新会话任务建议">
-        <div class="welcome-inner">
-          <h2>今天想完成什么？</h2>
+      <div id="chatStage">
+        <div id="messages"></div>
+        <section id="chatWelcome" aria-label="新会话欢迎区">
+          <div class="welcome-hero">
+            <div class="welcome-context">
+              <span class="welcome-mark" aria-hidden="true">π</span>
+              <span class="welcome-project" id="welcomeProjectName">星环工作台</span>
+            </div>
+            <h2>今天想完成什么？</h2>
+            <p class="welcome-sub">分析项目文件、撰写文档、生成图像视频，或直接构建可预览页面</p>
+          </div>
+        </section>
+        <div id="queueRow" hidden></div>
+
+        <footer id="composer">
+          <div id="attachRow" hidden></div>
+          <div class="input-shell">
+            <div id="mentionMenu" hidden><div class="mention-heading"></div><div id="mentionOptions" role="listbox" aria-label="项目文件与文件夹"></div><div class="mention-help">↑↓ 选择 · Enter 插入 · Esc 关闭</div></div>
+            <textarea id="input" rows="1" placeholder="描述你要完成的任务…  Enter 发送 · Shift+Enter 换行"></textarea>
+            <div class="composer-bar">
+              <div class="cb-left">
+                <button id="btnAttach" title="添加文件或图片" aria-label="添加文件或图片"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg></button>
+                <button id="btnDigitalHuman" class="chip" type="button" title="创建数字人视频" hidden><svg viewBox="0 0 24 24" class="ic"><circle cx="10" cy="8" r="3"/><path d="M4 20v-3a6 6 0 0 1 12 0v3M19 8v8m-3-4h6"/></svg><span>数字人视频</span></button>
+                <button id="btnModel" class="chip"><svg viewBox="0 0 24 24" class="ic"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span id="modelChipName">模型</span></button>
+              </div>
+              <div class="cb-right">
+                <button id="btnThink" class="chip"><span id="thinkChip">自动</span><svg viewBox="0 0 24 24" class="ic chev"><path d="m6 9 6 6 6-6"/></svg></button>
+                <button id="btnSend" title="发送">
+                  <svg viewBox="0 0 24 24" class="ic send"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
+                  <svg viewBox="0 0 24 24" class="ic stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="composer-balances">
+              <div class="composer-balances-left">
+                <span id="ctxQuota" class="chip quota"><span id="ctxQuotaProvider">—</span><span class="q-track"><i id="ctxQuotaBar"></i></span><span id="ctxQuotaText">—</span></span>
+                <button id="ctxVideoQuota" class="chip" type="button" title="默认视频平台账户余额，点击刷新">视频 —</button>
+              </div>
+              <div class="chat-stats" id="chatStats">
+                <span title="当前会话暂无上下文统计">— tokens</span>
+              </div>
+            </div>
+          </div>
+        </footer>
+
+        <section id="welcomeSuggestions" aria-label="新会话任务建议">
           <div class="welcome-prompts">
             <button type="button" data-starter-id="video">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg></span><span><strong>制作定格动画短片</strong><small>露营奇遇 · Veo 官方成片</small></span><span class="starter-arrow" aria-hidden="true">↗</span>
+              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg></span>
+              <span class="starter-copy"><strong>制作电影感短片</strong><small>雨夜霓虹书店 · 缓推镜头与氛围光影</small></span>
             </button>
             <button type="button" data-starter-id="poster">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span><span><strong>生成咖啡促销海报</strong><small>Sunrise Coffee · OpenAI 评测案例</small></span><span class="starter-arrow" aria-hidden="true">↗</span>
+              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span>
+              <span class="starter-copy"><strong>生成棚拍产品概念图</strong><small>精密机械腕表 · 微距材质与戏剧布光</small></span>
             </button>
             <button type="button" data-starter-id="game">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><path d="M8 7h8a4 4 0 0 1 4 3l1 6a2 2 0 0 1-3.4 1.7L15 15H9l-2.6 2.7A2 2 0 0 1 3 16l1-6a4 4 0 0 1 4-3Z"/><path d="M6 11h4m-2-2v4m7-2h.01M18 13h.01"/></svg></span><span><strong>制作恐龙跳跃游戏</strong><small>体感与空格操作 · Google 可玩案例</small></span><span class="starter-arrow" aria-hidden="true">↗</span>
+              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><path d="M8 7h8a4 4 0 0 1 4 3l1 6a2 2 0 0 1-3.4 1.7L15 15H9l-2.6 2.7A2 2 0 0 1 3 16l1-6a4 4 0 0 1 4-3Z"/><path d="M6 11h4m-2-2v4m7-2h.01M18 13h.01"/></svg></span>
+              <span class="starter-copy"><strong>制作星际弹幕战机游戏</strong><small>复古像素风 · 粒子爆炸与合成音效</small></span>
             </button>
             <button type="button" data-starter-id="website">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 8h18M8 8v13M6 5.5h.01M9 5.5h.01"/></svg></span><span><strong>设计项目管理网站</strong><small>SaaS 落地页 · Anthropic 对照案例</small></span><span class="starter-arrow" aria-hidden="true">↗</span>
+              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 8h18M8 8v13M6 5.5h.01M9 5.5h.01"/></svg></span>
+              <span class="starter-copy"><strong>设计新品品牌发布页</strong><small>极简 Hi-Fi 音箱 · 多配色交互落地页</small></span>
             </button>
           </div>
-        </div>
-      </section>
-      <div id="queueRow" hidden></div>
-
-      <footer id="composer">
-        <div id="attachRow" hidden></div>
-        <div class="input-shell">
-          <div id="mentionMenu" hidden><div class="mention-heading"></div><div id="mentionOptions" role="listbox" aria-label="项目文件与文件夹"></div><div class="mention-help">↑↓ 选择 · Enter 插入 · Esc 关闭</div></div>
-          <textarea id="input" rows="1" placeholder="描述你要完成的任务…  Enter 发送 · Shift+Enter 换行"></textarea>
-          <div class="composer-bar">
-            <div class="cb-left">
-              <button id="btnAttach" title="添加文件或图片" aria-label="添加文件或图片"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg></button>
-              <button id="btnDigitalHuman" class="chip" type="button" title="创建数字人视频"><svg viewBox="0 0 24 24" class="ic"><circle cx="10" cy="8" r="3"/><path d="M4 20v-3a6 6 0 0 1 12 0v3M19 8v8m-3-4h6"/></svg><span>数字人视频</span></button>
-              <button id="btnModel" class="chip"><svg viewBox="0 0 24 24" class="ic"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span id="modelChipName">模型</span></button>
-            </div>
-            <div class="cb-right">
-              <button id="btnThink" class="chip"><span id="thinkChip">自动</span><svg viewBox="0 0 24 24" class="ic chev"><path d="m6 9 6 6 6-6"/></svg></button>
-              <button id="btnSend" title="发送">
-                <svg viewBox="0 0 24 24" class="ic send"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
-                <svg viewBox="0 0 24 24" class="ic stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-              </button>
-            </div>
-          </div>
-        </div>
-        <div class="composer-balances">
-          <span id="ctxQuota" class="chip quota"><span id="ctxQuotaProvider">—</span><span class="q-track"><i id="ctxQuotaBar"></i></span><span id="ctxQuotaText">—</span></span>
-          <button id="ctxVideoQuota" class="chip" type="button" title="默认视频平台账户余额，点击刷新">视频 —</button>
-        </div>
-      </footer>
+        </section>
+      </div>
     </section>
   </div>
 </div>
@@ -396,7 +425,14 @@
         </div>
       </div>
       <div class="set-pane" id="setPane-digital-human">
-        <div class="settings-title"><h3>数字人</h3></div>
+        <div class="settings-title settings-title-row">
+          <h3>数字人</h3>
+          <label class="video-enabled" title="开启后在对话输入框工具栏显示“数字人视频”快捷入口">
+            <span>在输入框显示入口</span>
+            <input id="digitalHumanEntryToggle" type="checkbox" role="switch" />
+            <span class="ext-switch" aria-hidden="true"></span>
+          </label>
+        </div>
         <form id="digitalHumanProfileForm" class="digital-human-form digital-human-profile-form">
           <div id="digitalHumanProfileLoading" class="model-empty" role="status">正在读取配置…</div>
           <div id="digitalHumanProfileFields" class="digital-human-profile-fields" hidden>

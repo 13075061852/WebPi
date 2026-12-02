@@ -192,26 +192,39 @@ try {
       ['inline-code','\u0060[播放视频]('+link+')\u0060'],
       ['table','| 操作 | 说明 |\\n| --- | --- |\\n| [播放视频]('+link+') | 参数 |'],
       ['nested-list','- [播放视频]('+link+')\\n  - 参数说明。'],
-      ['audio','▶ [试听录音](voice.wav)']
+      ['audio','▶ [试听录音](voice.wav)'],
+      ['image-action','已生成火麒麟图片：\\n\\n[点击查看火麒麟](output/fire-qilin.png)'],
+      ['image-inline','已生成火麒麟图片。\\n\\n![火麒麟](output/fire-qilin.png)'],
+      ['svg-download','已完成 SVG 2D 动画。\\n下载/查看 [pelican-bike.svg](output/pelican-bike.svg)'],
+      ['doc-code-path','年度报告已生成。\\n\\n保存路径：\u0060output/report.pdf\u0060'],
+      ['doc-bare-path','年度报告已生成。\\n文件路径：output/report.pdf']
     ];
+    const allDelivered=[file,cwd+'/voice.wav',cwd+'/output/fire-qilin.png',cwd+'/output/pelican-bike.svg',cwd+'/output/report.pdf'];
     const results=[];
     for(const [id,text] of tests) {
       const md=document.createElement('div');md.className='md';md.innerHTML=mdRender(text,cwd+'/__chat__.md');document.body.append(md);
       const original=md.innerHTML;
-      filterArtifactPlayback(md,cwd,[file,cwd+'/voice.wav']);
+      filterArtifactPlayback(md,cwd,allDelivered);
       const first={text:md.innerText,links:[...md.querySelectorAll('a')].filter(node=>node.getClientRects().length).length,
+        imgs:[...md.querySelectorAll('img')].filter(node=>node.getClientRects().length).length,
         breaks:[...md.querySelectorAll('br')].filter(node=>!node.hidden).length,lists:[...md.querySelectorAll('ul')].filter(node=>!node.hidden).length};
-      filterArtifactPlayback(md,cwd,[file,cwd+'/voice.wav']);
+      filterArtifactPlayback(md,cwd,allDelivered);
       const repeated=md.innerText;
       filterArtifactPlayback(md,cwd,[]);
-      results.push({id,...first,repeated,restored:md.innerHTML===original});md.remove();
+      results.push({id,...first,repeated,restored:md.innerHTML===original && !md.hidden});md.remove();
     }
     return results;
   })()`);
   const cases = Object.fromEntries(filtering.map(result => [result.id, result]));
-  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio']) {
-    assert.equal(cases[id].links, 0, `${id}: the card owns the playback action`);
+  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio', 'image-action', 'svg-download']) {
+    assert.equal(cases[id].links, 0, `${id}: the card owns the delivery action`);
   }
+  assert.equal(cases['image-action'].text, '已生成火麒麟图片：', 'Image action link hidden while keeping lead-in');
+  assert.equal(cases['image-inline'].imgs, 0, 'Duplicate inline image hidden once card exists');
+  assert.equal(cases['image-inline'].text, '已生成火麒麟图片。');
+  assert.equal(cases['svg-download'].text, '已完成 SVG 2D 动画。');
+  assert.equal(cases['doc-code-path'].text, '年度报告已生成。');
+  assert.equal(cases['doc-bare-path'].text, '年度报告已生成。');
   assert.equal(cases['single-line'].text, '已完成。\n参数说明。', 'A shared paragraph must retain both neighboring lines');
   assert.equal(cases['single-line'].breaks, 1, 'Hide the extra line break without joining useful prose');
   assert.equal(cases['multiple-lines'].text, '开始。\n结束。', 'Consecutive redundant actions leave one break');
@@ -244,6 +257,7 @@ try {
     d({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:${JSON.stringify(streamedText)}}});
   })()`);
   await waitFor(() => evaluate('document.querySelector(".turn > .md")?.innerText.includes("规格说明")'), 'Live reply must render');
+  assert.equal(await evaluate('Boolean(document.querySelector(".turn > .md").compareDocumentPosition(document.querySelector(".turn > .turn-artifacts")) & Node.DOCUMENT_POSITION_FOLLOWING)'), true, 'Artifact card must stay below prose during live streaming');
   assert.equal(await evaluate('[...document.querySelectorAll(".turn > .md a")].filter(link=>link.getClientRects().length).length'), 0, 'An already delivered file suppresses the redundant playback action during streaming');
   await evaluate(`window.__haloDispatch({type:'message_end',message:{role:'assistant',content:[{type:'text',text:${JSON.stringify(streamedText)}}],stopReason:'stop'}})`);
   assert.equal(await evaluate('[...document.querySelectorAll(".turn > .md a")].filter(link=>link.getClientRects().length).length'), 0, 'Message final rendering must not restore the action');
@@ -269,6 +283,7 @@ try {
   await singleDelivery(delivery, 'Final filename replaces identical generated file');
   await sleep(300);
   assert.equal((await cardState()).length, 1, 'Concurrent status events and final answer must settle to a single card');
+  assert.equal(await evaluate('Boolean(document.querySelector(".turn > .md").compareDocumentPosition(document.querySelector(".turn > .turn-artifacts")) & Node.DOCUMENT_POSITION_FOLLOWING)'), true, 'Finalized artifact card must stay below prose');
   assert.equal(await evaluate('[...document.querySelectorAll(".turn > .md a")].filter(link=>link.getClientRects().length).length'), 0, 'Final copied file suppresses its redundant playback link');
   assert.match(await evaluate('document.querySelector(".turn > .md").innerText'), /规格：15 秒，16:9。/);
   assert.equal(await evaluate('document.querySelector(".turn").__texts.at(-1)'), finalText, 'Display filtering must not alter the original reply');

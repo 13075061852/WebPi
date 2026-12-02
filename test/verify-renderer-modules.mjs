@@ -4,6 +4,7 @@ import { fmtCost, fmtUsageCost } from '../src/renderer/js/usage-panel.mjs';
 import { portKey } from '../src/renderer/js/server-ui.mjs';
 import { fmtSize, findNodeByPath, findParentDirPath } from '../src/renderer/js/file-tree.mjs';
 import { createFileEditor } from '../src/renderer/js/file-editor.mjs';
+import { parseDelimited, renderDelimitedTable } from '../src/renderer/js/csv-preview.mjs';
 
 // 1. quota-ui formatQuotaShort
 assert.equal(formatQuotaShort({ authExpired: true }), '账户过期');
@@ -135,4 +136,31 @@ assert.equal(findParentDirPath(sampleTree, 'missing.txt'), undefined);
   }
 }
 
-console.log('PASS renderer extracted modules and file-editor line-number cache');
+// 6. csv-preview.mjs parser & safe HTML table rendering
+{
+  const parsed = parseDelimited('\uFEFF"Name","Note"\r\n"Alice","line1\n""quoted"""\r\nBob,plain\r\n');
+  assert.equal(parsed.truncatedRows, false);
+  assert.deepEqual(parsed.rows, [
+    ['Name', 'Note'],
+    ['Alice', 'line1\n"quoted"'],
+    ['Bob', 'plain'],
+  ]);
+
+  const tsv = parseDelimited('colA\tcolB\n1\t2\n', '\t');
+  assert.deepEqual(tsv.rows, [['colA', 'colB'], ['1', '2']]);
+
+  const capped = parseDelimited('h\n1\n2\n3\n', ',', { maxRows: 2 });
+  assert.equal(capped.truncatedRows, true);
+  assert.equal(capped.rows.length, 2);
+
+  const html = renderDelimitedTable('col,<tag>\n"a,b",<script>x</script>\n', { ext: 'csv' });
+  assert.ok(html.includes('class="csv-table"'));
+  assert.ok(html.includes('&lt;tag&gt;'));
+  assert.ok(html.includes('&lt;script&gt;x&lt;/script&gt;'));
+  assert.ok(!html.includes('<script>'));
+
+  const emptyHtml = renderDelimitedTable('   \n', { ext: 'csv' });
+  assert.ok(emptyHtml.includes('表格为空'));
+}
+
+console.log('PASS renderer extracted modules, csv preview, and file-editor line-number cache');

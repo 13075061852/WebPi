@@ -6,7 +6,7 @@ import { quotaAuthError, quotaAuthExpired, quotaResponseError } from "./quota-au
 
 /* ---------------- 模型剩余额度（多制度） ----------------
  * points  积分制（AutoClaw）：agent-assetmgr 钱包接口 total_balance
- * balance 余额制（DeepSeek / Moonshot / OpenRouter / MiniMax / OpenAI 赠金）：官方余额接口，货币金额
+ * balance 余额制（DeepSeek / Moonshot / OpenRouter / MiniMax / StepFun / OpenAI 赠金）：官方余额接口，货币金额
  * windows 订阅制（OpenAI Codex / Z.AI·智谱 GLM Coding）：5h + 周/7天滚动窗口百分比
  * 未接入的 provider 显示占位提示（不伪装百分比）
  */
@@ -14,7 +14,7 @@ import { quotaAuthError, quotaAuthExpired, quotaResponseError } from "./quota-au
 export function quotaKindFor(provider) {
   if (provider === "autoclaw") return "points";
   if (["openai-codex", "zai", "zai-coding-cn"].includes(provider)) return "windows";
-  if (["deepseek", "moonshotai", "moonshotai-cn", "openrouter", "minimax", "minimax-cn", "openai"].includes(provider)) return "balance";
+  if (["deepseek", "moonshotai", "moonshotai-cn", "openrouter", "minimax", "minimax-cn", "stepfun", "openai"].includes(provider)) return "balance";
   return "context";
 }
 
@@ -204,6 +204,21 @@ async function quotaMinimax(provider, cred, getCredential, fetchImpl) {
   }
 }
 
+async function quotaStepfun(cred, getCredential, fetchImpl) {
+  cred = cred || getCredential("stepfun");
+  if (!cred?.key) throw quotaAuthError("StepFun 未配置 API Key");
+  const r = await fetchImpl("https://api.stepfun.com/v1/accounts", {
+    headers: { Authorization: `Bearer ${cred.key}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw quotaResponseError(r, j, "accounts");
+  const v = Number(j?.balance);
+  if (!Number.isFinite(v)) throw new Error("balance 数据缺失");
+  const voucher = Number(j?.total_voucher_balance);
+  return { kind: "balance", label: "余额", value: Math.max(0, v), currency: "CNY", voucher: Number.isFinite(voucher) && voucher > 0 ? voucher : 0 };
+}
+
 export async function fetchProviderQuota(provider, cred, { getCredential, storeData, fetchImpl = fetch } = {}) {
   switch (provider) {
     case "autoclaw": return quotaAutoclaw(storeData, fetchImpl);
@@ -216,6 +231,7 @@ export async function fetchProviderQuota(provider, cred, { getCredential, storeD
     case "openrouter": return quotaOpenrouter(cred, getCredential, fetchImpl);
     case "minimax":
     case "minimax-cn": return quotaMinimax(provider, cred, getCredential, fetchImpl);
+    case "stepfun": return quotaStepfun(cred, getCredential, fetchImpl);
     case "openai": return quotaOpenaiPlatform(cred, getCredential, fetchImpl);
     default: return null;
   }

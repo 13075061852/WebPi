@@ -79,12 +79,14 @@ try {
   fs.writeFileSync(filename, code);
   fs.writeFileSync(path.join(workspace, 'README.md'), '# 编辑说明\n');
   fs.writeFileSync(path.join(workspace, 'index.html'), '<h1>Original</h1>');
-  fs.writeFileSync(path.join(workspace, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  fs.writeFileSync(path.join(workspace, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#2563eb"/></svg>');
+  fs.writeFileSync(path.join(workspace, 'data.csv'), '姓名,分值\n张三,95\n李四,88\n');
+  fs.writeFileSync(path.join(workspace, 'bundle.zip'), Buffer.from([0x50, 0x4b, 0x03, 0x04]));
   await evaluate('document.documentElement.dataset.theme="light";document.querySelector("#treeRefresh").click()');
   await waitFor(() => evaluate('[...document.querySelectorAll("#wsTree .fname")].some(n=>n.textContent==="current-scope.ts")'), 'Code fixture missing');
   const clickFile = async name => {
     await evaluate(`[...document.querySelectorAll('#wsTree .fname')].find(n=>n.textContent===${JSON.stringify(name)}).closest('.trow').click()`);
-    await waitFor(() => evaluate(`document.querySelector('#pvName').textContent===${JSON.stringify(name)} && !document.documentElement.classList.contains('layout-motion') && !!document.querySelector('.file-editor-input, #pvBody iframe, #pvBody .md-view')`), 'File did not load');
+    await waitFor(() => evaluate(`document.querySelector('#pvName').textContent===${JSON.stringify(name)} && !document.documentElement.classList.contains('layout-motion') && !!document.querySelector('.file-editor-input, #pvBody iframe, #pvBody .md-view, #pvBody img.pv-img, #pvBody .csv-view, #pvBody .pv-unsupported')`), 'File did not load');
   };
   const fill = value => evaluate(`(()=>{const e=document.querySelector('.file-editor-input');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('input',{bubbles:true}));e.focus();})()`);
   const save = async () => {
@@ -121,7 +123,7 @@ try {
   fs.writeFileSync(filename, changed.replace(/\n/g,'\r\n'));
   await save();
   await waitFor(() => evaluate('document.querySelector("#fileEditStatus").textContent===""'), 'Conflict fixture cleanup failed');
-  for (const name of ['README.md', 'index.html', 'icon.svg']) {
+  for (const name of ['README.md', 'index.html', 'icon.svg', 'data.csv']) {
     await clickFile(name);
     if(name==='README.md') {
       assert.equal(await evaluate('document.querySelector("#pvBody .md-view h1").textContent'), '编辑说明');
@@ -141,7 +143,27 @@ try {
       await evaluate('document.querySelector("#pvMode").click()');
       await waitFor(() => evaluate('!!document.querySelector(".file-editor-input")'), 'HTML source not editable');
     }
-    const content = name==='index.html' ? '<h1>Edited</h1>' : name==='icon.svg' ? '<svg xmlns="http://www.w3.org/2000/svg"><title>编辑</title></svg>' : '# 已编辑 Markdown\n';
+    if(name==='icon.svg') {
+      await waitFor(() => evaluate('(() => { const img = document.querySelector("#pvBody img.pv-img.pv-svg"); return !!img && img.complete && img.naturalWidth > 0; })()'), 'SVG did not render visually by default');
+      assert.equal(await evaluate('document.querySelector("#pvMode").hidden'), false, 'SVG must expose source/preview toggle');
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('!!document.querySelector(".file-editor-input")'), 'SVG source not editable');
+      await fill('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#16a34a"/></svg>');
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('(() => { const img = document.querySelector("#pvBody img.pv-img.pv-svg"); return !!img && img.src.startsWith("data:image/svg+xml") && img.complete && img.naturalWidth > 0; })()'), 'SVG draft visual preview missing');
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('!!document.querySelector(".file-editor-input")'), 'SVG draft not restored');
+    }
+    if(name==='data.csv') {
+      assert.equal(await evaluate('document.querySelectorAll("#pvBody .csv-table tbody tr").length'), 2, 'CSV did not render table by default');
+      assert.equal(await evaluate('document.querySelector("#pvMode").hidden'), false, 'CSV must expose source/preview toggle');
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('!!document.querySelector(".file-editor-input")'), 'CSV source not editable');
+    }
+    const content = name==='index.html' ? '<h1>Edited</h1>'
+      : name==='icon.svg' ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>编辑</title><circle cx="32" cy="32" r="28" fill="#ea580c"/></svg>'
+      : name==='data.csv' ? '姓名,分值\n张三,95\n李四,88\n王五,92\n'
+      : '# 已编辑 Markdown\n';
     await fill(content); await save();
     await waitFor(() => fs.readFileSync(path.join(workspace,name),'utf8')===content, `${name} save failed`);
     await waitFor(() => evaluate('document.querySelector("#fileEditStatus").textContent===""'), 'Save still running');
@@ -155,7 +177,17 @@ try {
       await evaluate('document.querySelector("#pvMode").click()');
       await waitFor(() => evaluate('!!document.querySelector("#pvBody iframe")'), 'HTML render mode did not restore');
     }
+    if(name==='icon.svg') {
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('(() => { const img = document.querySelector("#pvBody img.pv-img.pv-svg"); return !!img && img.complete && img.naturalWidth > 0; })()'), 'SVG render mode did not restore');
+    }
+    if(name==='data.csv') {
+      await evaluate('document.querySelector("#pvMode").click()');
+      await waitFor(() => evaluate('document.querySelectorAll("#pvBody .csv-table tbody tr").length === 3'), 'CSV render mode did not restore');
+    }
   }
+  await clickFile('bundle.zip');
+  assert.ok(await evaluate('document.querySelector("#pvBody .pv-unsupported")?.textContent.includes(".ZIP")'), 'Unsupported binary file should show clean fallback');
   await clickFile('current-scope.ts');
   await fill('/* 打开文件即可编辑，Ctrl+S 保存 */\nexport const title: string = "编辑代码";\n\nexport function greet(name: string) {\n  return `你好，${name}`;\n}\n');
   await waitFor(() => evaluate('!document.documentElement.classList.contains("layout-motion")'), 'Motion must settle');

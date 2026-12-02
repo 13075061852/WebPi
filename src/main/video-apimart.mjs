@@ -119,7 +119,9 @@ export class ApimartVideoProvider {
     const billing = { source, status: data.status,
       ...Object.fromEntries(['credits_cost', 'cost', 'created', 'completed', 'actual_time'].filter(field => actual(data[field])).map(field => [field, data[field]])) };
     const generationMs = terminal && actual(data.actual_time) ? data.actual_time * 1000 : undefined;
+    const progress = actual(data.progress) && data.progress <= 100 ? Math.round(data.progress) : undefined;
     return { status: statuses[data.status], url, ...(usage ? { usage } : {}), billing, generationMs,
+      ...(progress !== undefined ? { progress } : {}),
       error: data.error ? redactVideoError(data.error.message || data.error, [key]) : '' };
   }
 }

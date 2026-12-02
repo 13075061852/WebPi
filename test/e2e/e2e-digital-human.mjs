@@ -211,6 +211,15 @@ try {
   assert.equal(Object.hasOwn(initial.draft, 'photoId'), false);
   assert.equal(Object.hasOwn(initial.draft, 'voiceId'), false);
   assert.match(await evaluate('document.querySelector("#btnDigitalHuman").textContent'), /数字人/);
+  assert.equal(await evaluate('document.querySelector("#btnDigitalHuman").hidden'), true, 'Digital human composer button must be hidden by default');
+  await openProfileSettings();
+  assert.equal(await evaluate('document.querySelector("#digitalHumanEntryToggle").checked'), false);
+  await pointerClick('#setPane-digital-human .video-enabled');
+  assert.equal(await evaluate('document.querySelector("#digitalHumanEntryToggle").checked'), true);
+  assert.equal(await evaluate('document.querySelector("#btnDigitalHuman").hidden'), false, 'Enabling in settings must show the digital human composer button');
+  await closeSettings();
+  // Opening settings initially activates the default packages pane; clear its catalog probe log before asserting digital-human network silence.
+  if (fs.existsSync(networkLog)) fs.writeFileSync(networkLog, '');
   await openGeneration();
   assert.equal(await evaluate(`document.querySelectorAll('#digitalHumanModal #digitalHumanPhotoImport,#digitalHumanModal #digitalHumanVoiceImport,#digitalHumanModal #digitalHumanVoicePreview,#digitalHumanModal #digitalHumanProfileForm').length`), 0, 'The chat generation form must not contain asset or recording configuration');
   assert.equal(await evaluate('document.querySelector("#digitalHumanGenerate").disabled'), true);
