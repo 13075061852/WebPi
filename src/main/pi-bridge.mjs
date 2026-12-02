@@ -35,6 +35,7 @@ import { scanAgents } from "./agent-scanner.mjs";
 import { HaloStore } from "./halo-store.mjs";
 import { HaloAuthVault } from "./auth-vault.mjs";
 import { quotaKindFor, fetchProviderQuota } from "./quota-providers.mjs";
+import { createFileSnapshotHooks } from "./file-snapshot.mjs";
 import { createLogger } from "./logger.mjs";
 
 let pi = null;
@@ -708,12 +709,15 @@ async _doStart() {
               const extFile = fileURLToPath(import.meta.url);
               if (fs.existsSync(extFile)) {
                 const self = this;
+                const fileSnapshots = createFileSnapshotHooks(cwd);
                 extensions.push({
                   path: extFile,
                   resolvedPath: extFile,
                   hidden: true,
                   sourceInfo: { path: extFile, source: "halo", scope: "temporary", origin: "top-level" },
                   handlers: new Map([
+                    ["tool_call", [fileSnapshots.tool_call]],
+                    ["tool_result", [fileSnapshots.tool_result]],
                     ["before_agent_start", [async (event) => {
                       let systemPrompt = event.systemPrompt || "";
                       systemPrompt += "\n\n" + builtinDeliveryPolicy(fs.readFileSync(new URL('../../assets/delivery-policy.md', import.meta.url), 'utf8'), self.store.data);

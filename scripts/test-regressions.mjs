@@ -19,7 +19,7 @@ const tests = [
   'verify-context-rate', 'verify-compaction-feedback', 'verify-compaction-queue', 'verify-completion-notifications', 'verify-app-identity',
   'verify-package-search', 'verify-package-updates', 'verify-tree-watch', 'verify-store-batching', 'verify-usage-cache',
   'verify-connectivity', 'verify-cloudflare', 'verify-global-proxy', 'verify-windows-proxy',
-  'verify-icon-library', 'verify-file-icons', 'verify-text-file-editor',
+  'verify-icon-library', 'verify-file-icons', 'verify-text-file-editor', 'verify-file-snapshot',
   'verify-git-commit-message',
   'verify-pi-command', 'verify-bundled-pi', 'verify-kernel-prompts', 'verify-server-prompt', 'verify-environment-detection', 'verify-environment-manager', 'verify-github-auth', 'verify-video-generation',
   'verify-video-domestic', 'verify-video-international', 'verify-video-platforms', 'verify-video-apimart', 'verify-video-pricing', 'verify-video-workflow', 'verify-video-billing', 'verify-video-confirmations', 'verify-video-progress',

@@ -33,7 +33,7 @@ import { createWorkspaceMemory } from './workspace-memory.mjs';
 import { OutputRate } from './output-rate.mjs';
 import { createQuotaRefreshQueue } from './quota-refresh.mjs';
 import { toolIcon, thinkingIcon } from './tool-icons.mjs';
-import { wireToolDetails, setToolDetailsOpen } from './tool-details.mjs';
+import { wireToolDetails, setToolDetailsOpen, updateToolDetailsArgs, renderToolResult, MAX_TOOL_OUTPUT } from './tool-details.mjs';
 import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
 import { mountVideoProgress } from './video-progress.mjs';
@@ -501,8 +501,6 @@ function syncWorkspaceLabel(st = S.state) {
   const title = st?.cwd || name;
   const sp = $("#sessionProjectName");
   if (sp) { sp.textContent = name; sp.title = title; }
-  const wp = $("#welcomeProjectName");
-  if (wp) { wp.textContent = name; wp.title = title; }
   const group = $("#chatWorkspaceGroup");
   if (group) group.hidden = false;
   const ws = $("#chatWorkspace");
@@ -1166,8 +1164,17 @@ function updateTurnStatus() {
   const row = turn && $(".turn-status", turn);
   if (!row) return;
   const txt = turnStatusText();
+  const clearMergedHistory = (keep = null) => {
+    for (const group of turn.querySelectorAll(':scope > .tool-history.has-turn-status')) {
+      if (group !== keep) group.classList.remove('has-turn-status');
+    }
+  };
   row.hidden = !txt;
-  if (!txt) return;
+  if (!txt) {
+    clearMergedHistory();
+    if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
+    return;
+  }
   $(".turn-status-text", row).textContent = txt;
   const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
   const liveRate = turn.__outputRate?.live() || '';
@@ -1181,8 +1188,17 @@ function updateTurnStatus() {
   const metaEl = $(".turn-status-meta", row);
   metaEl.textContent = metaParts.join(' · ');
   metaEl.hidden = !metaParts.length;
-  const parent = turn;
-  if (row.parentElement !== parent || parent.firstElementChild !== row) parent.prepend(row);
+  const firstContent = [...turn.children].find((node) => node !== row);
+  const leadingHistory = firstContent?.matches('.tool-history') ? firstContent : null;
+  const leadingSummary = leadingHistory?.querySelector(':scope > summary') || null;
+  if (leadingSummary) {
+    clearMergedHistory(leadingHistory);
+    leadingHistory.classList.add('has-turn-status');
+    if (row.parentElement !== leadingSummary || leadingSummary.firstElementChild !== row) leadingSummary.prepend(row);
+  } else {
+    clearMergedHistory();
+    if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
+  }
   scrollDown();
 }
 function startStatusTicker() {
@@ -1447,6 +1463,11 @@ function toolDesc(toolName, args = {}) {
   }
 }
 const FILE_TOOLS = new Set(["read", "write", "edit"]);
+function openToolFile(rawPath) {
+  const resolved = resolvePreviewPath(rawPath, S.state?.cwd);
+  if (!resolved) return;
+  void setPreview(resolved, true).catch((err) => toast(`预览失败：${err.message}`, "err"));
+}
 function renderToolArg(el, toolName, args = {}) {
   const a = args || {};
   if (FILE_TOOLS.has(toolName)) {
@@ -1456,13 +1477,21 @@ function renderToolArg(el, toolName, args = {}) {
       const parts = normalized.split("/").filter(Boolean);
       const base = parts.pop() || raw;
       const dir = parts.slice(-2).join("/");
+      let range = "";
+      if (toolName === "read" && (a.offset != null || a.limit != null)) {
+        const start = Number(a.offset) || 1;
+        range = a.limit != null ? `L${start}–${start + Number(a.limit) - 1}` : `L${start}+`;
+      }
       el.classList.add("is-file");
-      el.innerHTML = `<span class="tool-file-target" title="${esc(raw)}">${fileIconFor(base)}<span class="tool-file-name">${esc(base)}</span>${dir ? `<span class="tool-file-dir">${esc(dir)}</span>` : ""}</span>`;
+      el.removeAttribute("title");
+      el.innerHTML = `<span class="tool-file-target" title="${esc(raw)}">${fileIconFor(base)}<span class="tool-file-name">${esc(base)}</span>${dir ? `<span class="tool-file-dir">${esc(dir)}</span>` : ""}${range ? `<span class="tool-file-range">${esc(range)}</span>` : ""}</span>`;
       return;
     }
   }
   el.classList.remove("is-file");
-  el.textContent = trunc(toolDesc(toolName, a), TRUNC_TOOL_ARG);
+  const desc = toolDesc(toolName, a);
+  el.textContent = trunc(desc, TRUNC_TOOL_ARG);
+  if (desc) el.title = desc; else el.removeAttribute("title");
 }
 function diffLineCounts(diff, toolName, args) {
   if (diff) {
@@ -1515,7 +1544,7 @@ function onToolStart(ev) {
     </div>
     <div class="tool-out" hidden></div>`;
   renderToolArg($(".tool-arg", card), toolName, args);
-  wireToolDetails(card, args);
+  wireToolDetails(card, args, { toolName, onOpenFile: openToolFile });
   insertTurnContent(turn, card);
   compactToolTimeline(turn);
   updateTurnStatus();
@@ -1578,7 +1607,7 @@ function onToolUpdate(ev) {
     rec.imageProgress.update(partialOutput.details.imageProgress);
   }
   const outputText = partialOutput?.content?.filter(c => c.type === 'text').map(c => c.text).join('\n');
-  if (outputText) rec.out.textContent = trunc(outputText, 4000);
+  if (outputText) rec.out.textContent = trunc(outputText, MAX_TOOL_OUTPUT);
   if (rec.toolName === 'video_generate') {
     const partial = ev.partialResult || ev.partial || ev.result;
     const details = partial?.details;
@@ -1589,8 +1618,10 @@ function onToolUpdate(ev) {
         rec.card.classList.remove('has-progress-card');
       }
       mountVideoConfirmation(rec.card, details.confirmation);
+      rec.card.classList.remove('has-progress-card');
       const archive = rec.card.closest('details.tool-history');
       if (archive) archive.open = true;
+      scrollDown();
     }
     else rec.card.querySelector('.video-confirmation')?.remove();
     if (details?.model && details?.provider) {
@@ -1601,6 +1632,7 @@ function onToolUpdate(ev) {
         ensureVideoProgress(rec, { ...details, prompt: details.prompt || rec.args?.prompt || rec.prompt || '' });
       }
       updateTurnStatus();
+      scrollDown();
       return;
     }
   }
@@ -1608,6 +1640,7 @@ function onToolUpdate(ev) {
   if (args) {
     rec.args = args;
     renderToolArg(rec.arg, rec.toolName, args);
+    updateToolDetailsArgs(rec.card, args, { toolName: rec.toolName, onOpenFile: openToolFile });
     if (rec.imageProgress) {
       rec.imageProgress.update({
         prompt: args.prompt || '',
@@ -1692,15 +1725,14 @@ function onToolEnd(ev) {
 
   const out = rec.out;
   out.dataset.has = "1";
-  if (diff) {
-    out.innerHTML = esc(String(diff)).split("\n").map((l) => {
-      if (l.startsWith("+") && !l.startsWith("+++")) return `<span class="diff-add">${l}</span>`;
-      if (l.startsWith("-") && !l.startsWith("---")) return `<span class="diff-del">${l}</span>`;
-      return l;
-    }).join("\n");
-  } else {
-    out.textContent = text ? trunc(text, 4000) : (isError ? "（无输出）" : "（完成）");
-  }
+  renderToolResult(rec.card, {
+    toolName: rec.toolName,
+    args: rec.args,
+    text,
+    details: result?.details,
+    isError,
+    onOpenFile: openToolFile,
+  });
   if (!isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
   scrollDown();
 }
@@ -2077,15 +2109,14 @@ async function restoreHistory(viewOverride) {
         rec.out.dataset.has = "1";
         const diff = m.details?.diff || m.details?.patch;
         if (!m.isError && FILE_TOOLS.has(rec.toolName)) applyToolDiffStat(rec.card, diff, rec.toolName, rec.args);
-        if (diff) {
-          rec.out.innerHTML = esc(String(diff)).split("\n").map((l) => {
-            if (l.startsWith("+") && !l.startsWith("+++")) return `<span class="diff-add">${l}</span>`;
-            if (l.startsWith("-") && !l.startsWith("---")) return `<span class="diff-del">${l}</span>`;
-            return l;
-          }).join("\n");
-        } else {
-          rec.out.textContent = text ? trunc(text, 4000) : (m.isError ? "（无输出）" : "（完成）");
-        }
+        renderToolResult(rec.card, {
+          toolName: rec.toolName,
+          args: rec.args,
+          text,
+          details: m.details,
+          isError: m.isError,
+          onOpenFile: openToolFile,
+        });
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
         rec.card.classList.remove("running");
         rec.card.classList.add(m.isError ? "error" : "done");
@@ -2135,7 +2166,7 @@ async function restoreHistory(viewOverride) {
           <div class="tool-out" hidden></div>`;
         renderToolArg($(".tool-arg", card), c.name, c.arguments);
         const out = $(".tool-out", card);
-        wireToolDetails(card, c.arguments);
+        wireToolDetails(card, c.arguments, { toolName: c.name, onOpenFile: openToolFile });
         turn.appendChild(card);
         toolCards.set(c.id, {
           card, out, arg: $(".tool-arg", card), elapsedEl: $(".tool-elapsed", card), toolName: c.name,
@@ -2243,6 +2274,7 @@ async function restoreHistory(viewOverride) {
         rec.videoProgress = `${request.providerName} · ${request.model} · 等待确认`;
         rec.arg.textContent = rec.videoProgress;
         updateTurnStatus();
+        scrollDown();
       }
     }
   }

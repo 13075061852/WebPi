@@ -48,7 +48,8 @@ try {
     sdkBody = JSON.parse(init.body);
     return Response.json({ name: operation });
   };
-  const sdk = new GoogleGenAI({ apiKey: key, vertexai: false });
+  // @google/genai 3.x exposes generateVideos() through the Vertex AI client; the predictLongRunning wire schema matches.
+  const sdk = new GoogleGenAI({ apiKey: key, vertexai: true });
   await sdk.models.generateVideos({ model: googleOptions.model,
     source: { prompt: googleOptions.prompt, image: { imageBytes: 'aGVsbG8=', mimeType: 'image/png' } },
     config: { numberOfVideos: 1, durationSeconds: 8, resolution: '720p', aspectRatio: '16:9' },

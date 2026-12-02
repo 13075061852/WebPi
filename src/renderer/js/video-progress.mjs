@@ -34,10 +34,18 @@ function formatEstimate(estimate, usage) {
   return '';
 }
 
-function addSpecChip(container, text, className = 'video-generation-tag') {
+function appendMetaItem(container, text, className = '') {
   if (!text) return;
-  const span = container.ownerDocument.createElement('span');
-  span.className = className;
+  const doc = container.ownerDocument;
+  if (container.childElementCount) {
+    const sep = doc.createElement('span');
+    sep.className = 'video-generation-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    sep.textContent = '·';
+    container.append(sep);
+  }
+  const span = doc.createElement('span');
+  if (className) span.className = className;
   span.textContent = text;
   container.append(span);
 }
@@ -52,7 +60,6 @@ export function mountVideoProgress(parent, initial = {}) {
       <div class="video-generation-dots"></div>
       <div class="video-generation-glow"></div>
       <svg class="video-generation-icon" viewBox="0 0 32 32" fill="none"><rect x="4" y="7" width="24" height="18" rx="4"/><path d="m13.5 12.2 7 3.8-7 3.8Z"/></svg>
-      <span class="video-generation-badge" hidden></span>
     </div>
     <div class="video-generation-body">
       <div class="video-generation-meta">
@@ -64,7 +71,10 @@ export function mountVideoProgress(parent, initial = {}) {
       </div>
       <div class="video-generation-specs" hidden></div>
       <div class="video-generation-prompt" hidden></div>
-      <div class="video-generation-steps" aria-hidden="true">${stageOrder.map(key => `<span class="video-generation-step" data-step="${key}">${stageShort[key]}</span>`).join('')}</div>
+      <div class="video-generation-status-row">
+        <div class="video-generation-steps" aria-hidden="true">${stageOrder.map(key => `<span class="video-generation-step" data-step="${key}">${stageShort[key]}</span>`).join('')}</div>
+        <span class="video-generation-cost" hidden></span>
+      </div>
       <div class="video-generation-track" role="progressbar" aria-label="视频生成进度"><span></span></div>
       <div class="video-generation-foot" hidden></div>
     </div>`;
@@ -73,9 +83,9 @@ export function mountVideoProgress(parent, initial = {}) {
   const label = card.querySelector('.video-generation-stage');
   const elapsed = card.querySelector('.video-generation-elapsed');
   const percentEl = card.querySelector('.video-generation-percent');
-  const badgeEl = card.querySelector('.video-generation-badge');
   const specsEl = card.querySelector('.video-generation-specs');
   const promptEl = card.querySelector('.video-generation-prompt');
+  const costEl = card.querySelector('.video-generation-cost');
   const footEl = card.querySelector('.video-generation-foot');
   const trackEl = card.querySelector('.video-generation-track');
   const barEl = trackEl.querySelector('span');
@@ -98,23 +108,20 @@ export function mountVideoProgress(parent, initial = {}) {
   };
   let active = true;
 
-  const syncCanvasBadge = () => {
-    const text = state.ratio || state.resolution || '';
-    badgeEl.textContent = text;
-    badgeEl.hidden = !text;
-  };
-
   const syncSpecs = () => {
     specsEl.replaceChildren();
     const modelLabel = [state.providerName, state.model].filter(Boolean).join(' · ');
-    if (modelLabel) addSpecChip(specsEl, modelLabel, 'video-generation-tag is-model');
-    if (Number.isFinite(state.duration) && state.duration > 0) addSpecChip(specsEl, `${state.duration}秒`);
-    if (state.resolution) addSpecChip(specsEl, state.resolution);
-    if (state.ratio) addSpecChip(specsEl, state.ratio);
-    if (state.hasFirstFrame) addSpecChip(specsEl, '首帧参考', 'video-generation-tag is-accent');
-    const costText = formatEstimate(state.estimate, state.usage);
-    if (costText) addSpecChip(specsEl, costText, 'video-generation-tag is-cost');
+    const parts = [];
+    if (modelLabel) { appendMetaItem(specsEl, modelLabel, 'video-generation-model'); parts.push(modelLabel); }
+    if (Number.isFinite(state.duration) && state.duration > 0) { appendMetaItem(specsEl, `${state.duration}秒`); parts.push(`${state.duration}秒`); }
+    if (state.resolution) { appendMetaItem(specsEl, state.resolution); parts.push(state.resolution); }
+    if (state.ratio) { appendMetaItem(specsEl, state.ratio); parts.push(state.ratio); }
+    if (state.hasFirstFrame) { appendMetaItem(specsEl, '首帧参考', 'video-generation-ref'); parts.push('首帧参考'); }
+    specsEl.title = parts.join(' · ');
     specsEl.hidden = !specsEl.childElementCount;
+    const costText = formatEstimate(state.estimate, state.usage);
+    costEl.textContent = costText;
+    costEl.hidden = !costText;
   };
 
   const syncPrompt = () => {
@@ -126,6 +133,13 @@ export function mountVideoProgress(parent, initial = {}) {
   };
 
   const syncFoot = (errorText = '') => {
+    if (state.taskId) {
+      card.dataset.taskId = state.taskId;
+      label.title = `任务 ID：${state.taskId}`;
+    } else {
+      delete card.dataset.taskId;
+      label.removeAttribute('title');
+    }
     if (errorText) {
       footEl.textContent = errorText;
       footEl.classList.add('is-error');
@@ -133,13 +147,7 @@ export function mountVideoProgress(parent, initial = {}) {
       return;
     }
     footEl.classList.remove('is-error');
-    if (state.taskId) {
-      footEl.textContent = `任务 ID · ${state.taskId}`;
-      footEl.title = state.taskId;
-      footEl.hidden = false;
-    } else {
-      footEl.hidden = true;
-    }
+    footEl.hidden = true;
   };
 
   const syncProgress = () => {
@@ -195,7 +203,6 @@ export function mountVideoProgress(parent, initial = {}) {
     }
 
     label.textContent = stages[state.stage] || stages.running;
-    syncCanvasBadge();
     syncSpecs();
     syncPrompt();
     syncFoot();

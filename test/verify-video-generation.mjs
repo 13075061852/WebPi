@@ -65,7 +65,7 @@ try {
   assert.equal(JSON.parse(response.content[0].text).sha256, videoHash, 'The fingerprint must survive saved conversation history');
   assert.equal(service.jobs()[0].sha256, videoHash, 'The persisted job must retain video identity after the original is moved');
   assert.equal(progress.length, 5);
-  assert.equal(progress[0].details.model, 'MiniMax-H3');
+  assert.equal(progress[0].details.model, 'MiniMax-H3'); assert.equal(progress[0].details.status, 'awaiting_confirmation');
   assert.equal(progress[0].details.provider, 'minimax');
   assert.equal(response.details.usage, null);
   assert.match(progress[1].content[0].text, /MiniMax-H3/);

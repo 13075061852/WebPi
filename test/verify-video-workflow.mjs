@@ -23,7 +23,7 @@ try {
   });
   const models = await service.run('models', { action: 'models' }, root);
   const selected = models.providers.find(provider => provider.id === models.default_provider).selected;
-  assert.equal(models.default_model, 'seedance-2.0-mini');
+  assert.equal(models.default_model, 'seedance-2.0-mini'); assert.match(models.confirmation_flow, /action="generate"/);
   assert.deepEqual(models.default_config, selected);
   assert.equal(models.default_config.model, models.default_model);
   const first = await service.run('first', { action: 'generate', prompt: 'fixture' }, root);

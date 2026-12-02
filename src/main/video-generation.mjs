@@ -110,7 +110,7 @@ export class VideoGeneration {
     if (args.action === 'list') return { tasks: this.jobs().filter(job => sameCwd(job.cwd, cwd)).slice(-20).map(publicJob) };
     if (args.action === 'models') {
       const state = this.settings.publicState();
-      return { enabled: state.enabled, default_provider: state.provider, default_model: state.model, default_config: state.configs[state.provider], providers: state.providers.filter(spec => state.configs[spec.id].hasApiKey)
+      return { enabled: state.enabled, default_provider: state.provider, default_model: state.model, default_config: state.configs[state.provider], confirmation_flow: '需要生成视频时，直接调用 video_generate(action="generate", ...)；该调用会先在对话内弹出视频参数确认区并挂起等待用户点击确认，用户确认前不会提交平台或产生费用。切勿只回复文字让用户确认而不调用 generate。', providers: state.providers.filter(spec => state.configs[spec.id].hasApiKey)
         .map(spec => ({ id: spec.id, name: spec.name, models: spec.models, modelOptions: spec.modelOptions, selected: state.configs[spec.id] })) };
     }
     if (!['generate', 'status'].includes(args.action)) throw Error('无效的视频操作');
@@ -151,7 +151,7 @@ export class VideoGeneration {
         if (rules.requiresFirstFrame && !args.first_frame) throw Error('当前模型需要首帧图片');
         if (args.first_frame && !rules.supportsFirstFrame) throw Error('当前模型不支持首帧图片，请选择图生视频模型');
         selection = { provider: config.provider, provider_name: spec.name, model: options.model, duration: options.duration,
-          resolution: options.resolution, ratio: options.ratio, prompt: args.prompt.trim(), hasFirstFrame: Boolean(args.first_frame), status: 'preparing', startedAt };
+          resolution: options.resolution, ratio: options.ratio, prompt: args.prompt.trim(), hasFirstFrame: Boolean(args.first_frame), status: 'awaiting_confirmation', startedAt };
         let firstFrame;
         if (args.first_frame) {
           if (typeof args.first_frame !== 'string') throw Error('首帧图片路径无效');
@@ -162,15 +162,27 @@ export class VideoGeneration {
         }
         const key = this.settings.credential(config.provider);
         if (!this.confirmGeneration) throw Error('视频生成需要用户确认，当前没有确认入口。请使用 Three.js、Canvas 或 CSS 等方式实现动画，不要绕过确认调用视频 API。');
-        if (this.pricing) quote = await Promise.race([
-          this.pricing.estimate({ provider: config.provider, network: config.network, ...options, inputImageCount: firstFrame ? 1 : 0 }).catch(() => null),
-          delay(3000).then(() => null),
-        ]);
+        let modelPrices = null;
+        if (this.pricing) {
+          const [quoted, listed] = await Promise.race([
+            Promise.all([
+              this.pricing.estimate({ provider: config.provider, network: config.network, ...options, inputImageCount: firstFrame ? 1 : 0 }).catch(() => null),
+              typeof this.pricing.models === 'function'
+                ? this.pricing.models({ provider: config.provider, resolution: options.resolution, network: config.network }).catch(() => null)
+                : Promise.resolve(null),
+            ]),
+            delay(3000).then(() => [null, null]),
+          ]);
+          quote = quoted;
+          if (Array.isArray(listed) && listed.length) {
+            modelPrices = listed.map(({ model: id, resolution, available, currency, unit, rate }) => ({ model: id, resolution, available, currency, unit, rate }));
+          }
+        }
         signal?.throwIfAborted();
         update(`${spec.name} · ${options.model}：等待用户确认视频生成`);
         const approved = await this.confirmGeneration({ callId, provider: config.provider, providerName: spec.name,
           ...options, prompt: args.prompt.trim(), firstFrame: args.first_frame || null, cwd, estimate: quote,
-          modelOptions: spec.modelOptions, network: config.network }, signal, confirmation => {
+          modelPrices, modelOptions: spec.modelOptions, network: config.network }, signal, confirmation => {
           selection = { ...selection, status: 'awaiting_confirmation', confirmation };
           update('等待确认视频参数');
         });
@@ -254,7 +266,7 @@ export class VideoGeneration {
 export function videoTool(cwd, getService) {
   return {
     name: 'video_generate', label: '视频生成',
-    description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。调用收费视频生成 API 前必须由用户在对话内的视频参数确认区域明确同意，即使用户说生成视频也不能跳过确认。未确认或拒绝时改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。先用 models 查看同一套 default_config 和参数要求。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后界面会在回复底部统一显示视频交付卡片，正文只需简短说明实际 provider_name、model 和 usage.amount/usage.unit（usage 为 null 时说明平台未返回实际消耗，不以预估代替），不要重复输出播放链接或裸路径（仅重命名/移动后给出一次最终路径链接）。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
+    description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。本工具内置强制确认闸门：调用 action="generate" 时，系统会先在对话内弹出「视频参数确认区」并暂停等待用户点击确认或取消，用户点击确认前不会调用收费平台 API、也不会产生费用。因此只要用户明确要求生成视频，先用 models 查看同一套 default_config 和参数要求后，必须直接调用 action="generate" 来唤起对话内的视频参数确认区；严禁在未调用 generate 时用纯文本让用户“请在视频参数确认区确认”或口头二次追问（不调用 generate 界面不会弹出确认区）。若用户在确认区拒绝或未确认，改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 在用户确认后提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后界面会在回复底部统一显示视频交付卡片，正文只需简短说明实际 provider_name、model 和 usage.amount/usage.unit（usage 为 null 时说明平台未返回实际消耗，不以预估代替），不要重复输出播放链接或裸路径（仅重命名/移动后给出一次最终路径链接）。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['generate', 'status', 'list', 'models'] },
       prompt: { type: 'string', description: '完整视频场景文本。用户已有完整可执行场景、连续动作脚本、分镜或多项具体视觉约束时，默认原文保留措辞、分段、时序与细节，不润色、概括或压缩；后续只说生成也沿用该脚本。仅明确要求优化或场景信息不足的简单请求才按 halo-video-prompt 补全，用户禁止改写时始终用原文。' },

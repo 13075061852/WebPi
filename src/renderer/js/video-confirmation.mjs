@@ -14,6 +14,7 @@ export function mountVideoConfirmation(card, request, api = window.halo) {
   const selects = {};
   for (const [key, title] of [['model','模型'],['duration','时长'],['resolution','分辨率'],['ratio','画面比例']]) {
     const label = doc.createElement('label'); label.textContent = title;
+    if (key === 'model') label.className = 'video-confirm-model-field';
     const select = doc.createElement('select'); select.name = key; selects[key] = select;
     label.append(select); panel.querySelector('.video-confirm-fields').append(label);
   }
@@ -21,7 +22,8 @@ export function mountVideoConfirmation(card, request, api = window.halo) {
     const select = selects[key];
     select.replaceChildren(...values.map(item => {
       const option = doc.createElement('option'); option.value = String(item);
-      option.textContent = key === 'duration' ? `${item} 秒` : String(item); return option;
+      option.textContent = key === 'duration' ? `${item} 秒` : key === 'ratio' && item === 'adaptive' ? '自适应' : String(item);
+      return option;
     }));
     select.value = values.map(String).includes(String(value)) ? String(value) : String(values[0] ?? '');
   }
@@ -37,11 +39,40 @@ export function mountVideoConfirmation(card, request, api = window.halo) {
     fill('duration', durations, initial ? request.duration : selects.duration.value);
   }
   const input = () => ({ model: selects.model.value, duration: Number(selects.duration.value), resolution: selects.resolution.value, ratio: selects.ratio.value });
-  let version = 0, timer, busy = false;
+  let version = 0, timer, priceVersion = 0, priceTimer, busy = false;
   const cost = panel.querySelector('.video-confirm-cost');
   const showQuote = quote => { cost.textContent = quote?.available && Number.isFinite(quote.total)
     ? `预估消耗 ≈ ${Number(quote.total.toFixed(4))} ${quote.currency === 'Credits' ? '积分' : quote.currency} · 以平台实际计费为准`
     : '预估消耗暂不可用 · 以平台实际计费为准'; };
+  function applyModelPrices(list, fallbackResolution) {
+    const prices = new Map((Array.isArray(list) ? list : []).map(item => [item.model, item]));
+    for (const option of selects.model.options) {
+      const quote = prices.get(option.value);
+      const rate = quote?.available && Number.isFinite(quote.rate)
+        ? `${Number(quote.rate.toFixed(6))} ${quote.currency === 'Credits' ? '积分' : quote.currency}/${quote.unit === 'second' ? '秒' : '条'}`
+        : '暂无报价';
+      option.textContent = `${option.value} · ${quote?.resolution || fallbackResolution} · ${rate}`;
+    }
+  }
+  function updateModelPrices(delayMs = 180) {
+    const seq = ++priceVersion; clearTimeout(priceTimer);
+    if (request.provider !== 'apimart' || typeof api?.videoModelPrices !== 'function') return;
+    const run = async () => {
+      const resolution = selects.resolution.value;
+      try {
+        const reply = await api.videoModelPrices({ provider: request.provider, resolution, network: request.network });
+        if (seq !== priceVersion || !panel.isConnected) return;
+        if (reply?.ok && Array.isArray(reply.data) && reply.data.length) applyModelPrices(reply.data, resolution);
+        else for (const option of selects.model.options) option.textContent = `${option.value} · 暂无报价`;
+      } catch {
+        if (seq === priceVersion && panel.isConnected) {
+          for (const option of selects.model.options) option.textContent = `${option.value} · 暂无报价`;
+        }
+      }
+    };
+    if (delayMs <= 0) void run();
+    else priceTimer = setTimeout(run, delayMs);
+  }
   function estimate() {
     const seq = ++version; clearTimeout(timer); cost.textContent = '正在计算预估消耗…';
     timer = setTimeout(async () => {
@@ -52,12 +83,15 @@ export function mountVideoConfirmation(card, request, api = window.halo) {
     }, 200);
   }
   panel.addEventListener('change', event => {
-    if (['model','resolution'].includes(event.target.name)) updateFields();
+    if (['model','resolution'].includes(event.target.name)) {
+      updateFields();
+      updateModelPrices();
+    }
     estimate();
   });
   async function respond(approved) {
     if (busy) return;
-    busy = true; clearTimeout(timer); ++version;
+    busy = true; clearTimeout(timer); ++version; clearTimeout(priceTimer); ++priceVersion;
     const error = panel.querySelector('.video-confirm-error'); error.hidden = true;
     for (const control of panel.querySelectorAll('button, select')) control.disabled = true;
     try {
@@ -72,5 +106,10 @@ export function mountVideoConfirmation(card, request, api = window.halo) {
   }
   panel.addEventListener('submit', event => { event.preventDefault(); void respond(true); });
   panel.querySelector('.video-confirm-cancel').addEventListener('click', () => void respond(false));
-  updateFields(true); showQuote(request.estimate); card.append(panel);
+  updateFields(true);
+  if (request.provider === 'apimart') {
+    if (Array.isArray(request.modelPrices) && request.modelPrices.length) applyModelPrices(request.modelPrices, selects.resolution.value);
+    else updateModelPrices(0);
+  }
+  showQuote(request.estimate); card.append(panel);
 }

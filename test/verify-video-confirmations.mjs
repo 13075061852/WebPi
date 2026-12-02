@@ -14,6 +14,10 @@ try {
   let request;
   const service = new VideoGeneration(settings, path.join(root, 'jobs.json'), {
     waitMs: 0, confirmGeneration: (r, signal, publish) => broker.ask(r, signal, c => { request = c; publish(c); }),
+    pricing: {
+      estimate: async () => ({ available: true, total: 2.856, currency: 'Credits', unit: 'second', rate: 0.5712 }),
+      models: async () => [{ model: 'MiniMax-H3', resolution: '768P', available: true, currency: 'Credits', unit: 'second', rate: 0.5712 }],
+    },
     providers: { apimart: { create: async (_key, options) => { submitted.push(options); return 'test-task'; }, query: async () => ({ status: 'running' }) } },
   });
   const updates = [];
@@ -21,6 +25,7 @@ try {
   while (!request) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(submitted.length, 0);
   assert.equal(updates.at(-1).details.confirmation.id, request.id);
+  assert.deepEqual(request.modelPrices, [{ model: 'MiniMax-H3', resolution: '768P', available: true, currency: 'Credits', unit: 'second', rate: 0.5712 }]);
   assert.equal(broker.list()[0].callId, 'test', 'Pending confirmation can be restored after switching sessions');
   assert.throws(() => broker.respond({ id: request.id, approved: true, options: { model: 'sora-2', duration: 5, resolution: '720P', ratio: '16:9' } }), /时长/);
   assert.equal(broker.pending.size, 1, 'Invalid selections stay editable');
