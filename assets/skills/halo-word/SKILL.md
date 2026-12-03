@@ -7,7 +7,7 @@ description: 编写和修改可编辑 Word DOCX 文档，包括报告、方案�
 
 新建或美化时应用 [文档视觉设计标准](../document-design.md)。
 
-先读 [共享工作流](../office-workflow.md)。status 返回的 examples/word.cjs 是可运行起点，使用 `office.docx` 完整 API，不受演示模板限制。
+先读 [共享工作流](../office-workflow.md)。调用 `office_document({action:"status"})` 获取 `examples` 目录后按需读取 `word.cjs`，使用 `office.docx` 完整 API，不受演示模板限制。
 
 ## 编写
 

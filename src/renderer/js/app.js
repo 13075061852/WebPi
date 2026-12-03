@@ -123,9 +123,12 @@ const S = {
 
 /* ---------- theme: 黑 / 白 ---------- */
 function applyTheme(t, { persist = true } = {}) {
-  const selected = [...Object.keys(window.HALO_THEME_PALETTES || {}), 'light', 'dark'].includes(t) ? t : 'light';
-  document.documentElement.dataset.theme = window.HALO_THEME_PALETTES?.[selected] || selected;
-  document.documentElement.dataset.wallpaper = Object.hasOwn(window.HALO_THEME_PALETTES || {}, selected) ? selected : '';
+  const solid = window.HALO_SOLID_THEMES || {};
+  const wallpapers = window.HALO_THEME_PALETTES || {};
+  const selected = Object.hasOwn(solid, t) || Object.hasOwn(wallpapers, t) || t === 'light' || t === 'dark' ? t : 'light';
+  document.documentElement.dataset.theme = solid[selected] || wallpapers[selected] || selected;
+  document.documentElement.dataset.palette = Object.hasOwn(solid, selected) ? selected : '';
+  document.documentElement.dataset.wallpaper = Object.hasOwn(wallpapers, selected) ? selected : '';
   if (persist) { try { localStorage.setItem("halo-theme", selected); } catch {} }
   document.dispatchEvent(new CustomEvent("themechange"));
 }
@@ -273,8 +276,33 @@ window.__haloOpenWebsite = async (sessionId, value) => {
   return { opened: S.state?.sessionId === sessionId && previewService?.kind === 'website' && previewService.url === websiteURL(value) };
 };
 document.addEventListener('click', event => {
-  const link = event.target.closest('.md a[href]');
-  if (!link || !websiteURL(link.href)) return;
+  const link = event.target.closest('.md a[href], .md-view a[href]');
+  if (!link) return;
+  const href = link.getAttribute('href') || '';
+  if (href.startsWith('halo-preview://local/')) {
+    event.preventDefault();
+    let target;
+    try {
+      const decoded = href.slice(21).split('/').map(decodeURIComponent).join('/');
+      target = resolvePreviewPath(decoded, S.state?.cwd);
+    } catch { target = null; }
+    if (!target) { toast('文件路径无效', 'err'); return; }
+    void (async () => {
+      try {
+        const checked = await window.halo.artifactFiles([target]);
+        if (checked?.ok && !checked.data?.length) {
+          toast(`文件不存在，可能已被重命名、移动或删除：${target.split(/[\\/]/).pop() || target}`, 'err');
+          return;
+        }
+        await setPreview(target, true);
+        saveWorkspace();
+      } catch (err) {
+        toast(`预览失败：${err?.message || '文件无法打开'}`, 'err');
+      }
+    })();
+    return;
+  }
+  if (!websiteURL(link.href)) return;
   event.preventDefault(); openWebsite(link.href);
 });
 function currentPreviewContext() {
@@ -581,15 +609,22 @@ async function loadVideoBalance() {
   const el = $('#ctxVideoQuota');
   if (!el || !window.halo?.videoBalance) return;
   const version = ++videoBalanceVersion;
-  el.textContent = '视频 查询中…';
+  el.innerHTML = '<span class="stat-k">视频</span> <span class="stat-m">查询中…</span>';
   try {
     const reply = await window.halo.videoBalance({});
     if (version !== videoBalanceVersion) return;
     const value = reply?.ok ? reply.data : null;
-    el.textContent = `视频 ${value?.provider_name || ''} ${videoBalanceText(value)}`;
-    el.title = value ? `默认视频平台：${value.provider_name} · ${value.model}${value.enabled ? '' : '（已停用）'}，点击查看视频消耗记录`
+    if (value?.available && Number.isFinite(value.amount)) {
+      const digits = value.amount !== 0 && Math.abs(value.amount) < 0.01 ? 4 : 2;
+      const amount = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(value.amount);
+      const unit = value.unit === 'Credits' ? '积分' : (value.unit || '');
+      el.innerHTML = `<span class="stat-k">视频</span> <span class="stat-v">${esc(amount)}${unit ? `<span class="stat-u">${esc(unit)}</span>` : ''}</span>`;
+    } else {
+      el.innerHTML = `<span class="stat-k">视频</span> <span class="stat-m">${esc(videoBalanceText(value))}</span>`;
+    }
+    el.title = value ? `默认视频平台：${value.provider_name} · ${value.model} · 余额 ${videoBalanceText(value)}${value.enabled ? '' : '（已停用）'}，点击查看视频消耗记录`
       : reply?.error || '视频余额查询失败，点击查看消耗记录';
-  } catch { if (version === videoBalanceVersion) el.textContent = '视频 查询失败'; }
+  } catch { if (version === videoBalanceVersion) el.innerHTML = '<span class="stat-k">视频</span> <span class="stat-m">查询失败</span>'; }
 }
 function loadQuota(provider, force = false) {
   if (!provider) return;
@@ -1052,7 +1087,7 @@ async function showTurnArtifacts(turn) {
   scrollDown();
 }
 function collectArtifactResult(turn, toolName, text, toolDurationMs, details) {
-  if (!turn || !['image_generate','video_generate','office_document','cloudflare_deploy'].includes(toolName)) return;
+  if (!turn || !['image_generate','video_generate','video_subtitles','office_document','cloudflare_deploy'].includes(toolName)) return;
   try {
     let result;
     try { result = JSON.parse(text); } catch { result = details; }
@@ -1076,7 +1111,7 @@ function collectArtifactResult(turn, toolName, text, toolDurationMs, details) {
         usage: result.usage || previous?.usage, timing: result.timing || previous?.timing,
         __toolDurationMs: previous?.__toolDurationMs ?? toolDurationMs });
     }
-    const files=['image_generate','video_generate'].includes(toolName)?[result.file]:(result.files || []);
+    const files=['image_generate','video_generate'].includes(toolName)?[result.file]:(result.files || result.result?.files || (result.file ? [result.file] : []));
     if(Array.isArray(files)) (turn.__artifactFiles ||= []).push(...files.filter(f=>typeof f==='string'));
   } catch {}
 }
@@ -1429,6 +1464,7 @@ function renderFatalError(raw) {
 const TOOL_LABELS = {
   image_generate: "图片生成",
   video_generate: "视频生成",
+  video_subtitles: "视频字幕",
   office_document: "文档生成",
   cloudflare_deploy: "云端部署",
   ssh_exec: "远程运行",
@@ -1455,8 +1491,9 @@ function toolDesc(toolName, args = {}) {
       return `${a.prompt || ""}${refs}`.trim();
     }
     case "video_generate": return a.prompt || a.action || "";
+    case "video_subtitles": return a.output || a.input || a.action || "";
     case "web_search": return a.query || (Array.isArray(a.queries) ? a.queries.join(" · ") : "") || "";
-    case "office_document": return a.title || a.path || a.output || a.action || "";
+    case "office_document": return a.title || a.path || a.output || a.htmlFile || a.action || "";
     case "browser": case "preview_control": case "desktop_control": return a.url || a.action || "";
     default: return Object.entries(a).filter(([, v]) => v !== undefined && v !== null && v !== "")
       .slice(0, 2).map(([k, v]) => `${k}: ${trunc(Array.isArray(v) ? v.join(", ") : String(v), 60)}`).join("  ·  ");
@@ -4011,7 +4048,8 @@ function syncThemeChoices() {
   toggle.dataset.nextTheme = next;
   toggle.title = `切换为${{ light: '浅色', dark: '深色' }[next]}主题`;
   toggle.setAttribute('aria-label', toggle.title);
-  $$("[data-theme-choice]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeChoice === (document.documentElement.dataset.wallpaper || document.documentElement.dataset.theme))));
+  const activeChoice = document.documentElement.dataset.palette || document.documentElement.dataset.wallpaper || document.documentElement.dataset.theme;
+  $$("[data-theme-choice]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.themeChoice === activeChoice)));
 }
 document.addEventListener("themechange", syncThemeChoices);
 initThemePreviews();
@@ -4400,5 +4438,5 @@ $$('[data-theme-tab]').forEach((button, index, tabs) => {
     selectThemeCategory(tabs[next].dataset.themeTab, true);
   });
 });
-const selectedThemeCard = $('[data-theme-choice="' + (document.documentElement.dataset.wallpaper || document.documentElement.dataset.theme) + '"]');
-selectThemeCategory(selectedThemeCard?.closest('[data-theme-panel]')?.dataset.themePanel || 'nature');
+const selectedThemeCard = $('[data-theme-choice="' + (document.documentElement.dataset.palette || document.documentElement.dataset.wallpaper || document.documentElement.dataset.theme) + '"]');
+selectThemeCategory(selectedThemeCard?.closest('[data-theme-panel]')?.dataset.themePanel || 'solid');

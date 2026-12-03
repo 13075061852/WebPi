@@ -87,10 +87,11 @@ try {
   assert.ok(await evaluate('document.title && document.querySelector("#wsTree") && document.querySelector("#chat")'));
 
   await send('Emulation.setDeviceMetricsOverride', {width:1280,height:900,deviceScaleFactor:1,mobile:false});
-  const state = () => evaluate('({theme:document.documentElement.dataset.theme,wallpaper:document.documentElement.dataset.wallpaper||"",surface:document.documentElement.dataset.surface||"",saved:localStorage.getItem("halo-theme")})');
+  const state = () => evaluate('({theme:document.documentElement.dataset.theme,palette:document.documentElement.dataset.palette||"",wallpaper:document.documentElement.dataset.wallpaper||"",surface:document.documentElement.dataset.surface||"",saved:localStorage.getItem("halo-theme")})');
   const check = async (selected, palette = selected) => {
     const value = await state();
     assert.equal(value.theme, palette); assert.equal(value.surface, '');
+    assert.equal(value.palette, selected.startsWith('solid-') ? selected : '');
     assert.equal(value.wallpaper, selected.startsWith('scene-') ? selected : '');
     assert.equal(value.saved, selected);
     assert.equal(await evaluate('!!document.querySelector(".glass-lens,.glass-surface,.glass-filter-defs,[data-theme-choice=glass]")'), false);
@@ -106,7 +107,7 @@ try {
   const pauseMotion = () => waitFor(()=>evaluate('(()=>{const a=document.getAnimations().filter(a=>a.id==="theme-reveal"||a.id==="theme-wave");if(a.length!==2||a.some(e=>e.playState!=="running"))return false;window.__themeAnimations=a;for(const effect of a){effect.pause();effect.currentTime=0;}return true})()'),'Circular theme motion was not created');
   const choose = async selected => {
     await click('[data-theme-choice="'+selected+'"]');
-    await check(selected, selected.startsWith('scene-') ? await evaluate('window.HALO_THEME_PALETTES['+JSON.stringify(selected)+']') : selected);
+    await check(selected, selected.startsWith('solid-') ? await evaluate('window.HALO_SOLID_THEMES['+JSON.stringify(selected)+']') : selected.startsWith('scene-') ? await evaluate('window.HALO_THEME_PALETTES['+JSON.stringify(selected)+']') : selected);
   };
   const openAppearance = async () => {
     await click('#btnSettings'); await click('[data-pane="appearance"]');
@@ -196,6 +197,16 @@ try {
   await waitFor(()=>evaluate('!!window.__haloDispatch && document.querySelector("[data-theme-choice=light]").getAttribute("aria-pressed")==="true"'),'Legacy preference migration did not finish');
   await check('light');
   await openAppearance(); await capture('appearance-light-migrated.png');
+  await click('[data-theme-tab=solid]');
+  const solidIds = await evaluate('[...document.querySelectorAll("[data-theme-panel=solid] [data-theme-choice]")].map(b=>b.dataset.themeChoice)');
+  assert.equal(solidIds.length, 12);
+  for (const id of solidIds) await choose(id);
+  await choose('solid-oat'); await capture('appearance-solid-oat.png');
+  await choose('solid-nord'); await capture('appearance-solid-nord.png');
+  await evaluate('location.reload()');
+  await waitFor(()=>evaluate('!!window.__haloDispatch && document.querySelector("[data-theme-choice=solid-nord]").getAttribute("aria-pressed")==="true"'),'Solid theme did not survive reload');
+  await check('solid-nord','dark');
+  await openAppearance();
   let count = 0;
   for (const category of ['nature','water','city','cosmos','oriental']) {
     await click('[data-theme-tab='+category+']');

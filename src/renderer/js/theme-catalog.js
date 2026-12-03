@@ -1,3 +1,18 @@
+window.HALO_SOLID_THEMES = {
+  "solid-oat": "light",
+  "solid-celadon": "light",
+  "solid-mist": "light",
+  "solid-sakura": "light",
+  "solid-lavender": "light",
+  "solid-parchment": "light",
+  "solid-obsidian": "dark",
+  "solid-nord": "dark",
+  "solid-abyss": "dark",
+  "solid-tokyo": "dark",
+  "solid-velvet": "dark",
+  "solid-espresso": "dark"
+};
+
 window.HALO_THEME_PALETTES = {
   "scene-pine": "light",
   "scene-alpine": "light",

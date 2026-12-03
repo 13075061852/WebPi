@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readGeneratedImage,imageTool} from '../src/main/image-generation.mjs';
+import {readGeneratedImage,imageTool,buildImageInstructions} from '../src/main/image-generation.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -64,3 +64,45 @@ console.log('PASS image end-to-end persisted timing includes credential resoluti
   assert.deepEqual(failedUpdates.map(update=>update.details.imageProgress.stage),['preparing']);
 }
 console.log('PASS image stage feedback, credential privacy, failure and cancellation before submission');
+
+// Aspect ratio / background instruction helpers, validation, and FIFO concurrency queue.
+assert.match(buildImageInstructions({aspect_ratio:'16:9',background:'transparent'}),/16:9.*transparent/i);
+await assert.rejects(imageTool('.',async()=>({access:'a',accountId:'b'})).execute('bad-ratio',{prompt:'x',aspect_ratio:'21:9'}),/画幅比例/);
+await assert.rejects(imageTool('.',async()=>({access:'a',accountId:'b'})).execute('bad-bg',{prompt:'x',background:'neon'}),/背景模式/);
+{
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'halo-image-queue-'));
+  const fetchBefore = globalThis.fetch;
+  let releaseFirst;
+  const order = [];
+  const created = [];
+  try {
+    let count = 0;
+    globalThis.fetch = async (_url, init) => {
+      const idx = ++count;
+      order.push(`start-${idx}`);
+      if (idx === 1) await new Promise(resolve => { releaseFirst = resolve; });
+      const body = JSON.parse(init.body);
+      if (idx === 2) assert.match(body.instructions, /16:9/);
+      order.push(`end-${idx}`);
+      return stream([output, done]);
+    };
+    const cred = async () => ({access:'fixture',accountId:'fixture'});
+    const first = imageTool(dir, cred).execute('q1', {prompt:'first'});
+    await new Promise(r => setTimeout(r, 20));
+    const cancelled = new AbortController();
+    const aborted = imageTool(dir, cred).execute('q-cancel', {prompt:'cancel'}, cancelled.signal);
+    const second = imageTool(dir, cred).execute('q2', {prompt:'second', aspect_ratio:'16:9'});
+    cancelled.abort(Error('user-cancelled'));
+    await assert.rejects(aborted, /user-cancelled/);
+    releaseFirst();
+    const [r1, r2] = await Promise.all([first, second]);
+    created.push(r1.details.file, r2.details.file);
+    assert.deepEqual(order, ['start-1', 'end-1', 'start-2', 'end-2']);
+    assert.equal(r2.details.aspect_ratio, '16:9');
+  } finally {
+    globalThis.fetch = fetchBefore;
+    for (const f of created) await fs.unlink(f).catch(()=>{});
+    await fs.rm(dir, {recursive:true,force:true}).catch(()=>{});
+  }
+}
+console.log('PASS image FIFO queue, queued abort cleanup, and aspect_ratio/background options');

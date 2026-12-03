@@ -20,10 +20,11 @@ import { presentConversations, renameConversation } from './conversation-meta.mj
 import { conversationHistory } from './conversation-history.mjs';
 import { imageTool, resolveImageCredential } from "./image-generation.mjs";
 import { videoTool } from "./video-generation.mjs";
+import { videoSubtitlesTool } from "./video-subtitles.mjs";
 import { cloudflareTool } from './cloudflare.mjs';
 import { officeSkillsRoot, officeTool } from "./office/tools.mjs";
 import { iconLibraryTool } from './icon-library.mjs';
-import { filterBuiltinSkills, builtinDeliveryPolicy } from './builtin-skills.mjs';
+import { filterBuiltinSkills, builtinDeliveryPolicy, isBuiltinSkillEnabled } from './builtin-skills.mjs';
 import { previewControlTool } from './preview-control.mjs';
 import { desktopControlTool } from './desktop-control.mjs';
 import { UsageSessionReader } from "./usage-session-reader.mjs";
@@ -774,7 +775,7 @@ async _doStart() {
             if(!this.inspectPreview)throw Error('当前环境没有页面预览，请在应用内打开服务');
             const sessionId=sessionManager.getSessionId();
             return this.inspectPreview({target:this.serverTargets.get(sessionId),context:this.previewContexts.get(sessionId),screenshot:args.screenshot===true});
-          }}, imageTool(cwd, () => resolveImageCredential(this.modelRuntime)), videoTool(cwd, () => this.video), cloudflareTool(cwd, () => this.cloudflare), officeTool(cwd), ...serverTools(() => this.servers, () => this.serverTargets.get(sessionManager.getSessionId()))],
+          }}, ...(isBuiltinSkillEnabled(this.store.data, 'halo-imagegen') ? [imageTool(cwd, () => resolveImageCredential(this.modelRuntime))] : []), videoTool(cwd, () => this.video), ...(isBuiltinSkillEnabled(this.store.data, 'halo-video-subtitles') ? [videoSubtitlesTool(cwd)] : []), cloudflareTool(cwd, () => this.cloudflare), ...(['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf'].some(name => isBuiltinSkillEnabled(this.store.data, name)) ? [officeTool(cwd)] : []), ...serverTools(() => this.servers, () => this.serverTargets.get(sessionManager.getSessionId()))],
         })),
         services,
         diagnostics: services.diagnostics,

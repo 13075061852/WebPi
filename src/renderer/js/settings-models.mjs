@@ -12,12 +12,18 @@ export function createSettingsModels({ $, S, esc, fmtTokens, toast, showPending,
     const box = $('#pkgBuiltin');
     if (!builtinItems) return;
     const query = (S.pkgQuery || '').toLocaleLowerCase();
-    const items = builtinItems.filter(item => `${item.name} ${item.title} ${item.description}`.toLocaleLowerCase().includes(query));
-    box.innerHTML = items.length ? items.map(item => `<div class="pkg-row${item.enabled ? '' : ' off'}">
-      <div class="pkg-main"><span class="pkg-name">${esc(item.title)}</span><span class="pkg-type t-skill">内置技能</span>
-      <div class="pkg-installed-desc">${esc(item.description)}</div><span class="pkg-kind">${esc(item.name)}</span></div>
+    const items = builtinItems.filter(item => `${item.name} ${item.title} ${item.category || ''} ${item.requires || ''} ${item.description}`.toLocaleLowerCase().includes(query));
+    box.innerHTML = items.length ? items.map(item => {
+      const highlights = Array.isArray(item.highlights) && item.highlights.length
+        ? `<details class="builtin-detail"><summary>查看要点</summary><ul>${item.highlights.map(line => `<li>${esc(line)}</li>`).join('')}</ul></details>`
+        : '';
+      return `<div class="pkg-row${item.enabled ? '' : ' off'}">
+      <div class="pkg-main"><span class="pkg-name">${esc(item.title)}</span><span class="pkg-type t-skill">${esc(item.category || '内置技能')}</span>${item.requires ? `<span class="pkg-req">${esc(item.requires)}</span>` : ''}
+      <div class="pkg-installed-desc">${esc(item.description)}</div>
+      <div class="pkg-subrow"><span class="pkg-kind">${esc(item.name)}</span>${highlights}</div></div>
       <div class="pkg-ops"><button type="button" class="ext-switch${item.enabled ? ' on' : ''}" role="switch" aria-checked="${!!item.enabled}" aria-label="${esc(item.title)}" title="${item.enabled ? '关闭' : '开启'} ${esc(item.title)}" data-builtin-name="${esc(item.name)}" ${builtinSaving ? 'disabled' : ''}></button></div>
-      </div>`).join('') : '<div class="pkg-empty">没有匹配的内置技能</div>';
+      </div>`;
+    }).join('') : '<div class="pkg-empty">没有匹配的内置技能</div>';
   }
 
   async function onBuiltinClick(event) {

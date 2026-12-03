@@ -77,10 +77,11 @@ try {
     assert.ok(bridge.session.systemPrompt.includes(name), `Agent base prompt must expose ${name}`);
   }
   const bundled = listBuiltinSkills();
-  assert.deepEqual(bundled.map(item => item.name).sort(), [...skillNames].sort(), 'Built-in settings list must match shipped skills');
+  assert.deepEqual(bundled.map(item => item.name), ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt', 'halo-video-subtitles', 'halo-ui-design'], 'Built-in settings list must follow curated category order');
+  assert.equal(bundled.find(item => item.name === 'halo-imagegen').title, '图片生成', 'Image generation skill must expose a Chinese title');
   for (const item of bundled) {
     assert.equal(item.description, loader.getSkills().skills.find(skill => skill.name === item.name).description);
-    assert.ok(item.title && item.type === 'skill');
+    assert.ok(item.title && item.category && item.requires && Array.isArray(item.highlights) && item.type === 'skill');
     assert.equal('filePath' in item, false, 'Catalog must not expose installation paths');
   }
   const contexts = loader.getAgentsFiles().agentsFiles;
@@ -131,6 +132,7 @@ try {
     cwd: project, forceSystemPrompt: bridge.session.systemPrompt,
   })).systemPromptOptions);
   assert.ok(!disabledPrompt.includes('先读取内置 `halo-ui-design`'), 'Disabled skills must not be forced by shared policy');
+  assert.ok(!disabledPrompt.includes('## 网页与界面生成'), 'Disabled skill section must be stripped cleanly');
   assert.ok(loader.getSkills().skills.some(skill => skill.name === 'halo-excel'));
   setBuiltinSkillEnabled(store, 'halo-ui-design', true);
   setBuiltinSkillEnabled(store, 'halo-word', true);

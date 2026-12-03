@@ -100,6 +100,11 @@ function mockRun(args) {
   assert.doesNotMatch(linkDataHtml, /<a /, 'Links must not accept data: URLs');
   const linkHttpHtml = mdRender('[ok](https://example.com)');
   assert.match(linkHttpHtml, /<a href="https:\/\/example\.com"/);
+  const anglePdfHtml = mdRender('[下载 PDF](<C:/Users/demo/My Docs/Q1 & Q2｜手册 (终版).pdf>)', 'C:/Users/demo/__chat__.md');
+  assert.match(anglePdfHtml, /<a href="halo-preview:\/\/local\/C%3A\/Users\/demo\/My%20Docs\/Q1%20%26%20Q2%EF%BD%9C%E6%89%8B%E5%86%8C%20\(%E7%BB%88%E7%89%88\)\.pdf"/);
+  assert.doesNotMatch(anglePdfHtml, /%26lt%3B|%26gt%3B/, 'Angle-bracket Markdown destinations must not be double-escaped into relative paths');
+  const angleXssHtml = mdRender('[bad](<javascript:alert(1)>)');
+  assert.doesNotMatch(angleXssHtml, /<a /, 'Angle-bracket links must still enforce URL allowlist');
 }
 
 console.log('PASS desktop_control human confirmation gate, session revocation and markdown URL allowlist separation');

@@ -20,7 +20,7 @@ const shapes = {
 const names = {
   read: 'read', write: 'write', edit: 'edit', bash: 'terminal', powershell: 'terminal',
   grep: 'search', glob: 'find', find: 'find', ls: 'folder', web_search: 'web',
-  browser: 'browser', task: 'task', image_generate: 'image', video_generate: 'video',
+  browser: 'browser', task: 'task', image_generate: 'image', video_generate: 'video', video_subtitles: 'video',
   office_document: 'document', cloudflare_deploy: 'cloud', service_start: 'service',
   service_status: 'service', preview_ready: 'browser', preview_control: 'browser', icon_library: 'image',
 };

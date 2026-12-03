@@ -197,7 +197,8 @@ try {
       ['image-inline','已生成火麒麟图片。\\n\\n![火麒麟](output/fire-qilin.png)'],
       ['svg-download','已完成 SVG 2D 动画。\\n下载/查看 [pelican-bike.svg](output/pelican-bike.svg)'],
       ['doc-code-path','年度报告已生成。\\n\\n保存路径：\u0060output/report.pdf\u0060'],
-      ['doc-bare-path','年度报告已生成。\\n文件路径：output/report.pdf']
+      ['doc-bare-path','年度报告已生成。\\n文件路径：output/report.pdf'],
+      ['doc-angle-pdf','[下载《能力手册》客户版 PDF](<' + cwd + '/output/report.pdf>)']
     ];
     const allDelivered=[file,cwd+'/voice.wav',cwd+'/output/fire-qilin.png',cwd+'/output/pelican-bike.svg',cwd+'/output/report.pdf'];
     const results=[];
@@ -216,7 +217,7 @@ try {
     return results;
   })()`);
   const cases = Object.fromEntries(filtering.map(result => [result.id, result]));
-  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio', 'image-action', 'svg-download']) {
+  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio', 'image-action', 'svg-download', 'doc-angle-pdf']) {
     assert.equal(cases[id].links, 0, `${id}: the card owns the delivery action`);
   }
   assert.equal(cases['image-action'].text, '已生成火麒麟图片：', 'Image action link hidden while keeping lead-in');
@@ -311,6 +312,24 @@ try {
   const preview = await evaluate('({src:document.querySelector(".pv-video").getAttribute("src"),controls:document.querySelector(".pv-video").controls})');
   assert.ok(decodeURIComponent(preview.src).includes(path.basename(delivery)), `Click must open the final file: ${JSON.stringify(preview)}`);
   assert.equal(preview.controls, true);
+
+  // Angle-bracket local links inside chat prose must resolve cleanly and open
+  // preview when present, or show an actionable error toast when moved/deleted.
+  fs.mkdirSync(path.join(workspace, 'output'), { recursive: true });
+  const localDoc = path.join(workspace, 'output', '手册｜客户版.md');
+  const missingDoc = path.join(workspace, 'output', '已删除手册.pdf');
+  fs.writeFileSync(localDoc, '# 客户版手册\n内容正常\n');
+  await restore([
+    { role: 'user', content: '查看文档', timestamp: 1700000010000 },
+    { role: 'assistant', content: [{ type: 'text', text: `请查看 [《手册｜客户版》](<${normalized(localDoc)}>)，旧稿 [下载旧版 PDF](<${normalized(missingDoc)}>) 已归档。` }], timestamp: 1700000011000 },
+  ], 'history-angle-local-links');
+  await waitFor(() => evaluate('document.querySelectorAll(".turn > .md a[href^=\\"halo-preview://local/\\"]").length === 2'), 'Both angle-bracket local links must render with clean halo-preview URLs');
+  assert.equal(await evaluate('[...document.querySelectorAll(".turn > .md a")].some(a => /%26lt%3B|%26gt%3B/i.test(a.getAttribute("href") || ""))'), false, 'Angle-bracket URLs must not contain escaped brackets');
+  await evaluate('document.querySelectorAll(".turn > .md a")[0].click()');
+  await waitFor(() => evaluate('document.querySelector("#pvName")?.textContent === "手册｜客户版.md" && !document.body.classList.contains("preview-collapsed")'), 'Clicking an existing local Markdown link must open the preview pane');
+  await evaluate('document.querySelectorAll(".turn > .md a")[1].click()');
+  await waitFor(() => evaluate('document.querySelector("#toasts")?.textContent.includes("文件不存在")'), 'Clicking a moved/deleted local file link must surface an error toast instead of doing nothing');
+
   await evaluate('document.documentElement.dataset.theme = "dark"; document.dispatchEvent(new CustomEvent("themechange"))');
   await sleep(400);
   const screenshot = await command('Page.captureScreenshot', { format: 'png' });

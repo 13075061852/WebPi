@@ -6,6 +6,7 @@ window.addEventListener('message', async e => {
   const { ext, bytes } = e.data;
   const content = document.getElementById('content'), status = document.getElementById('status');
   stopDocumentFit();
+  let slideCount = 0;
   try {
     if (ext === 'docx') {
       await window.docx.renderAsync(bytes, content, null, { useBase64URL: true, renderAltChunks: false,
@@ -20,9 +21,11 @@ window.addEventListener('message', async e => {
       pages.className = 'slide-pages';
       pages.style.width = '1280px';
       content.replaceChildren(pages);
+      const previewBuffer = await sanitizePptxForPreview(bytes);
       const viewer = window.pptxPreview.init(pages, { width: 1280, height: 720, mode: 'list' });
-      await viewer.preview(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      await viewer.preview(previewBuffer);
       if (!viewer.slideCount) { viewer.destroy(); await renderSlides(bytes, pages, 1280); }
+      slideCount = viewer.slideCount || pages.childElementCount;
       const stopFit = fitDocumentToWidth(content, pages, () => 1280, Infinity);
       stopDocumentFit = () => { stopFit(); viewer.destroy(); };
     } else {
@@ -82,7 +85,7 @@ window.addEventListener('message', async e => {
       if (workbook.worksheets[0]) show(workbook.worksheets[0]);
     }
     if (ext !== 'xlsx') status.textContent = (ext === 'docx' ? `${content.querySelectorAll('.docx-wrapper > section.docx').length} 页 · ` : '') + '只读预览 · 复杂版式可能与 Office 有差异';
-    parent.postMessage({ type: 'office-rendered', ext, text: content.textContent, nodes: content.childElementCount }, '*');
+    parent.postMessage({ type: 'office-rendered', ext, text: content.textContent, nodes: ext === 'pptx' ? slideCount : content.childElementCount }, '*');
   } catch (error) { status.textContent = '预览失败：' + error.message; parent.postMessage({ type: 'office-rendered', error: error.message }, '*'); }
 });
 parent.postMessage({ type: 'office-ready' }, '*');
@@ -243,6 +246,30 @@ function splitWordParagraph(paragraph, fits) {
   return paragraph;
 }
 
+// PptxGenJS can list phantom slideMaster entries in [Content_Types].xml that do
+// not exist in the archive, causing pptx-preview's loader to abort with 0 slides.
+async function sanitizePptxForPreview(bytes) {
+  const raw = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  try {
+    const zip = await window.JSZip.loadAsync(raw);
+    const ctEntry = zip.file('[Content_Types].xml');
+    if (!ctEntry) return raw;
+    const ctXml = await ctEntry.async('string');
+    let removed = false;
+    const cleaned = ctXml.replace(/<Override\b[^>]*\bPartName="([^"]+)"[^>]*\/>/g, (tag, partName) => {
+      const target = partName.replace(/^\/+/, '');
+      if (zip.file(target)) return tag;
+      removed = true;
+      return '';
+    });
+    if (!removed) return raw;
+    zip.file('[Content_Types].xml', cleaned);
+    return await zip.generateAsync({ type: 'arraybuffer' });
+  } catch {
+    return raw;
+  }
+}
+
 // Basic OOXML fallback for decks the primary renderer cannot parse.
 async function renderSlides(bytes, host, viewWidth = Math.max(320, document.documentElement.clientWidth - 32)) {
   const zip = await window.JSZip.loadAsync(bytes);
@@ -255,7 +282,10 @@ async function renderSlides(bytes, host, viewWidth = Math.max(320, document.docu
   host.replaceChildren();
   for (const name of files) {
     const doc = await xml(name), slide = document.createElement('section');
-    slide.style = `position:relative;width:${viewWidth}px;height:${viewWidth*height/width}px;background:white;margin:0 auto 20px;overflow:hidden;color:#222;box-shadow:0 2px 8px #0003`;
+    const bgFill = nodes(doc, 'bgPr')[0]?.getElementsByTagNameNS('*', 'solidFill')[0];
+    const bgRgb = bgFill && nodes(bgFill, 'srgbClr')[0]?.getAttribute('val');
+    const bg = bgRgb && /^[0-9a-f]{6}$/i.test(bgRgb) ? `#${bgRgb}` : 'white';
+    slide.style = `position:relative;width:${viewWidth}px;height:${viewWidth*height/width}px;background:${bg};margin:0 auto 20px;overflow:hidden;color:#222;box-shadow:0 2px 8px #0003`;
     const scale = viewWidth / width;
     const relName = name.replace('slides/', 'slides/_rels/') + '.rels';
     const rels = zip.file(relName) ? nodes(await xml(relName), 'Relationship') : [];
@@ -263,7 +293,9 @@ async function renderSlides(bytes, host, viewWidth = Math.max(320, document.docu
       const off = nodes(shape, 'off')[0], ext = nodes(shape, 'ext').find(n => n.hasAttribute('cx'));
       if (!off || !ext) continue;
       const box = document.createElement('div');
-      box.style = `position:absolute;box-sizing:border-box;overflow:hidden;left:${Number(off.getAttribute('x'))*scale}px;top:${Number(off.getAttribute('y'))*scale}px;width:${Number(ext.getAttribute('cx'))*scale}px;height:${Number(ext.getAttribute('cy'))*scale}px`;
+      const prst = nodes(shape, 'prstGeom')[0]?.getAttribute('prst');
+      const radius = prst === 'ellipse' ? ';border-radius:50%' : prst === 'roundRect' ? ';border-radius:8px' : '';
+      box.style = `position:absolute;box-sizing:border-box;overflow:hidden;left:${Number(off.getAttribute('x'))*scale}px;top:${Number(off.getAttribute('y'))*scale}px;width:${Number(ext.getAttribute('cx'))*scale}px;height:${Number(ext.getAttribute('cy'))*scale}px${radius}`;
       const fill = nodes(shape, 'spPr')[0]?.getElementsByTagNameNS('*','solidFill')[0];
       const rgb = fill && nodes(fill, 'srgbClr')[0]?.getAttribute('val');
       if (rgb && /^[0-9a-f]{6}$/i.test(rgb)) box.style.background = '#'+rgb;
@@ -321,5 +353,5 @@ function syncViewerTheme() {
 }
 syncViewerTheme();
 const themeObserver = new MutationObserver(syncViewerTheme);
-themeObserver.observe(parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme','data-wallpaper','style'] });
+themeObserver.observe(parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme','data-palette','data-wallpaper','style'] });
 window.addEventListener('pagehide', () => { themeObserver.disconnect(); stopDocumentFit(); }, { once: true });

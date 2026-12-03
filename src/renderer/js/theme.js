@@ -1,11 +1,14 @@
-/* Restore both palette and wallpaper before first paint. */
+/* Restore palette, solid theme, and wallpaper before first paint. */
 document.documentElement.dataset.theme = 'light';
 try {
   const saved = localStorage.getItem('halo-theme') || 'light';
-  const selected = [...Object.keys(window.HALO_THEME_PALETTES || {}), 'light', 'dark'].includes(saved) ? saved : 'light';
+  const solid = window.HALO_SOLID_THEMES || {};
+  const wallpapers = window.HALO_THEME_PALETTES || {};
+  const selected = Object.hasOwn(solid, saved) || Object.hasOwn(wallpapers, saved) || saved === 'light' || saved === 'dark' ? saved : 'light';
   if (selected !== saved) localStorage.setItem('halo-theme', selected);
-  document.documentElement.dataset.theme = window.HALO_THEME_PALETTES?.[selected] || selected;
-  document.documentElement.dataset.wallpaper = Object.hasOwn(window.HALO_THEME_PALETTES || {}, selected) ? selected : '';
+  document.documentElement.dataset.theme = solid[selected] || wallpapers[selected] || selected;
+  document.documentElement.dataset.palette = Object.hasOwn(solid, selected) ? selected : '';
+  document.documentElement.dataset.wallpaper = Object.hasOwn(wallpapers, selected) ? selected : '';
 } catch {}
 
 try {

@@ -112,3 +112,9 @@ const projectNewStart = source.indexOf('$(".project-new", group).addEventListene
 const projectNew = source.slice(projectNewStart, source.indexOf('});', projectNewStart));
 assert.ok(projectNew.includes('newSession(p.cwd)'));
 assert.ok(!projectNew.includes('switchProject('), 'Project new must not restore an old conversation first');
+
+const html = fs.readFileSync('src/renderer/index.html', 'utf8');
+const chatHead = html.slice(html.indexOf('<header id="chatHead">'), html.indexOf('</header>', html.indexOf('<header id="chatHead">')));
+assert.ok(chatHead.includes('id="conversationWaiting"'), 'Conversation switch indicator must live inside #chatHead so it never overlaps messages');
+assert.ok(chatHead.includes('class="chat-switch-track"'), 'Header hairline progress track must live inside #chatHead');
+console.log('PASS conversation switch indicator stays docked inside #chatHead');

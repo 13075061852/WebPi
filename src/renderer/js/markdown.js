@@ -47,10 +47,11 @@ function hlFile(code, lang) {
 }
 
 /* ---- 完整 markdown 渲染（聊天回复 + md 文件预览共用） ---- */
+const mdEscAttr = (u) => String(u).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const mdUrl = (u, mdPath, forImage = false) => {
-  u = String(u || "").trim();
-  if (/^(https?:|mailto:|halo-preview:)/i.test(u)) return u.replace(/"/g, "%22");
-  if (forImage && /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(u)) return u.replace(/"/g, "%22");
+  u = String(u || "").trim().replace(/^&lt;|&gt;$/g, "").replace(/&amp;/g, "&").trim();
+  if (/^(https?:|mailto:|halo-preview:)/i.test(u)) return mdEscAttr(u);
+  if (forImage && /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(u)) return mdEscAttr(u);
   if (/^[a-z]:[\\/]/i.test(u) || u.startsWith("/")) return previewURL(u);
   if (mdPath && !/^[a-z]+:/i.test(u)) {
     const dir = mdPath.replace(/[\\/][^\\/]*$/, "");
@@ -66,12 +67,12 @@ const mdUrl = (u, mdPath, forImage = false) => {
 function mdInline(s, mdPath) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000C${codes.length - 1}\u0000`; });
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, url) => {
-    const u = mdUrl(url, mdPath, true);
+  s = s.replace(/!\[([^\]]*)\]\((?:&lt;((?:(?!&lt;|&gt;)[^\r\n])+)&gt;|([^)\s]+))\)/g, (_, alt, angleUrl, bareUrl) => {
+    const u = mdUrl(angleUrl ?? bareUrl, mdPath, true);
     return u ? `<img src="${u}" alt="${alt.replace(/"/g, "&quot;")}" loading="lazy">` : _;
   });
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, url) => {
-    const u = mdUrl(url, mdPath, false);
+  s = s.replace(/\[([^\]]+)\]\((?:&lt;((?:(?!&lt;|&gt;)[^\r\n])+)&gt;|([^)\s]+))\)/g, (_, text, angleUrl, bareUrl) => {
+    const u = mdUrl(angleUrl ?? bareUrl, mdPath, false);
     return u ? `<a href="${u}" target="_blank" rel="noopener">${text}</a>` : text;
   });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");

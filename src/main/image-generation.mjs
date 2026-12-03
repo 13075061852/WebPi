@@ -14,8 +14,55 @@ export async function resolveImageCredential(runtime) {
   return {access, accountId};
 }
 
-let busy = false;
+let imageInFlight = false;
+const imageQueue = [];
 const LIMIT = 32 * 1024 * 1024;
+const ASPECT_HINTS = Object.freeze({
+  '1:1': 'Use a 1:1 square aspect ratio.',
+  '16:9': 'Use a 16:9 horizontal widescreen aspect ratio.',
+  '9:16': 'Use a 9:16 vertical portrait aspect ratio.',
+  '4:3': 'Use a 4:3 horizontal aspect ratio.',
+  '3:4': 'Use a 3:4 vertical portrait aspect ratio.',
+  '3:2': 'Use a 3:2 landscape aspect ratio.',
+  '2:3': 'Use a 2:3 portrait aspect ratio.',
+});
+
+export async function acquireImageSlot(signal) {
+  signal?.throwIfAborted();
+  if (!imageInFlight) {
+    imageInFlight = true;
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const entry = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      },
+    };
+    const onAbort = () => {
+      const idx = imageQueue.indexOf(entry);
+      if (idx >= 0) imageQueue.splice(idx, 1);
+      reject(signal.reason || Error('生图任务已取消'));
+    };
+    imageQueue.push(entry);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function releaseImageSlot() {
+  const next = imageQueue.shift();
+  if (next) next.resolve();
+  else imageInFlight = false;
+}
+
+export function buildImageInstructions(args = {}) {
+  const parts = ['Generate exactly one image using image_generation. Follow the user prompt. Preserve requested details in reference images.'];
+  if (args.aspect_ratio && ASPECT_HINTS[args.aspect_ratio]) parts.push(ASPECT_HINTS[args.aspect_ratio]);
+  if (args.background === 'transparent') parts.push('Render the subject cleanly on a transparent background.');
+  else if (args.background === 'opaque') parts.push('Use a complete opaque background.');
+  return parts.join(' ');
+}
 
 function formatImageErrorReason(error) {
   if (!error) return '';
@@ -127,18 +174,19 @@ export async function readGeneratedImage(response, signal, onProgress) {
 export function imageTool(cwd, getCredential) {
   return {
     name:'image_generate', label:'图片生成',
-    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。先读取 halo-imagegen 技能。只返回最终文件路径，不返回 base64；成功后由回复底部交付卡片统一展示图片，正文简短说明结果即可，不要重复输出图片链接或裸路径（仅重命名/移动后提供一次最终路径链接）。',
-    parameters:{type:'object',properties:{prompt:{type:'string',description:'要生成的图片、用途、构图和需要保留的内容'},references:{type:'array',items:{type:'string'},maxItems:3,description:'可选，用户指定的本地参考图片路径，最多3张'}},required:['prompt']},
+    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。先读取 halo-imagegen 技能。支持可选 aspect_ratio（画幅比例）和 background（opaque/transparent），多会话并发时自动排队。只返回最终文件路径，不返回 base64；成功后由回复底部交付卡片统一展示图片，正文简短说明结果即可，不要重复输出图片链接或裸路径（仅重命名/移动后提供一次最终路径链接）。',
+    parameters:{type:'object',properties:{prompt:{type:'string',description:'要生成的图片、用途、构图和需要保留的内容'},aspect_ratio:{type:'string',enum:['auto','1:1','16:9','9:16','4:3','3:4','3:2','2:3'],description:'可选画幅比例，如 16:9、9:16、1:1'},background:{type:'string',enum:['auto','opaque','transparent'],description:'可选背景模式，transparent 表示透明底'},references:{type:'array',items:{type:'string'},maxItems:3,description:'可选，用户指定的本地参考图片路径，最多3张'}},required:['prompt']},
     execute:async(_id,args,signal,onUpdate)=>{
       const startedAt = Date.now();
       signal?.throwIfAborted();
-      if (busy) throw Error('已有生图任务进行中，请等待完成');
       if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 12000) throw Error('生图提示词需为 1–12000 字符');
       if (args.references && (!Array.isArray(args.references) || args.references.length > 3)) throw Error('参考图最多3张');
-      busy = true;
+      if (args.aspect_ratio && args.aspect_ratio !== 'auto' && !ASPECT_HINTS[args.aspect_ratio]) throw Error('不支持的画幅比例');
+      if (args.background && !['auto', 'opaque', 'transparent'].includes(args.background)) throw Error('不支持的背景模式');
+      const progress = stage => onUpdate?.({content:[{type:'text',text:{preparing:'正在准备图片生成…',submitting:'正在提交生图请求…',generating:'正在生成图片…',saving:'正在保存图片…'}[stage]}],details:{imageProgress:{stage,startedAt}}});
+      progress('preparing');
+      await acquireImageSlot(signal);
       try {
-        const progress = stage => onUpdate?.({content:[{type:'text',text:{preparing:'正在准备图片生成…',submitting:'正在提交生图请求…',generating:'正在生成图片…',saving:'正在保存图片…'}[stage]}],details:{imageProgress:{stage,startedAt}}});
-        progress('preparing');
         const credential = await getCredential();
         signal?.throwIfAborted();
         if (!credential?.access || !credential?.accountId) throw Error('请先在模型登录中登录 OpenAI Codex 订阅账户');
@@ -155,7 +203,7 @@ export function imageTool(cwd, getCredential) {
         const response = await fetch('https://chatgpt.com/backend-api/codex/responses', {
           method:'POST', signal:requestSignal,
           headers:{Authorization:`Bearer ${credential.access}`,'chatgpt-account-id':credential.accountId,originator:'pi','OpenAI-Beta':'responses=experimental','content-type':'application/json',accept:'text/event-stream'},
-          body:JSON.stringify({model:'gpt-6-astra',store:false,stream:true,instructions:'Generate exactly one image using image_generation. Follow the user prompt. Preserve requested details in reference images.',input:[{role:'user',content}],tools:[{type:'image_generation'}],tool_choice:{type:'image_generation'}})
+          body:JSON.stringify({model:'gpt-6-astra',store:false,stream:true,instructions:buildImageInstructions(args),input:[{role:'user',content}],tools:[{type:'image_generation'}],tool_choice:{type:'image_generation'}})
         });
         const {buffer,extension} = await readGeneratedImage(response,requestSignal,progress);
         requestSignal.throwIfAborted();
@@ -166,10 +214,12 @@ export function imageTool(cwd, getCredential) {
         await fs.writeFile(file,buffer,{flag:'wx'});
         const finishedAt = Date.now();
         const result = {file,bytes:buffer.length,provider:'openai-codex',visualChecked:false,
+          ...(args.aspect_ratio && args.aspect_ratio !== 'auto' ? {aspect_ratio: args.aspect_ratio} : {}),
+          ...(args.background && args.background !== 'auto' ? {background: args.background} : {}),
           sha256:crypto.createHash('sha256').update(buffer).digest('hex'),
           timing:{startedAt,finishedAt,totalMs:finishedAt-startedAt}};
         return {content:[{type:'text',text:JSON.stringify(result)}],details:result};
-      } finally { busy = false; }
+      } finally { releaseImageSlot(); }
     }
   };
 }

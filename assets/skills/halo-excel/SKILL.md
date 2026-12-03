@@ -7,7 +7,7 @@ description: 创建、读取和修改 Excel XLSX 工作簿，包含公式、预�
 
 新建或美化时应用 [文档视觉设计标准](../document-design.md)。
 
-先读 [共享工作流](../office-workflow.md)。读取 examples/excel.cjs，用 office.ExcelJS 编写脚本。用户要求 Excel 时交付真正的 XLSX，不将 CSV 重命名。
+先读 [共享工作流](../office-workflow.md)。调用 `office_document({action:"status"})` 获取 `examples` 目录后按需读取 `excel.cjs`，用 `office.ExcelJS` 编写脚本。用户要求 Excel 时交付真正的 XLSX，不将 CSV 重命名。
 
 ## 数据与公式
 

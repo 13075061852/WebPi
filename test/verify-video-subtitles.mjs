@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { listBuiltinSkills, builtinDeliveryPolicy, filterBuiltinSkills } from '../src/main/builtin-skills.mjs';
+import { videoSubtitlesTool, resolveSubtitleScript } from '../src/main/video-subtitles.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -21,7 +22,26 @@ const external = { name: catalog.name, filePath: path.join(root, 'tmp/project/.p
 assert.deepEqual(filterBuiltinSkills({ skills: [builtin, external] }, settings).skills, [external]);
 const policy = fs.readFileSync(path.join(root, 'assets/delivery-policy.md'), 'utf8');
 assert.ok(policy.includes('`halo-video-subtitles`'));
-assert.ok(!builtinDeliveryPolicy(policy, settings).includes('`halo-video-subtitles`'));
+const filteredPolicy = builtinDeliveryPolicy(policy, settings);
+assert.ok(!filteredPolicy.includes('`halo-video-subtitles`'));
+assert.ok(!filteredPolicy.includes('## 已有视频配字幕'), 'Disabling subtitle skill must remove its entire policy section');
+
+assert.ok(fs.existsSync(resolveSubtitleScript()));
+const subWork = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-subtitle-tool-'));
+try {
+  const tool = videoSubtitlesTool(subWork);
+  const status = await tool.execute('st', { action: 'status' });
+  assert.ok(status.details && typeof status.details.ffmpeg === 'string');
+  const proj = path.join(subWork, 'project.json');
+  const srt = path.join(subWork, 'out.srt');
+  fs.writeFileSync(proj, JSON.stringify({ cues: [{ start: 0, end: 2.5, target: '测试原生字幕工具' }] }));
+  const made = await tool.execute('mk', { action: 'make_srt', project: proj, output: srt });
+  assert.equal(made.details.file, srt);
+  assert.match(fs.readFileSync(srt, 'utf8'), /00:00:00,000 --> 00:00:02,500\n测试原生字幕工具/);
+  await assert.rejects(tool.execute('bad', { action: 'render', input: 'a.mp4' }), /必须指定/);
+} finally {
+  fs.rmSync(subWork, { recursive: true, force: true });
+}
 
 const { normalizeCues, makeSrt } = require('../assets/skills/halo-video-subtitles/scripts/subtitle.cjs');
 assert.throws(() => normalizeCues([{start:0,end:2,text:'一'},{start:1,end:3,text:'二'}]), /overlapping/);
