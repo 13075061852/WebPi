@@ -42,5 +42,15 @@ try {
   assert.deepEqual(store.data.projects, before, 'Classification must not delete saved conversation bindings');
   await bridge.switchProject(a);
   assert.deepEqual((await bridge.projectsList()).map(p => p.cwd), [b], 'Opening a repository does not add it back to the project list');
-  console.log('PASS project groups: hidden empty drafts, draft reuse, first message visibility and server isolation');
+  const c = path.join(fixture.dir, 'c');
+  fs.mkdirSync(c);
+  await bridge.addProject(c);
+  assert.deepEqual((await bridge.projectsList()).map(p => p.cwd), [b, c]);
+  assert.equal((await bridge.projectsList()).every(p => p.missing === false), true);
+  bridge.reorderProjects([c, b]);
+  assert.deepEqual((await bridge.projectsList()).map(p => p.cwd), [c, b], 'Reordering projects persists while preserving hidden repository entries');
+  assert.throws(() => bridge.reorderProjects([c, c]), /项目列表已变化/);
+  fs.rmSync(b, { recursive: true, force: true });
+  assert.equal((await bridge.projectsList()).find(p => p.cwd === b).missing, true, 'Missing local project directory is flagged cleanly');
+  console.log('PASS project groups: hidden empty drafts, draft reuse, first message visibility, server isolation, reorder and missing dir detection');
 } finally { await bridge.dispose(); fixture.cleanup(); }

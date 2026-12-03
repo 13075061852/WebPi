@@ -238,7 +238,44 @@ try {
   assert.equal(operations.some(args => args.some(value => value.includes(token))), false, 'No token in Git command line');
   assert.ok(operations.some(args => args.includes('pull') && args.includes('--ff-only')));
   assert.equal(operations.some(args => args.some(value => /^--force/.test(value))), false);
-  console.log('PASS offline GitHub pagination/cache, clone/bind, selected-only commit, push/retry, ff-only pull, dirty/diverged safety, literal paths and token isolation');
+
+  // Batch localStatuses: works offline without auth/REST, handles dirty/rename/ahead/behind and unpushed branches.
+  const noAuthRepos = new GitRepositories({
+    auth: { status() { throw Error('Local-only batch status must not require auth'); }, credential() { throw Error('No credentials'); } },
+    store, fetchImpl() { throw Error('No REST'); }, runGit,
+  });
+  const batchLocal = await noAuthRepos.localStatuses({ refreshRemote: false });
+  const demoKey = repositories.mappingKey('octocat', 'octocat/demo');
+  assert.equal(batchLocal.statuses[demoKey].dirty, true);
+  assert.equal(batchLocal.statuses[demoKey].filesCount, 1);
+  assert.ok(batchLocal.statuses[demoKey].ahead >= 1);
+  assert.ok(batchLocal.statuses[demoKey].behind >= 1);
+
+  // Unpushed new local branch: refreshRemote must not throw on missing remote ref.
+  await raw(['checkout', '-b', 'feature-unpushed'], { cwd: newProject });
+  await commit(newProject, 'branch-only.txt', 'branch content', 'branch commit');
+  failure = 0;
+  const unpushedStatus = await repositories.status({ fullName: 'octocat/empty', refreshRemote: true });
+  assert.equal(unpushedStatus.branch, 'feature-unpushed');
+  assert.equal(unpushedStatus.remoteBranchMissing, true);
+  assert.ok(unpushedStatus.ahead >= 1);
+  const batchRemote = await repositories.localStatuses({ refreshRemote: true });
+  const emptyKey = repositories.mappingKey('octocat', 'octocat/empty');
+  assert.equal(batchRemote.statuses[emptyKey].remoteBranchMissing, true);
+  assert.equal(batchRemote.statuses[emptyKey].branch, 'feature-unpushed');
+
+  // Renamed file in porcelain v2 counts as 1 file, not 2.
+  await raw(['mv', '--', 'branch-only.txt', 'branch-renamed.txt'], { cwd: newProject });
+  const renamedBatch = await noAuthRepos.localStatuses({ refreshRemote: false });
+  assert.equal(renamedBatch.statuses[emptyKey].filesCount, 1, 'Renamed file in porcelain v2 counts as 1 file without double counting');
+
+  // removeLocal unmaps without deleting files on disk.
+  const removed = repositories.removeLocal({ account: 'octocat', fullName: 'octocat/empty' });
+  assert.equal(removed.removed, true);
+  assert.ok(fs.existsSync(newProject), 'Removing local mapping must never delete files on disk');
+  assert.equal((await repositories.local({})).repositories.some(r => r.fullName === 'octocat/empty'), false);
+
+  console.log('PASS offline GitHub pagination/cache, clone/bind, selected-only commit, push/retry, ff-only pull, dirty/diverged safety, literal paths, batch statuses, unpushed branch refresh, removeLocal and token isolation');
 } finally {
   const absolute = path.resolve(root), expected = path.resolve(os.tmpdir()) + path.sep;
   if (!absolute.startsWith(expected) || !path.basename(absolute).startsWith('halo-git-offline-')) throw Error('Unsafe fixture cleanup');

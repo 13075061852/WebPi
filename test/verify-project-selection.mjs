@@ -76,6 +76,7 @@ try {
     assert.equal(bridge.isProjectBusy(a), true, 'Excluding a remote session preserves the other local project guard');
   } finally { bridge.serverTargets.delete(sc.sessionId); }
   assert.equal(bridge.isProjectBusy(c), true, 'Removing the remote marker restores the active local guard');
+  await assert.rejects(bridge.removeProject(a), /任务进行中/, 'Active background project cannot be removed while busy');
   await bridge.openSession(sa.sessionFile);
   assert.equal(bridge.session, sa, 'The original running runtime remains available');
 

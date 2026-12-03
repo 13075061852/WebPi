@@ -33,6 +33,13 @@ try {
   assert.equal(manager.list()[0].connected, true);
   manager.save({ name: 'Second', host: 'localhost', username: 'tester', secret: 'second' });
   const second = manager.list()[1].id;
+  manager.latencyCache.set(JSON.stringify([second, 'localhost', 22]), { id: second, status: 'ok', ms: 5, checkedAt: Date.now() });
+  assert.throws(() => manager.save({ name: 'BadHost', host: 'bad host', username: 'tester', secret: 'x' }), /有效端口/);
+  manager.save({ id: second, name: 'Second', host: '127.0.0.1', port: 2222, username: 'tester', auth: 'key', secret: '"/nonexistent/test.key"' });
+  assert.equal([...manager.latencyCache.keys()].some(k => JSON.parse(k)[0] === second), false, 'Editing host/port clears stale latency cache');
+  await assert.rejects(manager.connect(second), /私钥文件不存在/);
+  manager.save({ id: second, name: 'Second', host: '127.0.0.1', port: server.address().port, username: 'tester', auth: 'password', secret: 'wrong-pass' });
+  await assert.rejects(manager.connect(second), /SSH 认证失败/);
   manager.reorder([second, id]);
   assert.deepEqual(manager.list().map(s => s.id), [second, id]);
   assert.throws(() => manager.reorder([id, id]));

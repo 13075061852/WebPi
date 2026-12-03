@@ -67,7 +67,8 @@ const find=(account,fullName)=>{
 const snapshot=input=>{
  const row=find(input.account,input.fullName),localPath=input.cwd||row.localPath;
  const files=localPath?(dirty.get(input.account+'/'+input.fullName)||[]):[];
- return {account:input.account,fullName:input.fullName,localPath,branch:localPath?'main':null,ahead:read().pendingOnly?1:0,behind:0,dirty:!!files.length,files,remote:row.url,hasRepository:!!localPath,hasCommits:!!localPath,canPush:row.canPush};
+ const behind=localPath&&read().behindRepo===input.fullName?(read().behindCount||2):0;
+ return {account:input.account,fullName:input.fullName,localPath,branch:localPath?'main':null,ahead:read().pendingOnly?1:0,behind,dirty:!!files.length,conflicts:0,files,remote:row.url,hasRepository:!!localPath,hasCommits:!!localPath,canPush:row.canPush};
 };
 const outcome=input=>({repository:find(input.account,input.fullName),status:snapshot(input),cwd:snapshot(input).localPath});
 app.on('session-created',created=>created.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_details,done)=>done({cancel:true})));
@@ -96,6 +97,26 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
   record('local',{input});const repositories=[];
   for(const [key,localPath] of locals){const separator=key.indexOf('/'),account=key.slice(0,separator),fullName=key.slice(separator+1);if(input.account&&input.account!==account)continue;if(!fs.existsSync(localPath))continue;repositories.push({...find(account,fullName),account,localPath});}
   return {account:input.account||'',repositories,total:repositories.length};
+ };
+ GitRepositories.prototype.localStatuses=async function(input={}){
+  record('local-statuses',{input});
+  const statuses={};
+  for(const [key,localPath] of locals){
+   const separator=key.indexOf('/'),account=key.slice(0,separator),fullName=key.slice(separator+1);
+   if(input.account&&input.account!==account)continue;
+   if(!fs.existsSync(localPath))continue;
+   const snap=snapshot({account,fullName});
+   statuses[account.toLowerCase()+':'+fullName.toLowerCase()]={...snap,filesCount:snap.files.length,remoteCheckedAt:input.refreshRemote?Date.now():0};
+  }
+  return {checkedAt:Date.now(),refreshRemote:!!input.refreshRemote,statuses};
+ };
+ GitRepositories.prototype.removeLocal=function(input={}){
+  record('remove-local',{input});
+  const key=input.account+'/'+input.fullName;
+  const localPath=locals.get(key)||'';
+  if(!localPath)throw Error('本地仓库不存在');
+  locals.delete(key);
+  return {removed:true,localPath};
  };
  GitRepositories.prototype.list=async function(input={}){
   const account=input.account||selectedAccount;record('list-start',{account});
@@ -493,6 +514,15 @@ try {
   assert.equal(await evaluate(`document.querySelector('#gitCommitMessage').value`), 'Update only the README');
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#gitUploadFiles input:checked')].map(input=>input.value)`), ['README.md']);
   pass('Real main IPC blocks Git mutation while the project is running and preserves the review');
+  await click('#gitRepoRefresh');
+  await until(() => evaluate(`document.querySelector('#gitRepoMessage').textContent.includes('已检查远端') && !document.querySelector('#gitRepoRefresh').disabled`), 'refresh status completes while preserving draft');
+  assert.equal(await evaluate(`document.querySelector('#gitCommitMessage').value`), 'Update only the README', 'Refresh status preserves typed commit message');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('#gitUploadFiles input:checked')].map(input=>input.value)`), ['README.md'], 'Refresh status preserves checked file selection');
+  assert.equal(await evaluate(`document.querySelector('#gitSelectAll').indeterminate`), true, 'Master select-all shows indeterminate state for partial selection');
+  await click('#gitSelectAll');
+  assert.equal(await evaluate(`[...document.querySelectorAll('#gitUploadFiles input:checked')].length`), 2, 'Master select-all checks all files');
+  await evaluate(`for(const box of document.querySelectorAll('#gitUploadFiles input')){box.checked=box.value==='README.md';box.dispatchEvent(new Event('change',{bubbles:true}))}`);
+  pass('Refresh preserves commit draft and file selection; master select-all toggles files cleanly');
   configure({ projectBusy: false, holdUpload: true, failUpload: true }); await click('#gitRepoUpload');
   await until(() => calls('upload').length === 1, 'explicit upload starts'); await click('#gitRepoUpload');
   assert.equal(calls('upload').length, 1); assert.equal(await evaluate(`document.querySelector('#gitRepoUpload').disabled`), true);
@@ -628,6 +658,28 @@ try {
   assert.equal((await evaluate('window.halo.getState()')).data.cwd, activeBeforeFolder);
   assert.equal(await dialogVisible(), true);
   pass('Open folder uses the saved repository directory without switching the active project');
+  await closeDialog();
+
+  // Verify outer sidebar status badges (待提交/待推送/待更新), manual refresh, badge click-to-manage, and removeLocal.
+  await click('.nav-item[data-tab="git"]');
+  configure({ behindRepo: 'alice/private-demo', behindCount: 3, pendingOnly: true });
+  const localStatusBefore = calls('local-statuses').length;
+  await click('#gitLocalRefresh');
+  await until(() => calls('local-statuses').length > localStatusBefore && calls('local-statuses').at(-1).input.refreshRemote === true, 'manual sidebar refresh checks remote statuses');
+  await until(() => evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(localSelector('alice/private-demo', '.git-local-badges'))});return !!b&&!b.hidden&&b.textContent.includes('待推送 1')&&b.textContent.includes('待更新 3')})()`), 'outer sidebar shows pending push and remote update badges');
+  assert.equal(await evaluate(`(()=>{const p=document.querySelector('.side-section[data-pane="git"]');return p.scrollWidth<=p.clientWidth+1})()`), true, 'Sidebar badges stay within sidebar bounds');
+  const badgeShot = await command('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(reports, 'sidebar-badges.png'), Buffer.from(badgeShot.data, 'base64'));
+  await click(localSelector('alice/private-demo', '.git-local-badges'));
+  await until(async () => (await dialogVisible()) && (await dialogText()).includes('alice/private-demo'), 'clicking outer status badge opens repository dialog directly');
+  await closeDialog();
+  configure({ behindRepo: null, behindCount: 0, pendingOnly: false });
+
+  await click(localSelector('alice/private-demo', 'details.server-group-menu summary'));
+  await click(localSelector('alice/private-demo', '.git-repository-remove'));
+  await until(async () => !(await localRows()).some(row => row.fullName === 'alice/private-demo'), 'removed repository disappears from sidebar');
+  assert.ok(fs.existsSync(clonedPath), 'Removing repository from sidebar preserves local files');
+  pass('Outer sidebar displays real-time pending/update badges, opens management on click, refreshes via header button and supports non-destructive removal');
 
   const beforeForeign = calls('list-start').length; configure({ untrusted: true });
   await until(() => calls('untrusted-result').length === 1, 'foreign web contents invoke actual repository IPC');

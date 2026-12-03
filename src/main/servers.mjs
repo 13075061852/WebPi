@@ -10,6 +10,18 @@ import { lookup } from 'node:dns/promises';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 
+function formatSshError(error) {
+  const raw = String(error?.message || error || '');
+  if (!raw || /[\u4e00-\u9fff]/.test(raw)) return error instanceof Error ? error : Error(raw || 'SSH 连接失败');
+  if (/All configured authentication methods failed|authentication/i.test(raw)) return Error('SSH 认证失败，请检查用户名、密码或私钥');
+  if (/Handshake failed|host verification failed|hostVerifier/i.test(raw)) return Error('服务器主机密钥校验失败，如服务器已重装请重新编辑并保存');
+  if (/Timed out/i.test(raw)) return Error('SSH 连接超时，请检查服务器地址、端口或防火墙');
+  if (/ECONNREFUSED/i.test(raw)) return Error('服务器拒绝连接，请检查 SSH 服务和端口');
+  if (/ENOTFOUND|EAI_AGAIN/i.test(raw)) return Error('无法解析服务器地址，请检查主机名或网络');
+  if (/EHOSTUNREACH|ENETUNREACH/i.test(raw)) return Error('无法到达服务器，请检查网络或代理设置');
+  return error instanceof Error ? error : Error(raw);
+}
+
 export class ServerManager {
   previews = new Map();
   previewRequests = new Map();
@@ -250,21 +262,31 @@ export class ServerManager {
     this.previewTimeoutMs = Number.isFinite(previewTimeoutMs) && previewTimeoutMs > 0 ? previewTimeoutMs : 4000;
   }
   list() { return (this.store.data.servers || []).map(({ secret: _secret, ...s }) => ({ ...s, connected: this.clients.has(s.id) })); }
+  clearLatencyCache(id) {
+    for (const key of this.latencyCache.keys()) {
+      try { if (JSON.parse(key)[0] === id) this.latencyCache.delete(key); } catch {}
+    }
+  }
   save(input) {
     const name = String(input.name || '').trim(), host = String(input.host || '').trim(), username = String(input.username || '').trim();
     const port = Number(input.port || 22);
-    if (!name || !host || !username || !Number.isInteger(port) || port < 1 || port > 65535) throw Error('请填写名称、地址、用户名和有效端口');
+    if (!name || name.length > 120 || /[\u0000-\u001f\u007f]/.test(name) ||
+        !host || /\s|[\u0000-\u001f\u007f]/.test(host) ||
+        !username || /[\u0000-\u001f\u007f]/.test(username) ||
+        !Number.isInteger(port) || port < 1 || port > 65535) throw Error('请填写名称、地址、用户名和有效端口');
     const rows = this.store.data.servers || [];
     const previous = input.id ? rows.find(s => s.id === input.id) : null;
     if (input.id && !previous) throw Error('服务器不存在');
     const auth = input.auth === 'key' ? 'key' : 'password';
-    if (!input.secret && (!previous || auth !== previous.auth)) throw Error('请填写密码或私钥文件路径');
-    const secret = input.secret ? this.seal(String(input.secret)) : previous.secret;
+    const rawSecret = input.secret ? (auth === 'key' ? String(input.secret).trim().replace(/^(['"])(.*)\1$/, '$2') : String(input.secret)) : '';
+    if (!rawSecret && (!previous || auth !== previous.auth)) throw Error('请填写密码或私钥文件路径');
+    const secret = rawSecret ? this.seal(rawSecret) : previous.secret;
     if (!secret) throw Error('系统凭据加密不可用，无法保存服务器');
     const row = { id: previous?.id || crypto.randomUUID(), name, host, username, port, auth, secret };
     if (previous && previous.host === host && previous.port === port) row.fingerprint = previous.fingerprint;
-    const changed = previous && (previous.host !== host || previous.port !== port || previous.username !== username || previous.auth !== auth || !!input.secret);
+    const changed = previous && (previous.host !== host || previous.port !== port || previous.username !== username || previous.auth !== auth || !!rawSecret);
     if (changed) this.disconnect(previous.id);
+    if (previous && (previous.host !== host || previous.port !== port)) this.clearLatencyCache(previous.id);
     this.store.set('servers', previous ? rows.map(s => s.id === row.id ? row : s) : [...rows, row]);
     return this.list();
   }
@@ -275,7 +297,7 @@ export class ServerManager {
     return this.list();
   }
   disconnect(id) { this.connectionRequests.get(id)?.cancel(); this.connectionRequests.delete(id); for (const preview of this.previews.values()) if (preview.id === id) preview.close(); this.clients.get(id)?.end(); this.clients.delete(id); }
-  remove(id) { this.disconnect(id); this.store.set('servers', (this.store.data.servers || []).filter(s => s.id !== id)); return this.list(); }
+  remove(id) { this.disconnect(id); this.clearLatencyCache(id); this.store.set('servers', (this.store.data.servers || []).filter(s => s.id !== id)); return this.list(); }
   connectionRequests = new Map();
   async connect(id) {
     if (this.clients.has(id)) return;
@@ -292,7 +314,7 @@ export class ServerManager {
       const fail = error => {
         if (settled) return;
         settled = true;
-        reject(error);
+        reject(formatSshError(error));
         client.destroy();
       };
       request.cancel = () => fail(Error('服务器连接已取消'));
@@ -314,7 +336,7 @@ export class ServerManager {
       });
       try {
         client.connect({ host: row.host, port: row.port, username: row.username, readyTimeout: 15000, keepaliveInterval: 15000,
-          ...(row.auth === 'key' ? { privateKey: fs.readFileSync(secret) } : { password: secret }),
+          ...(row.auth === 'key' ? { privateKey: (() => { try { return fs.readFileSync(secret); } catch { throw Error('私钥文件不存在或无法读取，请检查路径'); } })() } : { password: secret }),
           hostHash: 'sha256', hostVerifier: hash => { fingerprint = hash; return !row.fingerprint || row.fingerprint === hash; },
         });
       } catch (error) { fail(error); }

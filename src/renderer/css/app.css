@@ -340,7 +340,31 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 /* GitHub account and repository navigation share the compact workspace sidebar. */
 .git-repositories { gap: 8px; overflow: hidden; }
 .git-repositories > .side-label { margin-bottom: 0; }
-.git-heading-actions { display: flex; align-items: center; gap: 4px; }
+.git-heading-actions { display: flex; align-items: center; gap: 3px; }
+.git-local-refresh .ic { transform-origin: center; }
+.git-local-refresh.is-spinning { color: var(--txt); cursor: progress; }
+.git-local-refresh.is-spinning .ic { animation: spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .git-local-refresh.is-spinning .ic { animation: none; } }
+.git-local-badges {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  width: fit-content; max-width: calc(100% - 36px);
+  margin: -1px 6px 4px 36px; padding: 1px 2px;
+  border: 0; border-radius: 6px; background: transparent; cursor: pointer;
+  transition: opacity .15s;
+}
+.git-local-badges[hidden] { display: none; }
+.git-local-badges:hover { opacity: .82; }
+.git-local-badges:active { transform: none; }
+.git-badge {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
+  border-radius: 999px; font-size: 10.5px; font-weight: 500; line-height: 1;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.git-badge.is-dirty { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.git-badge.is-ahead { color: var(--acc); background: color-mix(in srgb, var(--acc) 13%, transparent); }
+.git-badge.is-behind { color: #2563eb; background: color-mix(in srgb, #2563eb 13%, transparent); }
+:root[data-theme="dark"] .git-badge.is-behind { color: #60a5fa; background: color-mix(in srgb, #60a5fa 16%, transparent); }
+.git-badge.is-conflict { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent); }
 #gitRepositoryList .git-empty-local { padding: 14px 8px; margin: 0; text-align: center; font-size: 12px; color: var(--txt-faint); border: 1px dashed var(--hair); border-radius: 8px; }
 .git-account-row { display: flex; align-items: center; gap: 4px; flex: none; min-width: 0; }
 .git-account-row .mini-icon { flex: none; }
@@ -414,7 +438,16 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-overview { display: flex; flex-direction: column; gap: 9px; }
 .git-overview-meta { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--txt-dim); font-size: 12px; }
 .git-branch-badge { flex: none; padding: 3px 9px; border: 1px solid var(--hair); border-radius: 6px; color: var(--txt); font: 12px var(--mono); background: rgba(var(--ink-rgb), .035); }
-.git-sync-info { flex: none; margin-left: auto; white-space: nowrap; }
+.git-sync-info { flex: none; margin-left: auto; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; }
+.git-sync-num.is-ahead { color: var(--warn); font-weight: 500; }
+.git-sync-num.is-behind { color: #2563eb; font-weight: 500; }
+:root[data-theme="dark"] .git-sync-num.is-behind { color: #60a5fa; }
+.git-sync-num.is-conflict { color: var(--err); font-weight: 600; }
+.git-overview-warning {
+  margin: 0; padding: 7px 10px; border-radius: 7px; font-size: 11.5px; line-height: 1.5;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 24%, transparent);
+}
 .git-overview-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px/1.5 var(--mono); color: var(--txt-faint); user-select: text; }
 .git-dialog[data-view="manage"] .git-dialog-body:has(.git-pending-files) { padding: 18px 20px 20px; gap: 14px; }
 /* Repository review: fixed headers with independent file and diff scrolling. */
@@ -422,7 +455,8 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-pending-heading { color: var(--txt-dim); margin-bottom: 10px; font-weight: 500; }
 .git-pending-split { display: grid; grid-template-columns: minmax(200px, 32%) minmax(0, 1fr); gap: 12px; height: clamp(240px, 32vh, 340px); }
 .git-file-column, .git-pending-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--hair); border-radius: 9px; overflow: hidden; }
-.git-file-header, .git-pending-detail-title { display: flex; align-items: center; gap: 12px; height: 40px; flex: none; box-sizing: border-box; padding: 0 14px; border-bottom: 1px solid var(--hair); background: rgba(var(--ink-rgb), .025); font-size: 11px; font-weight: 500; color: var(--txt-dim); }
+.git-file-header, .git-pending-detail-title { display: flex; align-items: center; gap: 10px; height: 40px; flex: none; box-sizing: border-box; padding: 0 14px; border-bottom: 1px solid var(--hair); background: rgba(var(--ink-rgb), .025); font-size: 11px; font-weight: 500; color: var(--txt-dim); }
+.git-select-all { flex: none; width: 13px; height: 13px; margin: 0; accent-color: var(--txt); cursor: pointer; }
 .git-file-header-status { margin-left: auto; width: 38px; text-align: center; }
 .git-detail-label { flex: none; }
 .git-detail-path { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--txt-faint); }
@@ -438,6 +472,7 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-pending-status { flex: none; box-sizing: border-box; min-width: 38px; text-align: center; font-size: 10px; line-height: 18px; padding: 0 4px; border-radius: 4px; color: var(--txt-dim); background: rgba(var(--ink-rgb), .045); }
 .git-pending-status[data-kind="新增"] { color: var(--ok); background: #30a46c12; }
 .git-pending-status[data-kind="删除"] { color: #d65b65; background: #d65b6512; }
+.git-pending-status[data-kind="冲突"] { color: var(--err); background: color-mix(in srgb, var(--err) 14%, transparent); font-weight: 600; }
 .git-pending-content { flex: 1; min-height: 0; margin: 0; padding: 12px 0; overflow: auto; font: 12px/1.65 var(--mono); white-space: pre; user-select: text; }
 .git-pending-content.is-empty, .git-pending-content.is-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--txt-faint); font: 12px var(--font); }
 .git-pending-content.is-empty .ic { width: 28px; height: 28px; opacity: .65; }
@@ -740,10 +775,12 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .trow:hover { background: rgba(var(--ink-rgb), 0.05); color: var(--txt); }
 .trow.selected { background: rgba(var(--ink-rgb), 0.055); color: var(--txt); font-weight: 500; }
 .trow .arrow {
-  width: 12px; flex: none; text-align: center;
-  color: var(--txt-faint); font-size: 9px;
-  transition: transform 0.22s var(--ease);
+  width: 14px; height: 14px; flex: none; display: grid; place-items: center;
+  color: var(--txt-faint);
+  transition: transform 0.22s var(--ease), color 0.15s;
 }
+.trow .arrow .arrow-ic { width: 12px; height: 12px; stroke-width: 1.8; }
+.trow:hover .arrow { color: var(--txt-dim); }
 .trow.open .arrow { transform: rotate(90deg); }
 .trow .fic { flex: none; width: 16px; display: grid; place-items: center; }
 .trow .f-ic { width: 15px; height: 15px; color: var(--txt-faint); }
@@ -789,13 +826,13 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 }
 
 /* 文件区头部：新建/刷新小图标按钮 */
-.sf-actions { display: flex; align-items: center; gap: 2px; }
+.sf-actions { display: flex; align-items: center; gap: 3px; }
 .mini-icon {
-  width: 22px; height: 22px; display: grid; place-items: center;
-  border-radius: 6px; color: var(--txt-faint);
+  width: 24px; height: 24px; display: grid; place-items: center;
+  border-radius: 6px; color: var(--txt-dim);
   transition: background 0.15s, color 0.15s;
 }
-.mini-icon .ic { width: 13px; height: 13px; }
+.mini-icon .ic { width: 15px; height: 15px; stroke-width: 1.55; shape-rendering: geometricPrecision; }
 .mini-icon:hover { color: var(--txt); background: rgba(var(--ink-rgb), 0.07); }
 
 /* file / diff viewer */
@@ -3629,6 +3666,14 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .server-group-menu > div button { display: block; width: 100%; height: auto; padding: 7px; text-align: left; font-size: 11px; }
 .server-group-menu > div button:hover { background: var(--bg1); }
 .server-group.connected .server-group-toggle .ic { color: var(--ok); }
+.server-group.connected .server-group-toggle::after {
+  content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+.server-group.browsing .server-group-head { background: rgba(var(--ink-rgb), .055); }
+.project-group.missing .project-toggle { color: var(--txt-dim); }
+.project-group.missing .project-new:disabled { opacity: .35; cursor: not-allowed; }
+.proj-missing-row { display: flex; align-items: center; margin: -1px 6px 4px 36px; }
 #serverPorts { min-height: 0; overflow-y: auto; padding: 0 14px 12px 2px; }
 #sideFilesTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .port-meta { font-size: 10px; color: var(--txt-faint); padding: 0 0 8px; }

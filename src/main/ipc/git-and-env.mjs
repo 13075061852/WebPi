@@ -12,11 +12,14 @@ export function registerGitAndEnvIpc({
   handle('halo:github-select', account => githubAuth.select(account));
   handle('halo:git-repositories', input => gitRepositories.list(input));
   handle('halo:git-local-repositories', input => gitRepositories.local(input));
+  handle('halo:git-local-statuses', input => gitRepositories.localStatuses(input));
   handle('halo:git-repository-rename-local', input => gitRepositories.renameLocal(input));
+  handle('halo:git-repository-remove-local', input => gitRepositories.removeLocal(input));
   handle('halo:git-file-preview', input => gitRepositories.filePreview(input));
   handle('halo:git-repository-open-folder', async input => {
     const local = await gitRepositories.local({ account: input?.account });
-    const repository = local.repositories.find(repo => repo.fullName === input?.fullName);
+    const target = String(input?.fullName || '').toLowerCase();
+    const repository = local.repositories.find(repo => repo.fullName.toLowerCase() === target);
     if (!repository?.localPath || !fs.statSync(repository.localPath).isDirectory()) throw Error('仓库本地目录不存在');
     const error = await shell.openPath(repository.localPath);
     if (error) throw Error(error);

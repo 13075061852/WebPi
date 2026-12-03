@@ -607,7 +607,10 @@ function bootstrap() {
     const session = bridge.session;
     if (!session) throw Error("请等待会话就绪");
     if (session.isStreaming) throw Error("请等待当前任务结束后切换服务器");
-    if (id) await servers.connect(id);
+    if (id) {
+      if (!servers.list().some(s => s.id === id)) throw Error("服务器不存在");
+      await servers.connect(id);
+    }
     if (session !== bridge.session || session.isStreaming) throw Error("会话状态已变化，请重新选择服务器");
     const previous = id && store.data.serverLastSessions?.[id];
     if (previous && fs.existsSync(previous) && previous !== session.sessionFile) await bridge.openSession(previous);
@@ -617,6 +620,12 @@ function bootstrap() {
     bridge.pushState();
     return bridge.publicState();
   }));
+  handle("halo:server-disconnect", (id) => {
+    if (!servers.list().some(s => s.id === id)) throw Error("服务器不存在");
+    if (bridge.isServerBusy(id)) throw Error("服务器任务正在运行，请结束后再断开连接");
+    servers.disconnect(id);
+    return { items: servers.list(), selected: bridge.serverTargets?.get(bridge.session?.sessionId) || null };
+  });
   handle("halo:server-reorder", (ids) => servers.reorder(ids));
   handle("halo:server-remove", (id) => switchSession(() => bridge.removeServer(id)));
   let environmentRepairBridge = null;
@@ -760,6 +769,7 @@ function bootstrap() {
   handle("halo:project-add", ({ dir }) => switchSession(() => bridge.addProject(dir)));
   handle("halo:project-remove", ({ cwd }) => switchSession(() => bridge.removeProject(cwd)));
   handle("halo:project-rename", ({ cwd, name }) => bridge.renameProject(cwd, name));
+  handle("halo:project-reorder", ({ cwds }) => bridge.reorderProjects(cwds));
   handle("halo:agent-list", async () => scanAgents(bridge.cwd));
   handle("halo:agent-default-get", async () => store.data.defaultAgent || "");
   handle("halo:agent-default-set", async ({ name }) => {

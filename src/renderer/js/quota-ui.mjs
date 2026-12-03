@@ -86,7 +86,7 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
       const hasReset = provider === "openai-codex";
       const resetValid = Number.isSafeInteger(q.resetCredits) && q.resetCredits >= 0;
       const resetHtml = hasReset
-        ? `<span class="stat-item"><span class="stat-k">重置卡</span> ${resetValid ? `<span class="stat-v">${q.resetCredits}<span class="stat-u">次</span></span>` : `<span class="stat-m">—</span>`}</span>`
+        ? `<span class="stat-item"><span class="stat-k">重置</span> ${resetValid ? `<span class="stat-v">${q.resetCredits}</span>` : `<span class="stat-m">—</span>`}</span>`
         : "";
       const resetTip = hasReset ? `重置卡 ${resetValid ? `${q.resetCredits} 次` : "—"}` : "";
       textEl.innerHTML = [...parts.map((p) => p.html), ...(resetHtml ? [resetHtml] : [])].join(`<span class="stat-sep" aria-hidden="true">·</span>`);

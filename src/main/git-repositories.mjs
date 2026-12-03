@@ -34,12 +34,16 @@ function gitFailure(stderr = '', code) {
   if (/not a git repository/i.test(stderr)) message = '当前目录不是 Git 仓库，请先关联或克隆';
   else if (/dubious ownership/i.test(stderr)) message = '该目录所有者与当前用户不同，请检查目录权限后重试';
   else if (/authentication failed|could not read Username|terminal prompts disabled|invalid username|credentials/i.test(stderr)) message = 'GitHub 账户授权已过期或权限不足，请重新登录';
+  else if (/couldn't find remote ref/i.test(stderr)) message = '远端尚无当前分支，请先推送本地提交';
   else if (/non-fast-forward|fetch first|rejected|Not possible to fast-forward/i.test(stderr)) message = '远程仓库已有新提交或分支已分叉，请先同步；不会强制覆盖远程内容';
+  else if (/Your local changes to the following files would be overwritten/i.test(stderr)) message = '本地存在未提交修改，无法直接同步，请先提交或处理本地改动';
+  else if (/index\.lock|Unable to create .*\.lock/i.test(stderr)) message = 'Git 正在执行其他操作或存在残留锁文件，请稍后重试';
   else if (/unable to access|Could not resolve|Failed to connect|Connection timed out/i.test(stderr)) message = '无法连接 GitHub，请检查网络和代理设置';
   else if (/Author identity unknown|unable to auto-detect email/i.test(stderr)) message = '缺少提交者信息，请设置仓库的 Git 用户名和邮箱';
   else if (/nothing to commit|no changes added/i.test(stderr)) message = '所选文件没有可提交的更改';
   const error = Error(message); error.gitCode = code;
   error.gitMissing = /not a git repository|Needed a single revision|unknown revision or path|ambiguous argument|no upstream configured|does not point to a branch|ref HEAD is not a symbolic ref/i.test(stderr);
+  error.gitRefMissing = /couldn't find remote ref/i.test(stderr);
   return error;
 }
 
@@ -79,12 +83,43 @@ function parseStatus(text) {
   return files;
 }
 
+function parseStatusV2Summary(text) {
+  const records = text.split('\0');
+  let branch = '', hasCommits = true, detached = false, upstream = null, ahead = 0, behind = 0, hasAb = false;
+  let filesCount = 0, conflicts = 0;
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i];
+    if (!row) continue;
+    if (row.startsWith('# branch.oid ')) {
+      if (row.slice(13).trim() === '(initial)') hasCommits = false;
+    } else if (row.startsWith('# branch.head ')) {
+      const head = row.slice(14).trim();
+      if (head === '(detached)') { detached = true; branch = ''; }
+      else branch = head;
+    } else if (row.startsWith('# branch.upstream ')) {
+      upstream = row.slice(18).trim() || null;
+    } else if (row.startsWith('# branch.ab ')) {
+      const match = /\+(\d+)\s+-(\d+)/.exec(row.slice(12));
+      if (match) { ahead = Number(match[1]); behind = Number(match[2]); hasAb = true; }
+    } else if (row.startsWith('1 ') || row.startsWith('? ')) {
+      filesCount++;
+    } else if (row.startsWith('2 ')) {
+      filesCount++;
+      if (i + 1 < records.length) i++;
+    } else if (row.startsWith('u ')) {
+      filesCount++;
+      conflicts++;
+    }
+  }
+  return { branch, hasCommits, detached: detached && hasCommits, upstream, hasUpstream: !!upstream, ahead, behind, hasAb, filesCount, dirty: filesCount > 0, conflicts };
+}
+
 function samePath(a, b) { return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b; }
 
 export class GitRepositories {
   constructor({ auth, store, fetchImpl = globalThis.fetch, runGit = runRepositoryGit } = {}) {
     this.auth = auth; this.store = store; this.fetchImpl = fetchImpl; this.runGit = runGit;
-    this.cache = new Map(); this.users = new Map(); this.pending = new Map(); this.operations = new Set();
+    this.cache = new Map(); this.users = new Map(); this.pending = new Map(); this.statusPending = new Map(); this.operations = new Set();
     this.generation = 0; this.accountGenerations = new Map();
   }
   invalidate(account) {
@@ -130,6 +165,18 @@ export class GitRepositories {
     const displayName = name.trim();
     this.store.set('githubRepositories', { ...this.mappings(), [key]: { ...saved, displayName } });
     return { displayName };
+  }
+  removeLocal({ account, fullName } = {}) {
+    if (typeof account !== 'string' || !ACCOUNT.test(account)) throw Error('请选择有效的 GitHub 账户');
+    fullName = githubRepositoryName(fullName);
+    const key = this.mappingKey(account, fullName), current = this.mappings(), saved = current[key];
+    if (!saved?.localPath) throw Error('本地仓库不存在');
+    const opKey = process.platform === 'win32' ? saved.localPath.toLowerCase() : saved.localPath;
+    if (this.operations.has(opKey)) throw Error('该仓库正在执行操作，请等待完成后重试');
+    const next = { ...current };
+    delete next[key];
+    this.store.set('githubRepositories', next);
+    return { removed: true, localPath: saved.localPath };
   }
   savePath(account, fullName, localPath, repository = {}) {
     const key = this.mappingKey(account, fullName), previous = this.mappings()[key] || {};
@@ -224,7 +271,7 @@ export class GitRepositories {
     return real;
   }
   async inspect(account, fullName, cwd, repository) {
-    const result = { account, fullName, localPath: cwd || '', branch: '', ahead: 0, behind: 0, dirty: false, files: [], remote: '', hasRepository: false, hasCommits: false, hasUpstream: false, upstream: null, canPush: repository.canPush && !repository.archived };
+    const result = { account, fullName, localPath: cwd || '', branch: '', detached: false, ahead: 0, behind: 0, dirty: false, conflicts: 0, files: [], remote: '', hasRepository: false, hasCommits: false, hasUpstream: false, upstream: null, remoteBranchMissing: false, canPush: repository.canPush && !repository.archived };
     if (!cwd) return result;
     cwd = await this.directory(cwd); result.localPath = cwd;
     const root = (await this.optionalGit(account, ['rev-parse', '--show-toplevel'], { cwd })).trim();
@@ -234,8 +281,10 @@ export class GitRepositories {
     result.hasRepository = true;
     result.branch = (await this.optionalGit(account, ['symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd })).trim();
     result.hasCommits = !!(await this.optionalGit(account, ['rev-parse', '--verify', 'HEAD'], { cwd })).trim();
+    result.detached = result.hasCommits && !result.branch;
     result.files = parseStatus(await this.git(account, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd }));
     if (result.files.length > 20000) throw Error('待提交文件过多，请先通过 .gitignore 排除依赖和生成目录后重试');
+    result.conflicts = result.files.filter(file => /U|AA|DD/.test(file.status)).length;
     result.dirty = result.files.length > 0;
     const remote = (await this.optionalGit(account, ['config', '--get', 'remote.origin.url'], { cwd })).trim();
     const name = remoteName(remote);
@@ -244,15 +293,105 @@ export class GitRepositories {
     if (result.hasCommits && result.branch) {
       result.upstream = (await this.optionalGit(account, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'], { cwd })).trim() || null;
       result.hasUpstream = !!result.upstream;
-      const count = (await this.optionalGit(account, ['rev-list', '--left-right', '--count', `HEAD...refs/remotes/origin/${result.branch}`], { cwd })).trim();
+      const originRef = `refs/remotes/origin/${result.branch}`;
+      let compareRef = originRef;
+      let count = (await this.optionalGit(account, ['rev-list', '--left-right', '--count', `HEAD...${originRef}`], { cwd })).trim();
+      if (!count && result.upstream) {
+        compareRef = result.upstream;
+        count = (await this.optionalGit(account, ['rev-list', '--left-right', '--count', `HEAD...${compareRef}`], { cwd })).trim();
+      }
       if (count) [result.ahead, result.behind] = count.split(/\s+/).map(Number);
       else result.ahead = Number((await this.git(account, ['rev-list', '--count', 'HEAD'], { cwd })).trim()) || 0;
       if (result.ahead > 0) {
-        const args = count ? ['diff', '--name-only', '-z', `refs/remotes/origin/${result.branch}...HEAD`] : ['ls-tree', '-r', '--name-only', '-z', 'HEAD'];
+        const args = count ? ['diff', '--name-only', '-z', `${compareRef}...HEAD`] : ['ls-tree', '-r', '--name-only', '-z', 'HEAD'];
         result.pendingFiles = (await this.git(account, args, { cwd })).split('\0').filter(Boolean);
       }
     }
     return result;
+  }
+  async inspectSummary(account, fullName, cwd) {
+    const base = { account, fullName, localPath: cwd || '', branch: '', detached: false, ahead: 0, behind: 0, dirty: false, filesCount: 0, conflicts: 0, hasRepository: false, hasCommits: false, hasUpstream: false, upstream: null, remoteBranchMissing: false };
+    if (!cwd) return base;
+    let real;
+    try { real = await this.directory(cwd); } catch { return base; }
+    base.localPath = real;
+    let raw;
+    try {
+      raw = await this.git(account, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all'], { cwd: real, timeout: 15000 });
+    } catch (error) {
+      if (error.gitMissing) return base;
+      throw error;
+    }
+    const parsed = parseStatusV2Summary(raw);
+    const result = { ...base, ...parsed, hasRepository: true };
+    if (result.hasCommits && result.branch) {
+      const originRef = `refs/remotes/origin/${result.branch}`;
+      const tracksOriginBranch = result.upstream === `origin/${result.branch}`;
+      if (!parsed.hasAb || !tracksOriginBranch) {
+        const count = (await this.optionalGit(account, ['rev-list', '--left-right', '--count', `HEAD...${originRef}`], { cwd: real, timeout: 10000 })).trim();
+        if (count) [result.ahead, result.behind] = count.split(/\s+/).map(Number);
+        else if (!parsed.hasAb) result.ahead = Number((await this.optionalGit(account, ['rev-list', '--count', 'HEAD'], { cwd: real, timeout: 10000 })).trim()) || 0;
+      }
+    }
+    delete result.hasAb;
+    return result;
+  }
+  async localStatuses({ account = '', refreshRemote = false } = {}) {
+    if (typeof account !== 'string' || (account && !ACCOUNT.test(account))) throw Error('请选择有效的 GitHub 账户');
+    const pendingKey = `${account.toLowerCase()}:${refreshRemote ? 'remote' : 'local'}`;
+    if (this.statusPending.has(pendingKey)) return this.statusPending.get(pendingKey);
+    const work = (async () => {
+      const { repositories } = await this.local({ account });
+      let signedIn = new Set();
+      if (refreshRemote && repositories.length) {
+        try {
+          const authState = await this.auth?.status?.();
+          signedIn = new Set((authState?.accounts || []).map(item => item.toLowerCase()));
+        } catch { signedIn = new Set(); }
+      }
+      const statuses = {};
+      const concurrency = Math.min(3, Math.max(1, repositories.length));
+      let cursor = 0;
+      await Promise.all(Array.from({ length: concurrency }, async () => {
+        while (cursor < repositories.length) {
+          const repo = repositories[cursor++];
+          const key = this.mappingKey(repo.account, repo.fullName);
+          const opKey = process.platform === 'win32' ? repo.localPath.toLowerCase() : repo.localPath;
+          try {
+            let summary = await this.inspectSummary(repo.account, repo.fullName, repo.localPath);
+            if (refreshRemote && summary.hasRepository && summary.hasCommits && summary.branch &&
+                signedIn.has(repo.account.toLowerCase()) && !this.operations.has(opKey)) {
+              const remote = (await this.optionalGit(repo.account, ['config', '--get', 'remote.origin.url'], { cwd: repo.localPath, timeout: 5000 })).trim();
+              if (remote && remoteName(remote).toLowerCase() === repo.fullName.toLowerCase()) {
+                try {
+                  await this.validateTransport(repo.account, repo.fullName, repo.localPath);
+                  await this.networkGit(repo.account, repo.fullName,
+                    ['fetch', '--no-tags', githubRepositoryURL(repo.fullName), `+refs/heads/${summary.branch}:refs/remotes/origin/${summary.branch}`],
+                    { cwd: repo.localPath, timeout: 15000 });
+                  summary = await this.inspectSummary(repo.account, repo.fullName, repo.localPath);
+                  summary.remoteCheckedAt = Date.now();
+                } catch (error) {
+                  if (error.gitRefMissing) {
+                    summary.remoteBranchMissing = true;
+                    summary.remoteCheckedAt = Date.now();
+                  } else {
+                    summary.remoteError = error.message;
+                  }
+                }
+              }
+            }
+            statuses[key] = summary;
+          } catch (error) {
+            statuses[key] = { account: repo.account, fullName: repo.fullName, localPath: repo.localPath,
+              branch: '', detached: false, ahead: 0, behind: 0, dirty: false, filesCount: 0, conflicts: 0,
+              hasRepository: false, hasCommits: false, hasUpstream: false, upstream: null, error: error.message };
+          }
+        }
+      }));
+      return { checkedAt: Date.now(), refreshRemote: !!refreshRemote, statuses };
+    })();
+    this.statusPending.set(pendingKey, work);
+    try { return await work; } finally { this.statusPending.delete(pendingKey); }
   }
   async filePreview({ account: value, fullName, file } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
@@ -355,8 +494,15 @@ export class GitRepositories {
       // origin/<branch> first, so its ahead/behind values describe the remote now.
       if (refreshRemote && state.hasRepository && state.hasCommits && state.branch) {
         await this.ensureRemote(account, repository, localPath);
-        await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd: localPath });
+        let remoteBranchMissing = false;
+        try {
+          await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd: localPath });
+        } catch (error) {
+          if (error.gitRefMissing) remoteBranchMissing = true;
+          else throw error;
+        }
         state = await this.inspect(account, fullName, localPath, repository);
+        if (remoteBranchMissing) state.remoteBranchMissing = true;
       }
       return state;
     }
@@ -478,11 +624,15 @@ export class GitRepositories {
       if (selectedRows.length !== selected.size) throw Error('所选文件已变化，请刷新文件列表后重新选择');
       if (selectedRows.some(file => /U|AA|DD/.test(file.status))) throw Error('所选文件存在合并冲突，请先解决冲突');
       await this.ensureRemote(account, repository, cwd);
-      await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin'], { cwd });
       if (!state.hasCommits) {
         const remote = await this.networkGit(account, repository.fullName, ['ls-remote', '--heads', 'origin'], { cwd });
         if (remote.trim()) throw Error('远程仓库已有提交，本地没有共同历史，请先克隆；不会覆盖远程内容');
       } else {
+        try {
+          await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd });
+        } catch (error) {
+          if (!error.gitRefMissing) throw error;
+        }
         const remoteBranch = (await this.optionalGit(account, ['rev-parse', '--verify', `refs/remotes/origin/${state.branch}`], { cwd })).trim();
         if (remoteBranch) {
           const count = (await this.git(account, ['rev-list', '--left-right', '--count', `HEAD...refs/remotes/origin/${state.branch}`], { cwd })).trim().split(/\s+/).map(Number);

@@ -28,7 +28,7 @@ import { initVideoHistory } from './video-history.mjs';
 import { initDigitalHuman } from './digital-human.mjs';
 import { initSidebarHeight } from './sidebar-height.mjs';
 import { initResponsiveLayout } from './responsive-layout.mjs';
-import { initGitRepositories } from './git-repositories.mjs';
+import { initGitRepositories, renderGitStatusBadges } from './git-repositories.mjs';
 import { createWorkspaceMemory } from './workspace-memory.mjs';
 import { OutputRate } from './output-rate.mjs';
 import { createQuotaRefreshQueue } from './quota-refresh.mjs';
@@ -166,7 +166,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initServerUI();
   gitRepositoriesUI = initGitRepositories({ api: window.halo, context: () => S.state, modalMotion,
     onOpenProject: openGitProject,
-    renderLocalProjects: (container, repositories, onManage) => {
+    renderLocalProjects: (container, repositories, onManage, actions = {}) => {
       const projects = repositories.map(repository => ({
         cwd: repository.localPath, sessions: [],
         ...projectRows.find(project => normPath(project.cwd) === normPath(repository.localPath)),
@@ -175,7 +175,7 @@ document.addEventListener("DOMContentLoaded", () => {
         repository,
       }));
       repoProjects = projects;
-      renderProjectGroups(container, projects, { onManage });
+      renderProjectGroups(container, projects, { onManage, ...actions });
       syncWorkspaceLabel();
     },
     onChanged: async cwd => {
@@ -704,8 +704,11 @@ function wirePi() {
     $("#winMax").title = maximized ? "还原" : "最大化";
     $("#winMax").classList.toggle("maxed", maximized);
   });
-  // 项目内文件变化（含外部编辑器修改）→ 防抖刷新文件树
-  window.halo.onTreeChanged?.(() => scheduleTreeRefresh());
+  // 项目内文件变化（含外部编辑器修改）→ 防抖刷新文件树与本地仓库状态
+  window.halo.onTreeChanged?.(() => {
+    scheduleTreeRefresh();
+    gitRepositoriesUI?.notifyWorkspaceChanged();
+  });
 }
 
 /* 后台会话事件刷新：仅更新左侧会话列表的运行徽标，不打扰当前视图 */
@@ -799,6 +802,7 @@ function handlePiEvent(event, sessionId, seq) {
         // 没有工具步骤的回合也刷新；补齐最后一步可能尚未结算的额度。
         loadQuota(S.state?.model?.provider, true);
         quotaRefreshedTools.clear();
+        gitRepositoriesUI?.notifyWorkspaceChanged();
         break;
 
       case "queue_update": {
@@ -1056,7 +1060,7 @@ async function showTurnArtifacts(turn) {
       row.className = `artifact-image-row ${video ? 'artifact-video-row artifact-row-video' : image ? 'artifact-row-image' : audio ? 'artifact-row-audio' : 'artifact-row-file'}`;
       const copy=document.createElement('button');copy.className='artifact-copy-button';copy.type='button';
       copy.title='复制'+label;copy.setAttribute('aria-label','复制'+label);
-      copy.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>';
+      copy.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2"/><path d="M5.5 15.5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.5a2 2 0 0 1 2 2v.5"/></svg>';
       copy.onclick=async()=>{
         copy.disabled=true;
         try {const r=await (image ? window.halo.copyImage(file) : window.halo.copyFile(file));if(!r?.ok)throw Error(r?.error || '复制失败');toast(label+'已复制','ok');}
@@ -2355,7 +2359,7 @@ async function loadSessions() {
     const del = document.createElement("button");
     del.className = "s-del";
     del.title = "删除会话";
-    del.innerHTML = `<svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>`;
+    del.innerHTML = `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 6h16M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 6l.8 13a2 2 0 0 0 2 1.8h6.4a2 2 0 0 0 2-1.8L18 6M10 10.5v6M14 10.5v6"/></svg>`;
     del.addEventListener("click", (e) => {
       e.stopPropagation();
       requestDeleteSession(s, item, del);
@@ -3677,7 +3681,8 @@ async function pickProject() {
   const r = await window.halo.pickProject(prev);
   const dir = r?.data;
   if (!dir) return;
-  if (normPath(dir) === normPath(S.state?.cwd || "")) return;
+  const alreadyProject = projectRows.some(p => p.kind !== 'repository' && normPath(p.cwd) === normPath(dir));
+  if (!S.state?.serverId && alreadyProject && normPath(dir) === normPath(S.state?.cwd || "")) return;
   // The picker only selects a directory. projectAdd registers it and switches
   // through the main process's serialized session transition.
   await switchProjectViaAdd(dir);
@@ -3686,7 +3691,11 @@ async function switchProjectViaAdd(dir) {
   const seq = ++S.sessionSwitchSeq;
   S.switchingSession = true;
   setConversationWaiting(true);
-  toast(`正在添加项目 · ${String(dir).split(/[\\/]/).pop()}…`, "");
+  const norm = typeof normPath === "function" ? normPath : (p => String(p || "").replace(/[\\/]+$/g, "").replace(/\\/g, "/").toLowerCase());
+  const existing = typeof projectRows !== "undefined" ? projectRows.find(p => norm(p.cwd) === norm(dir)) : null;
+  const isKnownRepo = existing?.kind === 'repository' || (typeof repoProjects !== "undefined" && repoProjects.some(p => norm(p.cwd) === norm(dir)));
+  const label = String(dir).split(/[\\/]/).pop();
+  toast(`${existing ? '正在切换项目' : '正在添加项目'} · ${label}…`, "");
   const box = $("#projList");
   if (box) box.style.opacity = "0.5";
   try {
@@ -3694,12 +3703,14 @@ async function switchProjectViaAdd(dir) {
     if (seq !== S.sessionSwitchSeq) return;
     if (!r?.ok) return toast(`添加失败：${r?.error || ""}`, "err");
     applyProjectReset();
+    if (r.data) applyState(r.data);
     await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
     await Promise.all([loadTree(true), loadSessions(), loadResources(), loadProjects()]);
     if (seq !== S.sessionSwitchSeq) return;
     saveWorkspace();
-    toast(`已添加项目 · ${String(dir).split(/[\\/]/).pop()}`, "ok");
+    if (isKnownRepo) toast(`该目录已在「仓库」列表中，已为您切换 · ${label}`, "ok");
+    else toast(`${existing ? '已切换至项目' : '已添加项目'} · ${label}`, "ok");
   } finally {
     if (seq === S.sessionSwitchSeq) {
       if (box) box.style.opacity = "";
@@ -3788,7 +3799,8 @@ async function loadProjects() {
   gitRepositoriesUI?.updateProjects();
   syncWorkspaceLabel();
 }
-function renderProjectGroups(box, list, { onManage } = {}) {
+let draggedProjectCwd = null;
+function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpenFolder, onRemove } = {}) {
   box.replaceChildren();
   if (!list.length) {
     const empty = document.createElement('div'); empty.className = onManage ? 'res-empty git-empty-local' : 'res-empty';
@@ -3796,8 +3808,8 @@ function renderProjectGroups(box, list, { onManage } = {}) {
     box.append(empty); return;
   }
   for (const p of list) {
-    const group = document.createElement("div"); group.className = "project-group server-group" + (p.active ? " current" : "");
-    group.innerHTML = '<div class="project-group-head server-group-head"><button class="project-toggle server-group-toggle"><svg viewBox="0 0 24 24" class="ic"><path d="M3 7h6l2 2h10l-3 11H3Z M3 7V4h6l2 3h8v2"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="项目操作">···</summary><div><button class="project-remove server-group-remove" title="移除项目（不删除文件）">移除项目</button></div></details><button class="project-new server-group-new" title="新建对话"><svg viewBox="0 0 24 24" class="ic"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M14 5l5 5M10 14l1-5 7-7 5 5-7 7Z"/></svg></button></div><div class="project-conversations server-conversations"></div>';
+    const group = document.createElement("div"); group.className = "project-group server-group" + (p.active ? " current" : "") + (p.missing ? " missing" : "");
+    group.innerHTML = '<div class="project-group-head server-group-head"><button class="project-toggle server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="项目操作">···</summary><div><button class="project-remove server-group-remove" title="移除项目（不删除文件）">移除项目</button></div></details><button class="project-new server-group-new" title="新建对话"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg></button></div><div class="project-conversations server-conversations"></div>';
     $(".project-toggle span", group).textContent = p.name;
     const toggle = $(".project-toggle", group), children = $(".project-conversations", group);
     toggle.title = p.cwd;
@@ -3808,12 +3820,98 @@ function renderProjectGroups(box, list, { onManage } = {}) {
       group.dataset.account = p.repository.account || '';
       toggle.title = p.repository.fullName + '\n' + p.cwd;
       toggle.addEventListener('click', () => void openGitProject(p.cwd).catch(error => toast(error.message, 'err')));
+      const badges = document.createElement('button');
+      badges.type = 'button';
+      badges.className = 'git-local-badges';
+      badges.dataset.gitBadges = '';
+      badges.hidden = true;
+      renderGitStatusBadges(badges, getStatus?.(p.repository));
+      badges.addEventListener('click', event => { event.stopPropagation(); closeServerMenus(); onManage?.(p.repository); });
+      $('.project-group-head', group).after(badges);
       const manage = $(".project-remove", group);
-      manage.classList.remove('project-remove'); manage.classList.add('git-repository-manage');
+      manage.classList.remove('project-remove', 'server-group-remove'); manage.classList.add('git-repository-manage');
       manage.textContent = '仓库操作'; manage.title = '同步或推送仓库';
       manage.addEventListener('click', () => { closeServerMenus(); onManage?.(p.repository); });
+      const menuList = $('.server-group-menu > div', group);
+      if (onRefresh) {
+        const refreshBtn = document.createElement('button');
+        refreshBtn.className = 'git-repository-refresh'; refreshBtn.textContent = '刷新状态'; refreshBtn.title = '立即检查本地和远端提交状态';
+        refreshBtn.addEventListener('click', () => { closeServerMenus(); onRefresh(p.repository); });
+        menuList.append(refreshBtn);
+      }
+      if (onOpenFolder) {
+        const folderBtn = document.createElement('button');
+        folderBtn.className = 'git-repository-open-folder'; folderBtn.textContent = '打开文件夹'; folderBtn.title = '在系统文件管理器中打开';
+        folderBtn.addEventListener('click', () => { closeServerMenus(); onOpenFolder(p.repository); });
+        menuList.append(folderBtn);
+      }
+      if (onRemove) {
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'git-repository-remove server-group-remove'; removeBtn.textContent = '移除仓库'; removeBtn.title = '从列表移除仓库（不删除本地文件）';
+        removeBtn.addEventListener('click', () => { closeServerMenus(); onRemove(p.repository); });
+        menuList.append(removeBtn);
+      }
       $('summary', group).title = '仓库操作';
-    } else $(".project-remove", group).addEventListener("click", () => removeWorkspaceItem(() => window.halo.projectRemove(p.cwd)));
+    } else {
+      group.dataset.cwd = p.cwd;
+      if (p.missing) {
+        const missingRow = document.createElement('div');
+        missingRow.className = 'proj-missing-row';
+        const pill = document.createElement('span');
+        pill.className = 'git-badge is-conflict';
+        pill.textContent = '目录不存在';
+        pill.title = `原目录不存在：${p.cwd}`;
+        missingRow.append(pill);
+        $('.project-group-head', group).after(missingRow);
+      }
+      toggle.addEventListener('click', () => {
+        if (p.missing) { toast('项目目录不存在，可能已被移动或删除', 'err'); return; }
+        if (!S.switchingSession && (S.state?.serverId || normPath(S.state?.cwd) !== normPath(p.cwd))) void switchProject(p.cwd);
+      });
+      toggle.draggable = true;
+      toggle.addEventListener('dragstart', e => {
+        draggedProjectCwd = normPath(p.cwd); closeServerMenus();
+        e.dataTransfer.setData('text/plain', p.cwd); e.dataTransfer.effectAllowed = 'move';
+        group.classList.add('dragging');
+      });
+      toggle.addEventListener('dragend', () => {
+        draggedProjectCwd = null;
+        $$('#projList .project-group').forEach(g => g.classList.remove('dragging', 'drop-before', 'drop-after'));
+      });
+      group.addEventListener('dragover', e => {
+        if (!draggedProjectCwd || draggedProjectCwd === normPath(p.cwd)) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+        $$('#projList .project-group').forEach(g => g.classList.remove('drop-before', 'drop-after'));
+        group.classList.add(e.clientY < group.getBoundingClientRect().top + group.offsetHeight / 2 ? 'drop-before' : 'drop-after');
+      });
+      group.addEventListener('drop', async e => {
+        if (!draggedProjectCwd || draggedProjectCwd === normPath(p.cwd)) return;
+        e.preventDefault();
+        const draggedItem = list.find(item => normPath(item.cwd) === draggedProjectCwd);
+        const ordered = list.filter(item => normPath(item.cwd) !== draggedProjectCwd);
+        if (draggedItem) {
+          const targetIdx = ordered.findIndex(item => normPath(item.cwd) === normPath(p.cwd));
+          ordered.splice(targetIdx + (group.classList.contains('drop-after') ? 1 : 0), 0, draggedItem);
+        }
+        draggedProjectCwd = null;
+        $$('#projList .project-group').forEach(g => g.classList.remove('dragging', 'drop-before', 'drop-after'));
+        try {
+          const result = await window.halo.projectReorder?.(ordered.map(item => item.cwd));
+          if (result && !result.ok) toast(result.error || '排序失败', 'err');
+        } finally { await loadProjects(); }
+      });
+      if (!p.missing) {
+        const openFolderBtn = document.createElement('button');
+        openFolderBtn.className = 'project-open-folder'; openFolderBtn.textContent = '打开文件夹'; openFolderBtn.title = '在系统文件管理器中打开';
+        openFolderBtn.addEventListener('click', async () => {
+          closeServerMenus();
+          const res = await window.halo.openPath(p.cwd);
+          if (res && !res.ok) toast(res.error || '打开文件夹失败', 'err');
+        });
+        $('.server-group-menu > div', group).prepend(openFolderBtn);
+      }
+      $(".project-remove", group).addEventListener("click", () => removeWorkspaceItem(() => window.halo.projectRemove(p.cwd)));
+    }
     const rename = document.createElement('button');
     rename.className = 'project-rename'; rename.textContent = '重命名';
     rename.addEventListener('click', () => {
@@ -3824,8 +3922,13 @@ function renderProjectGroups(box, list, { onManage } = {}) {
       openModal('projectRenameModal'); $('#projectName').focus(); $('#projectName').select();
     });
     $('.server-group-menu > div', group).prepend(rename);
+    if (p.missing) { const nb = $(".project-new", group); nb.disabled = true; nb.title = '项目目录不存在'; }
     $(".project-new", group).addEventListener("click", async () => {
-      collapsedProjects.delete(normPath(p.cwd)); saveProjectFolds(); await newSession(p.cwd); await loadProjects(); $("#input").focus();
+      if (S.switchingSession || p.missing) return;
+      try {
+        collapsedProjects.delete(normPath(p.cwd)); saveProjectFolds();
+        await newSession(p.cwd); await loadProjects(); $("#input").focus();
+      } catch (error) { toast(error?.message || '新建对话失败', 'err'); }
     });
     if (!p.sessions?.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
     for (const session of (p.sessions || []).filter(sessionNotDeleted)) {
@@ -3842,7 +3945,7 @@ function renderProjectGroups(box, list, { onManage } = {}) {
         await openSession(session.file); loadProjects();
       });
       const remove = document.createElement("button"); remove.className = "project-conversation-remove server-conversation-delete"; remove.title = "删除会话"; remove.setAttribute("aria-label", "删除会话 " + (session.name || "新会话"));
-      remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>';
+      remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 6h16M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 6l.8 13a2 2 0 0 0 2 1.8h6.4a2 2 0 0 0 2-1.8L18 6M10 10.5v6M14 10.5v6"/></svg>';
       remove.addEventListener("click", () => requestDeleteSession(session, row, remove));
       row.append(button, conversationActions(session, remove));
       syncSessionDeleteControls(session, row, remove); children.appendChild(row);
@@ -3932,7 +4035,7 @@ function conversationRenameButton(conversation) {
   button.className = 'server-conversation-rename';
   button.title = '重命名对话';
   button.setAttribute('aria-label', '重命名对话 ' + (conversation.name || '新会话'));
-  button.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="m15 5 4 4M4 20l4-1L20 7l-4-4L4 15Z"/></svg>';
+  button.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M17.2 3.8a2 2 0 0 1 2.83 2.83L8.5 18.2l-4 1 1-4Z"/><path d="m14.7 6.3 2.83 2.83"/></svg>';
   button.addEventListener('click', () => {
     renameTarget = conversation.file;
     $('#conversationName').value = conversation.name || '';

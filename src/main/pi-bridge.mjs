@@ -343,12 +343,17 @@ async _doStart() {
       .map(record => PiBridge.normPath(record.localPath)));
     return Promise.all((this.store.data.projects || [])
       .filter(p => includeRepositories || !repositories.has(PiBridge.normPath(p.cwd)))
-      .map(async (p) => ({
-        cwd: p.cwd, name: p.name || path.basename(p.cwd), lastSession: p.lastSession || null,
-        kind: repositories.has(PiBridge.normPath(p.cwd)) ? 'repository' : 'project',
-        active: PiBridge.normPath(p.cwd) === PiBridge.normPath(this.cwd || ""),
-        sessions: (await this.listSessions(p.cwd)).filter(s => !this.serverTargets.get(s.id || this.#pool.get(PiBridge.normPath(s.file))?.runtime.session.sessionId)),
-      })));
+      .map(async (p) => {
+        let missing = false;
+        try { missing = !(fs.existsSync(p.cwd) && fs.statSync(p.cwd).isDirectory()); } catch { missing = true; }
+        return {
+          cwd: p.cwd, name: p.name || path.basename(p.cwd), lastSession: p.lastSession || null,
+          kind: repositories.has(PiBridge.normPath(p.cwd)) ? 'repository' : 'project',
+          missing,
+          active: PiBridge.normPath(p.cwd) === PiBridge.normPath(this.cwd || ""),
+          sessions: (await this.listSessions(p.cwd)).filter(s => !this.serverTargets.get(s.id || this.#pool.get(PiBridge.normPath(s.file))?.runtime.session.sessionId)),
+        };
+      }));
   }
 
   async addProject(dir) {
@@ -370,7 +375,26 @@ async _doStart() {
     return { name: project.name };
   }
 
+  reorderProjects(cwds) {
+    if (!Array.isArray(cwds)) throw Error('项目列表已变化，请刷新后重试');
+    const repositories = new Set(Object.values(this.store.data.githubRepositories || {})
+      .filter(record => record && typeof record.localPath === 'string' && record.localPath)
+      .map(record => PiBridge.normPath(record.localPath)));
+    const all = this.store.data.projects || [];
+    const visible = all.filter(p => !repositories.has(PiBridge.normPath(p.cwd)));
+    const repoEntries = all.filter(p => repositories.has(PiBridge.normPath(p.cwd)));
+    const keys = cwds.map(cwd => PiBridge.normPath(cwd));
+    if (keys.length !== visible.length || new Set(keys).size !== visible.length) throw Error('项目列表已变化，请刷新后重试');
+    const byKey = new Map(visible.map(p => [PiBridge.normPath(p.cwd), p]));
+    const ordered = keys.map(key => byKey.get(key));
+    if (ordered.some(item => !item)) throw Error('项目列表已变化，请刷新后重试');
+    this.store.data.projects = [...ordered, ...repoEntries];
+    this.store.save();
+    return this.projectsList();
+  }
+
   async removeProject(cwd) {
+    if (this.isProjectBusy(cwd)) throw Error('该项目仍有任务进行中，请先停止任务再移除');
     const key = PiBridge.normPath(cwd);
     const switched = key === PiBridge.normPath(this.cwd || "");
     if (switched) {
