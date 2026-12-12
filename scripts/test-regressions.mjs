@@ -11,7 +11,7 @@ const tests = [
   'verify-git-repositories',
   'verify-store-proxy', 'verify-startup-runtime', 'verify-environment-fallback', 'verify-preview-performance',
   'verify-release-workflow', 'verify-fixture-portability', 'verify-release-preflight', 'verify-release-upload', 'verify-release-inputs', 'verify-release-local',
-  'verify-desktop-control', 'verify-ipc-parity', 'verify-logger', 'verify-renderer-modules', 'verify-naive-session', 'verify-stepfun-session',
+  'verify-desktop-control', 'verify-ipc-parity', 'verify-logger', 'verify-renderer-modules', 'verify-workspace-switcher', 'verify-naive-session', 'verify-stepfun-session', 'verify-dynamic-models',
   'verify-workspace-import', 'verify-workspace-memory', 'verify-installer-native', 'verify-installer-progress', 'verify-window-state', 'verify-terminal-memory', 'verify-terminal-command-history',
   'verify-release-history', 'verify-release-history-ui', 'verify-release-history-fetch',
   'verify-app-updates', 'verify-update-tasks', 'verify-image-generation', 'verify-image-progress', 'verify-image-card-timing', 'verify-artifact-files',

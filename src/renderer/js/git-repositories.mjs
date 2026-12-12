@@ -879,7 +879,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     void syncLocalStatuses({ refreshRemote: true });
   }
   return {
-    activate, refresh, updateProjects, notifyWorkspaceChanged,
+    activate, refresh, loadLocal: loadLocalRepositories, updateProjects, notifyWorkspaceChanged,
     destroy() {
       alive = false; authSeq++; listSeq++; localSeq++; dialogSeq++;
       clearInterval(localPollTimer); clearInterval(remotePollTimer); clearTimeout(workspaceChangeTimer);

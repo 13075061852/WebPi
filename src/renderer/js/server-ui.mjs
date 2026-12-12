@@ -376,7 +376,7 @@ export function createServerUI({
       if (server.id === portServerId) group.classList.add("browsing");
       list.appendChild(group);
     }
-    onServersRefreshed?.(conversations);
+    onServersRefreshed?.(conversations, items, selected);
     if (isServerTabActive()) void refreshServerLatencies();
   }
 
@@ -413,5 +413,5 @@ export function createServerUI({
     $("#treeRefresh").addEventListener("click", (e) => { if (portServerId) { e.stopImmediatePropagation(); loadServerPorts(true); } }, true);
   }
 
-  return { updatePortSelection, syncServerPorts, loadServerPorts, refreshServers, startNewServerSession, closeServerMenus, initServerUI };
+  return { updatePortSelection, syncServerPorts, loadServerPorts, refreshServers, connectServer, startNewServerSession, closeServerMenus, initServerUI };
 }

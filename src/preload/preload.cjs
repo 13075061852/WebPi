@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld("halo", {
   abort: () => ipcRenderer.invoke("halo:abort"),
   compact: (instructions) => ipcRenderer.invoke("halo:compact", instructions),
   listModels: () => ipcRenderer.invoke("halo:list-models"),
+  refreshModels: (opts) => ipcRenderer.invoke("halo:refresh-models", opts),
   defaultModelGet: () => ipcRenderer.invoke("halo:default-model-get"),
   defaultModelSet: (key) => ipcRenderer.invoke("halo:default-model-set", { key }),
   setModel: (provider, id) => ipcRenderer.invoke("halo:set-model", provider, id),

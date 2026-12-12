@@ -5,6 +5,7 @@ import { portKey } from '../src/renderer/js/server-ui.mjs';
 import { fmtSize, findNodeByPath, findParentDirPath } from '../src/renderer/js/file-tree.mjs';
 import { createFileEditor } from '../src/renderer/js/file-editor.mjs';
 import { parseDelimited, renderDelimitedTable } from '../src/renderer/js/csv-preview.mjs';
+import { collectConversationImages } from '../src/renderer/js/image-gallery.mjs';
 
 // 1. quota-ui formatQuotaShort
 assert.equal(formatQuotaShort({ authExpired: true }), '账户过期');
@@ -161,6 +162,53 @@ assert.equal(findParentDirPath(sampleTree, 'missing.txt'), undefined);
 
   const emptyHtml = renderDelimitedTable('   \n', { ext: 'csv' });
   assert.ok(emptyHtml.includes('表格为空'));
+}
+
+// 7. image-gallery.mjs conversation image collection
+{
+  const makeImg = ({ src = '', title = '', alt = '', linked = false } = {}) => ({
+    src,
+    title,
+    alt,
+    closest(selector) {
+      if (selector === 'a[href]') return linked ? {} : null;
+      if (selector === '#messages') return messagesRoot;
+      if (selector === '.imgs') return null;
+      return null;
+    },
+  });
+
+  const uImg1 = makeImg({ src: 'data:image/png;base64,AAA', title: '图1' });
+  const uImg2 = makeImg({ src: 'data:image/png;base64,BBB', title: '图2' });
+  const emptyImg = makeImg({ src: '', title: '空图' });
+  const linkedImg = makeImg({ src: 'https://example.com/badge.png', alt: '外链', linked: true });
+  const mdImg = makeImg({ src: 'halo-preview://asset/chart.png', alt: '图表' });
+  const uImg3 = makeImg({ src: 'data:image/png;base64,CCC' });
+
+  const messagesRoot = {
+    querySelectorAll() {
+      return [uImg1, uImg2, emptyImg, linkedImg, mdImg, uImg3];
+    },
+  };
+
+  const fromFirst = collectConversationImages(uImg1, messagesRoot);
+  assert.equal(fromFirst.initialIndex, 0);
+  assert.deepEqual(fromFirst.gallery, [
+    { src: 'data:image/png;base64,AAA', name: '图1' },
+    { src: 'data:image/png;base64,BBB', name: '图2' },
+    { src: 'halo-preview://asset/chart.png', name: '图表' },
+    { src: 'data:image/png;base64,CCC', name: '截图' },
+  ]);
+
+  const fromMd = collectConversationImages(mdImg, messagesRoot);
+  assert.equal(fromMd.initialIndex, 2);
+  assert.equal(fromMd.gallery.length, 4);
+
+  const detached = makeImg({ src: 'data:image/png;base64,DDD', title: '独立图' });
+  detached.closest = () => null;
+  const fromDetached = collectConversationImages(detached, null);
+  assert.equal(fromDetached.initialIndex, 0);
+  assert.deepEqual(fromDetached.gallery, [{ src: 'data:image/png;base64,DDD', name: '独立图' }]);
 }
 
 console.log('PASS renderer extracted modules, csv preview, and file-editor line-number cache');

@@ -1335,32 +1335,133 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .chat-new-session { flex: none; }
 .chat-session-menu {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 35;
-  width: min(300px, calc(100vw - 24px));
-  padding: 6px;
+  width: min(460px, calc(100vw - 20px));
+  padding: 0;
   border: 1px solid var(--hair-2);
   border-radius: 12px;
   background: var(--panel);
   box-shadow: var(--shadow-sm);
-  display: flex; flex-direction: column; gap: 4px;
+  display: flex; flex-direction: column;
 }
 .chat-session-menu::before {
   content: ''; position: absolute; left: 0; right: 0; top: -8px; height: 8px;
 }
 .chat-session-menu[hidden] { display: none; }
+.chat-ws-tabs {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--hair);
+}
+.chat-ws-tab {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 28px; padding: 0 8px;
+  border-radius: 7px;
+  color: var(--txt-dim); font-size: 12px; font-weight: 500;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.chat-ws-tab:hover { background: rgba(var(--ink-rgb), 0.06); color: var(--txt); }
+.chat-ws-tab:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: -2px; }
+.chat-ws-tab.is-active {
+  background: rgba(var(--ink-rgb), 0.09);
+  color: var(--txt);
+}
+.chat-ws-tab .ic { width: 13px; height: 13px; flex: none; opacity: 0.78; }
+.chat-ws-tab.is-active .ic { opacity: 1; }
+.chat-ws-tab-count {
+  font-size: 10.5px; color: var(--txt-faint);
+  font-variant-numeric: tabular-nums;
+}
+.chat-ws-tab.is-active .chat-ws-tab-count { color: var(--txt-dim); }
+.chat-ws-columns {
+  display: grid; grid-template-columns: clamp(132px, 36%, 164px) minmax(0, 1fr);
+  min-height: 210px;
+}
+.chat-ws-targets {
+  display: flex; flex-direction: column; gap: 2px;
+  min-width: 0; padding: 6px;
+  border-right: 1px solid var(--hair);
+  max-height: 310px; overflow-y: auto;
+}
+.chat-ws-target {
+  display: flex; align-items: center; gap: 5px;
+  width: 100%; min-width: 0; padding: 6px;
+  border-radius: 8px; text-align: left;
+  color: var(--txt-dim); font-size: 12px; line-height: 1.35;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.chat-ws-target:hover { background: rgba(var(--ink-rgb), 0.05); color: var(--txt); }
+.chat-ws-target:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: -2px; }
+.chat-ws-target.is-selected {
+  background: rgba(var(--ink-rgb), 0.08);
+  color: var(--txt); font-weight: 500;
+}
+.chat-ws-target.is-missing { opacity: 0.68; }
+.chat-ws-target-icon {
+  display: inline-grid; place-items: center; flex: none;
+  width: 14px; height: 14px; opacity: 0.72;
+}
+.chat-ws-target.is-selected .chat-ws-target-icon { opacity: 0.95; }
+.chat-ws-target-icon .ic { width: 13px; height: 13px; }
+.chat-ws-server-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--txt-faint); opacity: 0.5;
+}
+.chat-ws-server-dot.is-online { background: var(--ok); opacity: 1; }
+.chat-ws-target-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-ws-target-current {
+  width: 5px; height: 5px; border-radius: 50%; flex: none;
+  background: var(--acc);
+}
+.chat-ws-target-count {
+  flex: none; font-size: 10.5px; color: var(--txt-faint);
+  font-variant-numeric: tabular-nums;
+}
+.chat-ws-target-arrow {
+  display: inline-grid; place-items: center;
+  width: 11px; height: 11px; flex: none; opacity: 0.35;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.chat-ws-target-arrow .ic { width: 11px; height: 11px; }
+.chat-ws-target:hover .chat-ws-target-arrow,
+.chat-ws-target.is-selected .chat-ws-target-arrow { opacity: 0.78; transform: translateX(1px); }
+.chat-ws-targets-empty {
+  margin: auto 0; padding: 20px 8px; text-align: center;
+  font-size: 11.5px; color: var(--txt-faint);
+}
+.chat-ws-sessions {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  padding: 6px; gap: 4px;
+  max-height: 310px;
+}
 .chat-session-menu-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  padding: 4px 8px 6px;
+  padding: 3px 6px 6px;
   border-bottom: 1px solid var(--hair);
   font-size: 10.5px; color: var(--txt-faint);
+  flex: none;
 }
 .chat-session-menu-path {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--mono);
 }
+.chat-session-menu-actions {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+}
 .chat-session-menu-count { flex: none; font-variant-numeric: tabular-nums; }
+.chat-session-new-btn {
+  display: inline-grid; place-items: center;
+  width: 22px; height: 22px; border-radius: 6px;
+  color: var(--txt-dim);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.chat-session-new-btn:hover { background: rgba(var(--ink-rgb), 0.08); color: var(--txt); }
+.chat-session-new-btn:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: -1px; }
+.chat-session-new-btn .ic { width: 13px; height: 13px; }
 .chat-session-menu-list {
   display: flex; flex-direction: column; gap: 1px;
-  max-height: 280px; overflow-y: auto;
+  flex: 1; min-height: 0; overflow-y: auto;
 }
 .chat-session-item {
   display: flex; align-items: center; gap: 7px;
@@ -1381,8 +1482,12 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-session-empty {
-  padding: 12px 8px; text-align: center;
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  padding: 24px 12px; text-align: center;
   font-size: 11.5px; color: var(--txt-faint);
+}
+@media (max-width: 340px) {
+  .chat-ws-columns { grid-template-columns: 112px minmax(0, 1fr); }
 }
 .chat-stats {
   display: inline-flex; align-items: center; gap: 7px; flex: none;
@@ -3128,7 +3233,8 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 /* Screenshot previews use the native modal focus trap and restore focus on close. */
 .attach-chip .attach-preview { display: flex; align-items: center; gap: 6px; color: inherit; cursor: zoom-in; }
 .attach-chip .attach-preview:hover { color: var(--txt); }
-.msg .imgs img { cursor: zoom-in; }
+.msg .imgs img, #messages .md img { cursor: zoom-in; }
+#messages .md a[href] img { cursor: pointer; }
 .image-viewer { width: min(1100px, 94vw); max-width: 94vw; height: 90vh; max-height: 90vh; margin: auto; padding: 0; border: 1px solid var(--hair-2); border-radius: 16px; background: var(--panel); color: var(--txt); box-shadow: 0 24px 80px #0006; }
 .image-viewer[open] { display: flex; flex-direction: column; }
 .image-viewer::backdrop { background: #0009; opacity: 0; transition: opacity 160ms ease; }
@@ -3139,7 +3245,23 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .image-viewer header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .image-viewer header button { flex: none; width: 30px; height: 30px; border-radius: 8px; font-size: 22px; }
 .image-viewer header button:hover { background: var(--bg1); }
+.image-viewer-body { position: relative; flex: 1; min-height: 0; display: flex; }
 .image-viewer-stage { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 16px; }
+.image-side-nav {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+  display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--hair-2);
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  color: var(--txt);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 16px #0003;
+  transition: background 0.14s ease, transform 0.14s ease, border-color 0.14s ease;
+}
+.image-side-prev { left: 16px; }
+.image-side-next { right: 16px; }
+.image-side-nav:hover { background: var(--panel); border-color: var(--txt-faint); transform: translateY(-50%) scale(1.05); }
+.image-side-nav[hidden] { display: none; }
+.image-side-nav svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .image-viewer-stage img { display: block; margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; }
 .image-viewer.actual-size .image-viewer-stage img { max-width: none; max-height: none; flex: none; cursor: zoom-out; }
 .image-viewer footer { padding: 10px; text-align: center; font-size: 11px; color: var(--txt-dim); }
@@ -3196,7 +3318,18 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 #authModal .modal-head, #modelModal .modal-head { padding: 22px 24px 16px; flex-wrap: wrap; gap: 14px; }
 #authModal .modal-head h3, #modelModal .modal-head h3 { font-size: 18px; flex-basis: calc(100% - 50px); order: 0; }
 #authModal .modal-x, #modelModal .modal-x { order: 1; }
-#modelSearch, #authSearch { order: 2; flex: 1 0 100%; }
+#authSearch { order: 2; flex: 1 0 100%; }
+.model-search-row { order: 2; flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
+.model-search-row #modelSearch { flex: 1; min-width: 0; }
+.model-refresh-btn { width: 38px; height: 38px; flex: none; border: 1px solid var(--hair); border-radius: 10px; background: var(--bg0); color: var(--txt-dim); }
+.model-refresh-btn .ic { width: 15px; height: 15px; stroke-width: 1.6; transform-origin: center; }
+.model-refresh-btn:hover:not(:disabled) { border-color: var(--hair-2); color: var(--txt); background: var(--panel); }
+.model-refresh-btn.is-spinning { color: var(--txt); cursor: progress; }
+.model-refresh-btn.is-spinning .ic { animation: spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .model-refresh-btn.is-spinning .ic { animation: none; } }
+.model-sync-status { order: 3; flex: 1 0 100%; font-size: 11.5px; line-height: 1.45; color: var(--txt-dim); margin-top: -6px; }
+.model-sync-status.is-warn { color: var(--warn); }
+.model-sync-status.is-err { color: var(--err); }
 #authModal .auth-filters { padding: 12px 24px; gap: 6px; }
 .af-chip { border-radius: 8px; padding: 6px 14px; }
 #authList, #modelList { padding: 10px 16px 20px; min-height: 0; scrollbar-gutter: stable; }

@@ -658,6 +658,7 @@ function bootstrap() {
   });
   handle("halo:compact", (instructions) => bridge.compact(instructions));
   handle("halo:list-models", () => bridge.listModels());
+  handle("halo:refresh-models", (opts) => bridge.refreshModels(opts || {}));
   handle("halo:default-model-get", async () => store.data.defaultModel || "");
   handle("halo:default-model-set", async ({ key }) => {
     store.set("defaultModel", key || "");

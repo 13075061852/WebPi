@@ -12,6 +12,7 @@ import os from "node:os";
 import { serverTools } from './server-tools.mjs';
 import { registerNaiveProvider } from './naive-provider.mjs';
 import { registerStepfunProvider } from './stepfun-provider.mjs';
+import { createDynamicModelManager } from './dynamic-models.mjs';
 import { promoteQueuedMessage, removeQueuedMessage } from './queue-promotion.mjs';
 import { startCompactionQueue } from './compaction-queue.mjs';
 import { OutputRate } from '../shared/output-rate.mjs';
@@ -87,6 +88,21 @@ export class PiBridge {
     this.startingPromise = null;
     // 多账户凭据保管库（可选传入 safeStorage 的 seal/unseal 实现加密落盘）
     this.vault = new HaloAuthVault(undefined, crypto?.seal || null, crypto?.unseal || null);
+    this.dynamicModels = createDynamicModelManager({
+      cacheFile: store?.file ? path.join(path.dirname(store.file), "dynamic-models.json") : null,
+      fetchImpl: opts.fetchImpl || globalThis.fetch,
+      logger: log,
+    });
+  }
+
+  #allModelRuntimes() {
+    const out = [];
+    if (this.modelRuntime) out.push(this.modelRuntime);
+    for (const ctx of this.#pool.values()) {
+      const rt = ctx?.runtime?.services?.modelRuntime;
+      if (rt && !out.includes(rt)) out.push(rt);
+    }
+    return out;
   }
 
   onEvent(emitter) {
@@ -210,6 +226,7 @@ async _doStart() {
       this.modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
       registerNaiveProvider(this.modelRuntime);
       registerStepfunProvider(this.modelRuntime);
+      this.dynamicModels.applyToRuntime(this.modelRuntime);
     }
 
     // 初始会话：恢复本项目 lastSession（若有），否则全新会话
@@ -250,7 +267,12 @@ async _doStart() {
       this.#modelRefreshController = controller;
       const timeout = setTimeout(() => controller.abort(), 12000);
       timeout.unref?.();
-      void Promise.resolve().then(() => runtime.refresh({ allowNetwork: true, signal: controller.signal }))
+      void Promise.resolve()
+        .then(() => runtime.refresh({ allowNetwork: true, signal: controller.signal }).catch(() => {}))
+        .then(() => {
+          if (controller.signal.aborted || this.#disposed || runtime !== this.modelRuntime) return;
+          return this.dynamicModels.refresh(runtime, { signal: controller.signal, runtimes: this.#allModelRuntimes() });
+        })
         .then(() => {
           if (!controller.signal.aborted && !this.#disposed && runtime === this.modelRuntime) this.pushState();
         })
@@ -781,6 +803,7 @@ async _doStart() {
       // as the login/model picker runtime to resolve its stored credentials.
       registerNaiveProvider(services.modelRuntime);
       registerStepfunProvider(services.modelRuntime);
+      this.dynamicModels.applyToRuntime(services.modelRuntime);
       // A fresh Windows computer already has PowerShell; do not require Git
       // Bash just to execute local commands. Preserve explicit user tool choices.
       if (process.platform === 'win32' && services.settingsManager.getDefaultTools() === undefined) {
@@ -871,6 +894,34 @@ async _doStart() {
       out.push({ error: String(e?.message || e) });
     }
     return out;
+  }
+
+  async refreshModels({ providers = null, force = true } = {}) {
+    await loadPi();
+    if (!this.modelRuntime) return { models: [], refreshedProviders: [], addedIds: [], errors: {} };
+    const filter = Array.isArray(providers) && providers.length ? providers : null;
+    if (process.env.PI_OFFLINE === undefined) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      timeout.unref?.();
+      try {
+        await this.modelRuntime.refresh({
+          allowNetwork: true,
+          force: !!force,
+          ...(filter ? { providers: filter } : {}),
+          signal: controller.signal,
+        }).catch(() => {});
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    const discovery = await this.dynamicModels.refresh(this.modelRuntime, {
+      providers: filter,
+      force: !!force,
+      runtimes: this.#allModelRuntimes(),
+    });
+    if (!this.#disposed) this.pushState();
+    return { models: await this.listModels(), ...discovery };
   }
 
   async setModel(provider, id) {
@@ -999,6 +1050,11 @@ async _doStart() {
       log.info(`[auth] done: ${providerId} (${cred?.type || type})`);
       this.emit("pi:event", { event: { type: "auth_event", phase: "done", providerId, credentialType: cred?.type || type } });
       this.pushState();
+      if (process.env.PI_OFFLINE === undefined && !this.#disposed) {
+        void this.dynamicModels.refresh(mr, { providers: [providerId], force: true, runtimes: this.#allModelRuntimes() })
+          .then(() => { if (!this.#disposed) this.pushState(); })
+          .catch(() => {});
+      }
       return { providerId, type: cred?.type || type };
     } catch (e) {
       log.info(`[auth] error: ${providerId} ->`, e?.message || e);
@@ -1098,6 +1154,11 @@ async _doStart() {
     }
     if (quota) this.#cacheLiveQuota(providerId, credential, quota);
     this.pushState();
+    if (process.env.PI_OFFLINE === undefined && !this.#disposed) {
+      void this.dynamicModels.refresh(mr, { providers: [providerId], force: true, runtimes: this.#allModelRuntimes() })
+        .then(() => { if (!this.#disposed) this.pushState(); })
+        .catch(() => {});
+    }
     log.info(`[auth] account switched: ${providerId} -> ${entry.label}`);
     return { providerId, accountId, label: entry.label, quota };
   }

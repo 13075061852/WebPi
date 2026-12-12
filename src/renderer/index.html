@@ -184,7 +184,7 @@
               <span class="chat-ws-name" id="chatProjectName"></span>
               <svg viewBox="0 0 16 16" class="ic chat-ws-chev" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
             </button>
-            <div id="chatSessionMenu" class="chat-session-menu" role="menu" aria-label="当前项目对话" hidden></div>
+            <div id="chatSessionMenu" class="chat-session-menu" role="menu" aria-label="切换工作区与对话" hidden></div>
           </div>
           <button id="btnChatNewSession" class="pv-action chat-new-session" type="button" title="在当前项目新建对话" aria-label="在当前项目新建对话">
             <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg>
@@ -282,7 +282,11 @@
   <div class="modal-panel">
     <div class="modal-head">
       <h3>选择模型</h3>
-      <input id="modelSearch" type="text" placeholder="搜索模型…" />
+      <div class="model-search-row">
+        <input id="modelSearch" type="text" placeholder="搜索模型…" />
+        <button id="modelRefresh" class="mini-icon model-refresh-btn" type="button" title="从已登录供应商实时同步最新模型" aria-label="刷新模型列表"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4.3 10a8 8 0 0 1 14.3-2.5"/><path d="M18.6 3.5v4h-4"/><path d="M19.7 14a8 8 0 0 1-14.3 2.5"/><path d="M5.4 20.5v-4h4"/></svg></button>
+      </div>
+      <div id="modelSyncStatus" class="model-sync-status" role="status" aria-live="polite" hidden></div>
       <button class="modal-x" data-close>&times;</button>
     </div>
     <div id="modelList" class="modal-body"></div>
@@ -544,7 +548,7 @@
           </div>
         </div>
       </div>
-      <div class="set-pane" id="setPane-login"><div class="settings-title"><h3>模型登录</h3></div>
+      <div class="set-pane" id="setPane-login"><div class="settings-title"><h3>模型登录</h3><button id="defModelRefresh" type="button" class="mini-btn" title="从已登录供应商实时同步最新模型">刷新模型</button></div>
         <div class="set-body">
           <div class="set-sec">
             <div id="defModelList" class="pkg-list"><button id="settingsAuth" class="mini-btn">管理登录账号 ↗</button></div>

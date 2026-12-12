@@ -44,6 +44,8 @@ import { FOLDER_IC, createFileTree } from './file-tree.mjs';
 import { createAuthModal } from './auth-modal.mjs';
 import { createSettingsModels } from './settings-models.mjs';
 import { createUsagePanel } from './usage-panel.mjs';
+import { WORKSPACE_CATEGORIES, buildWorkspaceSwitcherData, resolveSwitcherSelection } from './workspace-switcher.mjs';
+import { collectConversationImages } from './image-gallery.mjs';
 /* ============================================================
    Pi Halo — app orchestration (v2, hardened)
    Maps pi SDK session events onto the celestial UI.
@@ -67,6 +69,7 @@ let digitalHuman;
 let gitRepositoriesUI;
 let projectRows = [];
 let repoProjects = [];
+let serverItems = [];
 let serverConversations = [];
 
 /* ---- 渲染层常量（与主进程 LIMITS 对应，收敛魔法数字） ---- */
@@ -159,6 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
       videoSettings = initVideoSettings({ onSaved: () => void loadVideoBalance() });
       void loadVideoBalance();
       updateAuthSummary();
+      void gitRepositoriesUI?.loadLocal?.().catch(() => {});
     };
     if (window.requestIdleCallback) window.requestIdleCallback(background, { timeout: 2000 });
     else setTimeout(background, 0);
@@ -361,6 +365,7 @@ const portKey = serverPortKey;
 const {
   updatePortSelection,
   refreshServers,
+  connectServer,
   startNewServerSession,
   closeServerMenus,
   initServerUI,
@@ -374,7 +379,11 @@ const {
   restoreHistory, loadSessions, removeWorkspaceItem, setConversationWaiting,
   clearChat, loadQuota, finishSessionSwitch, openSession, requestDeleteSession,
   conversationActions, syncSessionDeleteControls,
-  onServersRefreshed: (conversations = []) => { serverConversations = conversations; syncWorkspaceLabel(); },
+  onServersRefreshed: (conversations = [], items = []) => {
+    serverConversations = conversations;
+    if (Array.isArray(items)) serverItems = items;
+    syncWorkspaceLabel();
+  },
   stateRef: {
     getBrowsingServerId: () => browsingServerId,
     setBrowsingServerId: (v) => { browsingServerId = v; },
@@ -391,8 +400,9 @@ function resolveWorkspaceInfo(st = S.state) {
   if (!st) return { name: "", folder: "", kind: "project" };
   const folder = st.cwd ? (st.cwd.split(/[\\/]/).filter(Boolean).pop() || st.cwd) : "";
   if (st.serverId) {
-    const serverEl = document.querySelector(`.server-group[data-server-id="${CSS.escape(st.serverId)}"] .server-group-toggle span`);
-    return { name: serverEl?.textContent || st.projectName || folder, folder: "", kind: "server" };
+    const serverName = serverItems.find(s => s.id === st.serverId)?.name
+      || document.querySelector(`.server-group[data-server-id="${CSS.escape(st.serverId)}"] .server-group-toggle span`)?.textContent;
+    return { name: serverName || st.projectName || folder, folder: "", kind: "server" };
   }
   if (st.cwd) {
     const key = normPath(st.cwd);
@@ -404,26 +414,40 @@ function resolveWorkspaceInfo(st = S.state) {
   return { name: st.projectName || folder, folder, kind: "project" };
 }
 
-function currentWorkspaceSessions(st = S.state) {
-  if (!st) return [];
-  if (st.serverId) {
-    return serverConversations.filter(c => c.serverId === st.serverId && sessionNotDeleted(c));
-  }
-  if (st.cwd) {
-    const key = normPath(st.cwd);
-    const project = projectRows.find(item => normPath(item.cwd) === key);
-    const rows = project?.sessions?.length ? project.sessions : (S.sessions || []);
-    return rows.filter(sessionNotDeleted);
-  }
-  return (S.sessions || []).filter(sessionNotDeleted);
-}
+const WS_CATEGORY_ICONS = {
+  project: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+  server: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>',
+  repo: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8v2a5 5 0 0 1-5 5H6"/></svg>',
+};
+
+const WS_EMPTY_LABELS = {
+  project: "暂无项目",
+  server: "暂无服务器",
+  repo: "暂无本地仓库",
+};
 
 let chatSessionMenuCloseTimer = null;
+let chatMenuState = { category: null, targetKey: null };
+
+function positionChatSessionMenu() {
+  const menu = $("#chatSessionMenu");
+  if (!menu || menu.hidden) return;
+  menu.style.left = "";
+  const rect = menu.getBoundingClientRect();
+  const overflow = rect.right - (window.innerWidth - 12);
+  if (overflow > 0) {
+    menu.style.left = `${-Math.min(overflow, Math.max(0, rect.left - 12))}px`;
+  }
+}
+
 function closeChatSessionMenu(immediate = false) {
   clearTimeout(chatSessionMenuCloseTimer);
   const hide = () => {
     const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
-    if (menu) menu.hidden = true;
+    if (menu) {
+      menu.hidden = true;
+      menu.style.left = "";
+    }
     btn?.setAttribute("aria-expanded", "false");
     wrap?.classList.remove("is-open");
   };
@@ -431,95 +455,312 @@ function closeChatSessionMenu(immediate = false) {
   else chatSessionMenuCloseTimer = setTimeout(hide, 160);
 }
 
+async function startNewInTarget(target) {
+  closeChatSessionMenu(true);
+  if (!target || target.missing) {
+    if (target?.missing) toast("项目目录不存在，可能已被移动或删除", "err");
+    return;
+  }
+  if (target.category === "server") {
+    if (!target.connected && !(target.sessions?.length)) {
+      await connectServer(target.server);
+    } else {
+      await startNewServerSession(target.id);
+    }
+    return;
+  }
+  const isRegistered = projectRows.some(p => normPath(p.cwd) === normPath(target.cwd));
+  if (target.category === "repo" && !isRegistered && !(target.sessions?.length)) {
+    await openGitProject(target.cwd);
+    return;
+  }
+  collapsedProjects.delete(normPath(target.cwd));
+  saveProjectFolds();
+  await newSession(target.cwd);
+  await loadProjects();
+  $("#input").focus();
+}
+
+async function enterTargetWorkspace(target) {
+  closeChatSessionMenu(true);
+  if (!target || S.switchingSession) return;
+  if (target.missing) {
+    toast("项目目录不存在，可能已被移动或删除", "err");
+    return;
+  }
+  if (target.category === "server") {
+    await connectServer(target.server);
+    return;
+  }
+  if (target.category === "repo") {
+    await openGitProject(target.cwd);
+    return;
+  }
+  if (S.state?.serverId || normPath(S.state?.cwd) !== normPath(target.cwd)) {
+    await switchProject(target.cwd);
+  }
+}
+
 function renderChatSessionMenu() {
   const menu = $("#chatSessionMenu");
   if (!menu) return;
   const st = S.state;
-  const { name, kind } = resolveWorkspaceInfo(st);
-  const sessions = currentWorkspaceSessions(st);
+  const data = buildWorkspaceSwitcherData({
+    state: st,
+    projectRows,
+    repoProjects,
+    serverItems,
+    serverConversations,
+    sessions: S.sessions || [],
+    normPath,
+    sessionNotDeleted,
+  });
+  const { category, items, selectedTarget, sessions } = resolveSwitcherSelection({
+    data,
+    category: chatMenuState.category,
+    targetKey: chatMenuState.targetKey,
+  });
+  chatMenuState = { category, targetKey: selectedTarget?.key || null };
+
   const curFile = normPath(st?.sessionFile || "");
   menu.replaceChildren();
+
+  // 第一层：分类切换（项目 / 服务器 / 仓库）
+  const tabs = document.createElement("div");
+  tabs.className = "chat-ws-tabs";
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "工作区分类");
+  for (const cat of WORKSPACE_CATEGORIES) {
+    const count = data.categories[cat.id]?.length || 0;
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "chat-ws-tab" + (cat.id === category ? " is-active" : "");
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(cat.id === category));
+    tab.dataset.category = cat.id;
+    tab.innerHTML = WS_CATEGORY_ICONS[cat.id] || "";
+    const labelEl = document.createElement("span");
+    labelEl.textContent = cat.label;
+    tab.append(labelEl);
+    if (count > 0) {
+      const countEl = document.createElement("span");
+      countEl.className = "chat-ws-tab-count";
+      countEl.textContent = String(count);
+      tab.append(countEl);
+    }
+    tab.addEventListener("click", () => {
+      chatMenuState = { category: cat.id, targetKey: null };
+      renderChatSessionMenu();
+      if (cat.id === "repo" && !repoProjects.length) void gitRepositoriesUI?.loadLocal?.();
+      if (cat.id === "server" && !serverItems.length) void refreshServers();
+    });
+    tabs.append(tab);
+  }
+  menu.append(tabs);
+
+  // 第二层 + 第三层分栏
+  const columns = document.createElement("div");
+  columns.className = "chat-ws-columns";
+
+  // 第二层：当前分类下的工作区列表
+  const targetsCol = document.createElement("div");
+  targetsCol.className = "chat-ws-targets";
+  targetsCol.setAttribute("role", "listbox");
+  targetsCol.setAttribute("aria-label", "选择工作区");
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "chat-ws-targets-empty";
+    empty.textContent = WS_EMPTY_LABELS[category] || "暂无内容";
+    targetsCol.append(empty);
+  } else {
+    for (const item of items) {
+      const selected = selectedTarget?.key === item.key;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-ws-target"
+        + (selected ? " is-selected" : "")
+        + (item.active ? " is-current" : "")
+        + (item.missing ? " is-missing" : "");
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(selected));
+      btn.dataset.targetKey = item.key;
+      btn.title = `${item.subtitle || item.name}\n双击直接进入此工作区`;
+
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "chat-ws-target-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      if (item.category === "server") {
+        const dot = document.createElement("i");
+        dot.className = "chat-ws-server-dot" + (item.connected ? " is-online" : "");
+        iconWrap.append(dot);
+      } else {
+        iconWrap.innerHTML = WS_CATEGORY_ICONS[item.category] || "";
+      }
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "chat-ws-target-name";
+      nameEl.textContent = item.name;
+      btn.append(iconWrap, nameEl);
+
+      if (item.active) {
+        const curDot = document.createElement("i");
+        curDot.className = "chat-ws-target-current";
+        curDot.title = "当前工作区";
+        curDot.setAttribute("aria-hidden", "true");
+        btn.append(curDot);
+      }
+
+      if (item.missing || item.sessions.length > 0) {
+        const badge = document.createElement("span");
+        badge.className = "chat-ws-target-count";
+        badge.textContent = item.missing ? "缺失" : String(item.sessions.length);
+        btn.append(badge);
+      }
+
+      const arrow = document.createElement("span");
+      arrow.className = "chat-ws-target-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m6 4 4 4-4 4"/></svg>';
+      btn.append(arrow);
+
+      btn.addEventListener("click", () => {
+        chatMenuState.targetKey = item.key;
+        renderChatSessionMenu();
+      });
+      btn.addEventListener("dblclick", () => void enterTargetWorkspace(item));
+      targetsCol.append(btn);
+    }
+  }
+  columns.append(targetsCol);
+
+  // 第三层：所选工作区下的对话/文件列表
+  const sessionsCol = document.createElement("div");
+  sessionsCol.className = "chat-ws-sessions";
 
   const head = document.createElement("div");
   head.className = "chat-session-menu-head";
   const pathText = document.createElement("span");
   pathText.className = "chat-session-menu-path";
-  pathText.textContent = kind === "server" ? `${name} · 服务器对话` : (st?.cwd || name);
+  pathText.textContent = selectedTarget ? selectedTarget.subtitle : (WS_EMPTY_LABELS[category] || "");
   pathText.title = pathText.textContent;
   head.append(pathText);
-  if (sessions.length) {
+
+  const actions = document.createElement("span");
+  actions.className = "chat-session-menu-actions";
+  if (selectedTarget) {
     const count = document.createElement("span");
     count.className = "chat-session-menu-count";
     count.textContent = `${sessions.length} 条`;
-    head.append(count);
-  }
-  menu.append(head);
+    actions.append(count);
 
-  if (!sessions.length) {
+    if (!selectedTarget.missing) {
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "chat-session-new-btn";
+      addBtn.title = `在「${selectedTarget.name}」新建对话`;
+      addBtn.setAttribute("aria-label", addBtn.title);
+      addBtn.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg>';
+      addBtn.addEventListener("click", () => void startNewInTarget(selectedTarget));
+      actions.append(addBtn);
+    }
+  }
+  head.append(actions);
+  sessionsCol.append(head);
+
+  if (!selectedTarget) {
     const empty = document.createElement("div");
     empty.className = "chat-session-empty";
-    empty.textContent = "当前目录暂无其他对话";
-    menu.append(empty);
-    return;
-  }
-
-  const list = document.createElement("div");
-  list.className = "chat-session-menu-list";
-  for (const session of sessions) {
-    const active = curFile && normPath(session.file) === curFile;
-    const item = document.createElement("button");
-    item.type = "button";
-    item.role = "menuitem";
-    item.className = "chat-session-item" + (active ? " is-active" : "");
-    item.dataset.conversationFile = session.file || "";
-    const label = session.name || "新会话";
-    item.title = session.running ? `${label} · 正在执行` : label;
-
-    const status = document.createElement("span");
-    status.className = "chat-session-item-status";
-    status.setAttribute("aria-hidden", "true");
-    if (session.running) {
-      const spin = document.createElement("i");
-      spin.className = "conversation-spinner";
-      status.append(spin);
-    } else if (active) {
-      status.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m3.5 8.5 3 3 6-6.5"/></svg>';
+    empty.textContent = category === "server"
+      ? "可在左侧「服务器」中添加并连接主机"
+      : category === "repo"
+        ? "可在左侧「仓库」中克隆或新建本地仓库"
+        : "可在左侧「项目」中点击「＋ 添加」导入文件夹";
+    sessionsCol.append(empty);
+  } else if (!sessions.length) {
+    const empty = document.createElement("div");
+    empty.className = "chat-session-empty";
+    if (selectedTarget.missing) {
+      empty.textContent = "原目录不存在，可能已被移动或删除";
+    } else {
+      const label = document.createElement("span");
+      label.textContent = "暂无对话";
+      const startBtn = document.createElement("button");
+      startBtn.type = "button";
+      startBtn.className = "mini-btn";
+      startBtn.textContent = selectedTarget.category === "server" && !selectedTarget.connected
+        ? "连接并进入"
+        : "新建对话";
+      startBtn.addEventListener("click", () => void startNewInTarget(selectedTarget));
+      empty.append(label, startBtn);
     }
+    sessionsCol.append(empty);
+  } else {
+    const list = document.createElement("div");
+    list.className = "chat-session-menu-list";
+    for (const session of sessions) {
+      const active = curFile && normPath(session.file) === curFile;
+      const item = document.createElement("button");
+      item.type = "button";
+      item.role = "menuitem";
+      item.className = "chat-session-item" + (active ? " is-active" : "");
+      item.dataset.conversationFile = session.file || "";
+      const label = session.name || "新会话";
+      item.title = session.running ? `${label} · 正在执行` : label;
 
-    const text = document.createElement("span");
-    text.className = "chat-session-item-name";
-    text.textContent = label;
-    item.append(status, text);
-
-    item.addEventListener("click", async () => {
-      closeChatSessionMenu(true);
-      if (active) return;
-      if (st?.serverId) {
-        browsingServerId = st.serverId;
-        await openSession(session.file);
-        void refreshServers();
-      } else {
-        await openSession(session.file);
-        void loadProjects();
+      const status = document.createElement("span");
+      status.className = "chat-session-item-status";
+      status.setAttribute("aria-hidden", "true");
+      if (session.running) {
+        const spin = document.createElement("i");
+        spin.className = "conversation-spinner";
+        status.append(spin);
+      } else if (active) {
+        status.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m3.5 8.5 3 3 6-6.5"/></svg>';
       }
-    });
-    list.append(item);
+
+      const text = document.createElement("span");
+      text.className = "chat-session-item-name";
+      text.textContent = label;
+      item.append(status, text);
+
+      item.addEventListener("click", async () => {
+        closeChatSessionMenu(true);
+        if (active) return;
+        if (selectedTarget.category === "server") {
+          browsingServerId = selectedTarget.id;
+          await openSession(session.file);
+          void refreshServers();
+        } else {
+          await openSession(session.file);
+          void loadProjects();
+        }
+      });
+      list.append(item);
+    }
+    sessionsCol.append(list);
   }
-  menu.append(list);
+
+  columns.append(sessionsCol);
+  menu.append(columns);
+  if (!menu.hidden) positionChatSessionMenu();
 }
 
 let lastChatMenuRefresh = 0;
 function openChatSessionMenu() {
   clearTimeout(chatSessionMenuCloseTimer);
-  renderChatSessionMenu();
   const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
+  const wasHidden = !menu || menu.hidden;
+  if (wasHidden) chatMenuState = { category: null, targetKey: null };
   if (menu) menu.hidden = false;
   btn?.setAttribute("aria-expanded", "true");
   wrap?.classList.add("is-open");
+  renderChatSessionMenu();
   if (Date.now() - lastChatMenuRefresh > 2000) {
     lastChatMenuRefresh = Date.now();
-    if (S.state?.serverId) void refreshServers();
-    else void loadSessions();
+    void loadProjects();
+    void refreshServers();
+    void gitRepositoriesUI?.loadLocal?.();
+    if (!S.state?.serverId) void loadSessions();
   }
 }
 
@@ -2087,8 +2328,8 @@ function renderUserMsg(text, images) {
   }
   $$(".imgs img", wrap).forEach((img) => {
     img.tabIndex = 0; img.setAttribute("role", "button"); img.setAttribute("aria-label", "放大查看截图");
-    img.addEventListener("click", () => openImagePreview(img.src, img.title));
-    img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openImagePreview(img.src, img.title); } });
+    img.addEventListener("click", () => openConversationImagePreview(img));
+    img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openConversationImagePreview(img); } });
   });
   (S.historyHost || $("#messages")).appendChild(wrap);
   scrollDown(true);
@@ -2579,14 +2820,80 @@ async function loadResources() {
 }
 
 /* ---- models ---- */
+let modelsRefreshing = false;
 async function loadModels() {
   const [r, dr] = await Promise.all([window.halo.listModels(), window.halo.defaultModelGet().catch(() => ({}))]);
   S.models = (r?.data || []).filter((m) => !m.error);
   S.defaultModel = dr?.data || "";
-  renderModelList("");
+  renderModelList($("#modelSearch")?.value || "");
   for (const label of $$('.turn-cost')) {
     const cost = label.closest('.turn')?.__turnCost;
     if (cost) { const value = cost.format(S.state?.billingFx, S.models); label.textContent = value.text; label.title = value.title; }
+  }
+}
+function setModelSyncStatus(text, tone = "") {
+  const el = $("#modelSyncStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("is-warn", tone === "warn");
+  el.classList.toggle("is-err", tone === "err");
+  el.hidden = !text;
+}
+async function refreshModelsList({ force = true, silent = false } = {}) {
+  if (modelsRefreshing || typeof window.halo.refreshModels !== "function") return;
+  modelsRefreshing = true;
+  const btn = $("#modelRefresh");
+  if (btn && !silent) {
+    btn.disabled = true;
+    btn.classList.add("is-spinning");
+    setModelSyncStatus("正在从已登录供应商同步最新模型…");
+  }
+  try {
+    const r = await window.halo.refreshModels({ force });
+    if (!r?.ok) {
+      const msg = `刷新模型失败：${r?.error || ""}`;
+      if (!silent) { setModelSyncStatus(msg, "err"); toast(msg, "err"); }
+      return;
+    }
+    const payload = r.data || {};
+    if (Array.isArray(payload.models)) {
+      const prevIds = new Set(S.models.map((m) => `${m.provider}/${m.id}`));
+      S.models = payload.models.filter((m) => !m.error);
+      const changed = S.models.length !== prevIds.size || S.models.some((m) => !prevIds.has(`${m.provider}/${m.id}`));
+      if (!silent || changed) {
+        renderModelList($("#modelSearch")?.value || "");
+        if ($("#setPane-login")?.classList.contains("active")) void loadDefaultModels();
+      }
+    }
+    if (!silent) {
+      const added = Array.isArray(payload.addedIds) ? payload.addedIds : [];
+      const refreshed = Array.isArray(payload.refreshedProviders) ? payload.refreshedProviders : [];
+      const errorEntries = Object.entries(payload.errors || {});
+      const parts = [];
+      if (added.length) {
+        const preview = added.slice(0, 3).map((x) => x.split("/").slice(1).join("/")).join("、");
+        parts.push(`新增 ${added.length} 个模型：${preview}${added.length > 3 ? " 等" : ""}`);
+      } else if (refreshed.length) {
+        parts.push(`已同步 ${refreshed.join("、")}（已是最新）`);
+      }
+      if (errorEntries.length) {
+        const errSummary = errorEntries.map(([p, msg]) => `${p}：${msg}`).join("；");
+        parts.push(errSummary);
+        const full = parts.join("；");
+        setModelSyncStatus(full, "warn");
+        toast(errSummary, "warn");
+      } else {
+        const full = parts.join("；") || "模型列表已是最新";
+        setModelSyncStatus(full);
+        toast(full, "ok");
+      }
+    }
+  } catch (error) {
+    const msg = `刷新模型失败：${error?.message || error}`;
+    if (!silent) { setModelSyncStatus(msg, "err"); toast(msg, "err"); }
+  } finally {
+    modelsRefreshing = false;
+    if (btn) { btn.disabled = false; btn.classList.remove("is-spinning"); }
   }
 }
 function renderModelList(q) {
@@ -2715,7 +3022,7 @@ function wireUI() {
     if (b.dataset.pane === "video") void videoSettings?.refresh();
     if (b.dataset.pane === 'digital-human') void getDigitalHuman().openProfile();
     if (b.dataset.pane === 'pkgs') { S.pkgLoaded = true; if (S.pkgType !== 'builtin') loadInstalled(); syncPkgTab(); }
-    if (b.dataset.pane === "login") void loadDefaultModels();
+    if (b.dataset.pane === "login") void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   }));
   $("#usageRange").addEventListener("click", (e) => {
     const b = e.target.closest("[data-d]");
@@ -2763,6 +3070,21 @@ function wireUI() {
   });
 
   $("#modelSearch").addEventListener("input", (e) => renderModelList(e.target.value));
+  $("#modelRefresh")?.addEventListener("click", () => void refreshModelsList({ force: true, silent: false }));
+  $("#defModelRefresh")?.addEventListener("click", async () => {
+    const btn = $("#defModelRefresh");
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = "同步中…";
+    try {
+      await refreshModelsList({ force: true, silent: false });
+      await loadDefaultModels();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  });
 
   // attachments & project
   const DIGITAL_HUMAN_VISIBLE_KEY = 'halo.showDigitalHuman';
@@ -2788,6 +3110,11 @@ function wireUI() {
   $("#projAdd").addEventListener("click", pickProject);
 
   // chat header
+  $("#messages")?.addEventListener("click", (e) => {
+    const img = e.target?.closest?.(".md img");
+    if (!img || !img.src || img.closest("a[href]")) return;
+    openConversationImagePreview(img);
+  });
   const wsWrap = $("#chatWorkspaceWrap"), wsBtn = $("#chatWorkspace"), wsMenu = $("#chatSessionMenu");
   if (wsWrap && wsBtn && wsMenu) {
     wsWrap.addEventListener("pointerenter", openChatSessionMenu);
@@ -2804,6 +3131,9 @@ function wireUI() {
         closeChatSessionMenu(true);
         wsBtn.focus();
       }
+    });
+    window.addEventListener("resize", () => {
+      if (!wsMenu.hidden) positionChatSessionMenu();
     });
   }
   $("#btnChatNewSession")?.addEventListener("click", async () => {
@@ -3606,36 +3936,53 @@ function downscaleImage(b64, srcMime, maxSide, quality) {
   });
 }
 
+function openConversationImagePreview(img) {
+  if (!img?.src) return;
+  const { gallery, initialIndex } = collectConversationImages(img, $("#messages"));
+  if (!gallery.length) return;
+  const current = gallery[initialIndex] || gallery[0];
+  openImagePreview(current.src, current.name, gallery, initialIndex);
+}
+
 function openImagePreview(src, name = "截图", gallery = [{ src, name }], initialIndex = 0) {
-  let index = initialIndex;
+  const items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
+  let index = Math.max(0, Math.min(items.length - 1, Number(initialIndex) || 0));
   const dialog = document.createElement("dialog");
   dialog.className = "image-viewer";
   dialog.setAttribute("aria-label", "截图预览");
-  dialog.innerHTML = '<header><span></span><button type="button" autofocus aria-label="关闭预览">×</button></header><div class="image-viewer-stage"><img alt="" /></div><footer><button class="image-prev" type="button" aria-label="上一张"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><span class="image-counter" aria-live="polite"></span><button class="image-next" type="button" aria-label="下一张"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></footer>';
+  dialog.innerHTML = '<header><span></span><button type="button" autofocus aria-label="关闭预览">×</button></header><div class="image-viewer-body"><div class="image-viewer-stage"><img alt="" /></div><button class="image-side-nav image-side-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><button class="image-side-nav image-side-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></div><footer><button class="image-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><span class="image-counter" aria-live="polite"></span><button class="image-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></footer>';
   $("header span", dialog).textContent = name || "截图";
   const image = $("img", dialog);
   const show = (next) => {
-    index = (next + gallery.length) % gallery.length;
-    const item = gallery[index];
+    index = (next + items.length) % items.length;
+    const item = items[index];
     image.src = item.src;
     image.alt = item.name || "截图";
     $("header span", dialog).textContent = item.name || "截图";
-    $(".image-counter", dialog).textContent = (index + 1) + " / " + gallery.length;
+    $(".image-counter", dialog).textContent = (index + 1) + " / " + items.length;
     dialog.classList.remove("actual-size");
     $(".image-viewer-stage", dialog).scrollTo(0, 0);
   };
   $(".image-prev", dialog).addEventListener("click", () => show(index - 1));
   $(".image-next", dialog).addEventListener("click", () => show(index + 1));
-  $(".image-prev", dialog).disabled = $(".image-next", dialog).disabled = gallery.length < 2;
+  $(".image-side-prev", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index - 1); });
+  $(".image-side-next", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index + 1); });
+  const single = items.length < 2;
+  $(".image-prev", dialog).disabled = $(".image-next", dialog).disabled = single;
+  $(".image-side-prev", dialog).hidden = $(".image-side-next", dialog).hidden = single;
   show(index);
   image.addEventListener("click", () => dialog.classList.toggle("actual-size"));
   const closeImagePreview = () => modalMotion.close(dialog);
-  $("button", dialog).addEventListener("click", closeImagePreview);
-  dialog.addEventListener("click", (e) => { if (e.target === dialog || e.target.classList.contains("image-viewer-stage")) closeImagePreview(); });
+  $("header button", dialog).addEventListener("click", closeImagePreview);
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog || e.target.classList.contains("image-viewer-stage") || e.target.classList.contains("image-viewer-body")) {
+      closeImagePreview();
+    }
+  });
   dialog.addEventListener('cancel', e => { e.preventDefault(); closeImagePreview(); });
   dialog.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeImagePreview(); }
-    if (["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
+    if (items.length >= 2 && ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
       e.preventDefault(); e.stopPropagation();
       show(index + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1));
     }
@@ -4061,7 +4408,7 @@ $('#conversationRenameForm').addEventListener('submit', async event => {
 function openModal(id) {
   const m = document.getElementById(id);
   modalMotion.open(m);
-  if (id === "modelModal") { $("#modelSearch").value = ""; loadModels(); }
+  if (id === "modelModal") { $("#modelSearch").value = ""; setModelSyncStatus(""); void loadModels().then(() => refreshModelsList({ force: false, silent: true })); }
 }
 function closeModal(m) {
   const el = m || $(".modal.show");
@@ -4180,7 +4527,7 @@ function openSettings(pane) {
   if ($("#setPane-proxy").classList.contains("active")) void proxySettings?.refresh();
   if ($("#setPane-video").classList.contains("active")) void videoSettings?.refresh();
   if ($('#setPane-digital-human').classList.contains('active')) void getDigitalHuman().openProfile();
-  if ($("#setPane-login").classList.contains("active")) void loadDefaultModels();
+  if ($("#setPane-login").classList.contains("active")) void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   if ($('#setPane-pkgs').classList.contains('active')) {
     S.pkgLoaded = true;
     if (S.pkgType !== 'builtin') loadInstalled(); // 内置列表不访问市场
