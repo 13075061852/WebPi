@@ -4,7 +4,8 @@ const { pathToFileURL } = require('node:url');
 const JSZip = require('jszip');
 // Restrict the optional image-size decoder to standard document image types.
 const imageSize = require('image-size');
-imageSize.disableTypes(imageSize.types.filter(type => !['png','jpg','gif','svg','webp','bmp'].includes(type))); 
+const decoderTypes = /** @type {Parameters<typeof imageSize.disableTypes>[0]} */ (imageSize.types);
+imageSize.disableTypes(decoderTypes.filter(type => !['png','jpg','gif','svg','webp','bmp'].includes(type)));
 const { XMLValidator } = require('fast-xml-parser');
 const LIMIT = 64 * 1024 * 1024;
 const fontPaths = [process.env.HALO_DOCUMENT_FONT, 'C:/Windows/Fonts/simhei.ttf', '/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf'].filter(Boolean);
@@ -24,6 +25,8 @@ async function inspect(file) {
   if (!zip.file('[Content_Types].xml') || !zip.file(expected)) throw Error('文件不是有效的 Office 文档');
   let text = '', expanded = 0;
   for (const name of names.filter(n => /\.xml$/.test(n))) {
+    // JSZip exposes the original inflated size on the compressed entry.
+    /** @type {import('jszip').JSZipObject & {_data?:{uncompressedSize:number}}} */
     const entry = zip.files[name];
     if (entry._data?.uncompressedSize > LIMIT) throw Error('文档 XML 过大');
     const xml = await entry.async('string'); expanded += Buffer.byteLength(xml);
@@ -35,12 +38,18 @@ async function inspect(file) {
   const report = {file, type:ext.slice(1),bytes:data.length,validation:'structure',visualChecked:false,text:text.slice(0,12000)};
   if (ext === '.pptx') report.slides = names.filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n)).length;
   if (ext === '.xlsx') {
-    const book = new (require('exceljs').Workbook)(); await book.xlsx.load(data);
+    const { Workbook, ValueType } = require('exceljs');
+    const book = new Workbook();
+    await book.xlsx.load(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
     const formulaWarnings = [];
     report.sheets = book.worksheets.map(sheet => {
       sheet.eachRow(row => row.eachCell(cell => {
-        if (cell.type === 6 && cell.value.result === undefined) formulaWarnings.push(sheet.name + '!' + cell.address + ': formula has no cached result');
-        if (cell.value?.error) formulaWarnings.push(sheet.name + '!' + cell.address + ': ' + cell.value.error);
+        // ExcelJS omits falsy results from cell.value. The result getter keeps
+        // 0 and false, and exposes cached formula errors as { error: ... }.
+        const isFormula = cell.type === ValueType.Formula;
+        const value = isFormula ? cell.result : cell.value;
+        if (isFormula && value === undefined) formulaWarnings.push(sheet.name + '!' + cell.address + ': formula has no cached result');
+        if (value && typeof value === 'object' && 'error' in value && value.error) formulaWarnings.push(sheet.name + '!' + cell.address + ': ' + value.error);
       }));
       return {name:sheet.name,rows:sheet.rowCount,columns:sheet.columnCount};
     });

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
@@ -21,8 +22,10 @@ function pngIcon(png) {
 // title bar has a custom PNG. Keep the developer executable beside electron.exe
 // so Chromium finds the same DLLs and resources. node_modules is ignored by Git.
 export async function devElectronExecutable(root) {
-  const electronDir = path.join(root, 'node_modules', 'electron', 'dist');
-  const source = path.join(electronDir, 'electron.exe');
+  // Resolve through Electron's Node entry so a clean checkout gets the matching
+  // binary before we copy it. The npm package can be present without dist/.
+  const source = createRequire(path.resolve(root, 'package.json'))('electron');
+  const electronDir = path.dirname(source);
   const icon = path.join(root, 'assets', 'icon-rounded.png');
   const rcedit = path.join(root, 'node_modules', 'electron-winstaller', 'vendor', 'rcedit.exe');
   for (const file of [source, icon, rcedit]) if (!fs.existsSync(file)) throw Error(`开发版图标所需文件缺失：${file}`);

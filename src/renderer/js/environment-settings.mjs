@@ -1,5 +1,6 @@
 import { initGitHubSettings } from './github-settings.mjs';
 import { initCloudflareSettings } from './cloudflare-settings.mjs';
+import { redactDiagnostics } from '../../shared/environment-diagnostics.mjs';
 const TOOL_INFO = [
   { id: "python", name: "Python" },
   { id: "node", name: "Node.js" },
@@ -7,31 +8,43 @@ const TOOL_INFO = [
 ];
 const ACTIVE_STATES = new Set(["queued", "checking", "installing", "downloading", "detecting", "verifying"]);
 const ERROR_STATES = new Set(["error", "failed"]);
-const redactDiagnostics = value => String(value)
-  .replace(/\b((?:https?|socks5h?):\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-  .replace(/\b((?:proxy-)?authorization\s*[:=]\s*)(?:basic|bearer)\s+\S+/gi, '$1[redacted]');
+const REPAIR_LABELS = {
+  running: '正在检测环境…', skipped: 'Python、Node.js、Git 均已就绪，无需修复',
+  success: '复检通过，Python、Node.js、Git 均已就绪', partial: '复检仍有未解决项',
+  failed: 'AI 修复失败', cancelled: '已停止 AI 修复', blocked: '当前无法进行 AI 修复',
+};
+const LOCAL_REPAIR = -1;
+/** @param {EnvironmentTool[]} detected */
+const missingTools = detected => TOOL_INFO.filter(({ id }) => !detected.find(tool => tool.id === id)?.installed);
 
 /** Own the environment pane without mixing its asynchronous state with chat state. */
 export function initEnvironmentSettings({ root = document, api = window.halo } = {}) {
+  /** @returns {HTMLElement} */
   const get = (id) => root.querySelector(`#${id}`);
+  /** @returns {HTMLButtonElement} */
+  const button = (id) => root.querySelector(`#${id}`);
   const pane = get("setPane-environment");
   if (!pane) return { refresh: async () => {} };
   const doc = pane.ownerDocument;
   const github = initGitHubSettings({ root, api });
   const cloudflare = initCloudflareSettings({ root, api });
   const tools = get("environmentTools");
-  const refreshButton = get("environmentRefresh");
-  const installButton = get("environmentInstall");
-  const repairButton = get("environmentRepair");
-  let repairing = false;
+  const refreshButton = button("environmentRefresh");
+  const installButton = button("environmentInstall");
+  const repairButton = button("environmentRepair");
+  const stopButton = button("environmentRepairStop");
   const repairPanel = get('environmentRepairPanel'), repairStatus = get('environmentRepairStatus'), repairOutput = get('environmentRepairOutput');
-  let repairText = '';
+  /** @type {EnvironmentRepair | null} */
+  let repair = null;
+  let dismissedRepairId = LOCAL_REPAIR;
+  let stopping = false, stopRequest = 0, stopError = '', legacyFailure = '';
   const issue = get("environmentIssue");
   const errorMessage = get("environmentError");
-  const helpButton = get("environmentHelp");
-  const copyButton = get("environmentCopyDiagnostics");
+  const helpButton = button("environmentHelp");
+  const copyButton = button("environmentCopyDiagnostics");
   const progressSection = get("environmentProgressSection");
   const progressList = get("environmentProgress");
+  /** @type {EnvironmentSnapshot | null} */
   let snapshot = null;
   let pending = false;
   let operation = "";
@@ -45,9 +58,14 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
     return line.length > 220 ? `${line.slice(0, 220)}…` : line;
   };
 
+  const repairing = () => repair?.status === 'running';
+  const busy = () => pending || snapshot?.installing || repairing();
+  const repairError = () => ['failed', 'blocked', 'partial'].includes(repair?.status) ? repair.message : '';
+
+  /** @param {EnvironmentProgress[]} history @param {EnvironmentTool[]} detected */
   function failedRun(history, detected) {
-    if (snapshot?.installing || pending) return false;
-    if (error) return true;
+    if (busy()) return false;
+    if (error || repairError() || detected.some(tool => tool.problem === 'conflict')) return true;
     if (TOOL_INFO.every(({ id }) => detected.find(tool => tool.id === id)?.installed)) return false;
     return [null, ...TOOL_INFO.map(tool => tool.id)].some(id => {
       const last = history.findLast(entry => (entry.id || null) === id);
@@ -60,11 +78,12 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
     return JSON.stringify({
       platform: snapshot?.platform, arch: snapshot?.arch, osRelease: snapshot?.osRelease,
       installer: snapshot?.installer, tools: snapshot?.tools || [],
-      progress: snapshot?.progress || [], error: error || undefined,
+      progress: snapshot?.progress || [], error: error || repairError() || undefined,
     }, (key, value) => /^(?:password|token|accessToken|refreshToken|apiKey|clientSecret|authorization|proxyAuthorization)$/i.test(key)
       ? '[redacted]' : typeof value === 'string' ? redactDiagnostics(value) : value, 2);
   }
 
+  /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
   function element(tag, className, text) {
     const node = doc.createElement(tag);
     if (className) node.className = className;
@@ -104,50 +123,100 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
     } catch { return null; }
   }
 
+  /** @param {EnvironmentRepair | null} next */
+  function setRepair(next) {
+    // A stop reply may arrive after the terminal snapshot or even the next repair.
+    if (next?.status !== 'running' || (repair && repair.id !== LOCAL_REPAIR && next.id !== repair.id)) {
+      stopRequest++;
+      stopping = false;
+      stopError = '';
+    }
+    repair = next;
+  }
+
+  function dismissRepair() {
+    dismissedRepairId = Math.max(dismissedRepairId, repair?.id ?? LOCAL_REPAIR);
+    setRepair(null);
+    legacyFailure = '';
+  }
+
+  function renderRepair() {
+    repairPanel.hidden = !repair;
+    repairPanel.dataset.state = repair?.status || '';
+    const wait = snapshot?.installing ? '正在停止，等待当前安装程序安全结束…' : '正在停止…';
+    const message = repair ? repair.message || REPAIR_LABELS[repair.status] : '';
+    const status = redactDiagnostics(stopError || (stopping ? wait : message));
+    const output = redactDiagnostics(repair?.output || '').slice(-40000);
+    if (repairStatus.textContent !== status) repairStatus.textContent = status;
+    if (repairOutput.textContent !== output) repairOutput.textContent = output;
+  }
+
+  /** @param {EnvironmentSnapshot} update */
   function acceptSnapshot(update) {
     if (!update || !Array.isArray(update.tools)) return false;
     if (Number.isFinite(update.revision) && Number.isFinite(snapshot?.revision) && update.revision < snapshot.revision) return false;
+    const next = update.repair;
+    if (next && repair && (next.id < repair.id || (next.id === repair.id && !repairing() && next.status === 'running'))) return false;
     snapshot = update;
+    if (next && next.id > dismissedRepairId) {
+      setRepair(next);
+      error = '';
+    } else if (operation !== 'repair' && !repairing()) {
+      setRepair(null);
+    }
     return true;
   }
 
   function render() {
     const installing = Boolean(snapshot?.installing || (pending && operation === "install"));
     const detected = snapshot?.tools || [];
-    const missing = TOOL_INFO.filter(({ id }) => !detected.find((tool) => tool.id === id)?.installed);
+    const missing = missingTools(detected);
+    const onlyConflicts = missing.length > 0 && missing.every(({ id }) => detected.find(tool => tool.id === id)?.problem === 'conflict');
     const automaticAvailable = snapshot?.installer?.automaticAvailable ?? snapshot?.installer?.available;
     const history = (snapshot?.progress || []).slice(-40);
-    pane.setAttribute("aria-busy", String(pending || installing));
-    refreshButton.disabled = pending || installing;
+    pane.setAttribute("aria-busy", String(busy()));
+    refreshButton.disabled = busy();
     if (repairButton) {
-      repairButton.disabled = pending || installing || !api?.environmentRepair;
-      repairButton.hidden = repairing;
+      repairButton.disabled = busy() || !api?.environmentRepair;
+      repairButton.hidden = repairing();
     }
-    if (get('environmentRepairStop')) get('environmentRepairStop').hidden = !repairing;
+    if (stopButton) {
+      stopButton.hidden = !repairing();
+      stopButton.disabled = !repairing() || stopping || !api?.environmentRepairStop;
+    }
+    renderRepair();
     refreshButton.textContent = pending && operation === "refresh" ? "检测中…" : "重新检测";
-    installButton.disabled = pending || installing || !snapshot || !missing.length || !automaticAvailable;
-    installButton.textContent = installing ? "正在配置…" : snapshot && !missing.length ? "环境已就绪" : "一键配置环境";
+    installButton.disabled = busy() || !snapshot || !missing.length || onlyConflicts || !automaticAvailable;
+    installButton.textContent = installing ? "正在配置…" : snapshot && !missing.length ? "环境已就绪" : onlyConflicts ? "请检查 PATH" : "一键配置环境";
 
     for (const info of TOOL_INFO) {
       const view = cards.get(info.id);
       const tool = detected.find((entry) => entry.id === info.id);
       const last = history.findLast((entry) => entry.id === info.id);
       const active = installing && ACTIVE_STATES.has(last?.state);
-      const failed = !tool?.installed && (tool?.problem === "broken" || ERROR_STATES.has(last?.state));
+      const conflict = !tool?.installed && tool?.problem === 'conflict';
+      const failed = !tool?.installed && (conflict || tool?.problem === "broken" || ERROR_STATES.has(last?.state));
       const needsPath = !tool?.installed && tool?.problem === "path";
       const state = active ? "busy" : tool?.installed ? "ready" : failed ? "error" : snapshot ? "missing" : "unknown";
       view.card.dataset.state = state;
-      view.status.textContent = active ? last.state === "queued" ? "等待配置" : "配置中" : tool?.installed ? "已安装" : needsPath ? "待配置 PATH" : failed ? "需要处理" : snapshot ? "未安装" : pending ? "检测中" : "待检测";
-      view.version.textContent = tool?.installed || needsPath ? `版本 ${tool.version || "未知"}` : "";
-      view.version.hidden = !tool?.installed && !needsPath;
+      view.status.textContent = active ? last.state === "queued" ? "等待配置" : "配置中" : tool?.installed ? "已安装" : conflict ? "PATH 冲突" : needsPath ? "待配置 PATH" : failed ? "需要处理" : snapshot ? "未安装" : pending ? "检测中" : "待检测";
+      view.version.textContent = tool?.installed || needsPath || conflict ? `版本 ${tool.version || "未知"}` : "";
+      view.version.hidden = !tool?.installed && !needsPath && !conflict;
       view.path.textContent = tool?.path || "";
       view.path.title = tool?.path || "";
       view.path.hidden = !tool?.path;
-      view.detail.textContent = brief(active || (!tool?.installed && ERROR_STATES.has(last?.state)) ? last?.message || tool?.error : tool?.problem === "broken" || needsPath ? tool.error : "");
+      let detail = '';
+      if (active) detail = last.message;
+      else if (conflict) {
+        detail = tool.error || '请检查 PATH 中同名命令的优先顺序。';
+        if (tool.conflictPath) detail += ' 优先命中 ' + tool.conflictPath;
+      } else if (needsPath) detail = tool.error;
+      else if (failed) detail = ERROR_STATES.has(last?.state) ? last.message : tool.error;
+      view.detail.textContent = brief(detail);
       view.detail.hidden = !view.detail.textContent;
     }
 
-    const unavailable = snapshot && missing.length && !automaticAvailable;
+    const unavailable = snapshot && missing.length && !onlyConflicts && !automaticAvailable;
     errorMessage.textContent = brief(error || (unavailable ? snapshot.installer?.error || "此电脑暂时无法自动安装环境，请查看安装说明后重新检测。" : ""));
     issue.hidden = !errorMessage.textContent;
     helpButton.hidden = !safeHelpUrl() || issue.hidden;
@@ -174,7 +243,7 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
   }
 
   async function run(kind) {
-    if (pending || snapshot?.installing) return;
+    if (busy()) return;
     const action = kind === "install" ? api?.environmentInstall : api?.environmentStatus;
     if (typeof action !== "function") {
       error = "此版本不支持环境检测，请重新启动最新版本的 Halo。";
@@ -182,6 +251,7 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
       return;
     }
     if (kind === "install" && installButton.disabled) return;
+    if (kind === 'install') dismissRepair();
     pending = true;
     operation = kind;
     error = "";
@@ -216,37 +286,71 @@ export function initEnvironmentSettings({ root = document, api = window.halo } =
     finally { copyButton.disabled = false; }
     setTimeout(() => { copyButton.textContent = "复制诊断"; }, 1800);
   });
+  // Earlier bridges return just the post-repair detection and stream assistant errors separately.
+  /** @param {EnvironmentSnapshot & { repairSkipped?: boolean }} result */
+  function finishLegacyRepair(result) {
+    const missing = missingTools(result.tools);
+    const status = stopping ? 'cancelled' : legacyFailure ? 'failed' : missing.length ? 'partial' : result.repairSkipped ? 'skipped' : 'success';
+    const reason = status === 'failed' ? legacyFailure : REPAIR_LABELS[status];
+    const remaining = missing.length ? '，仍需处理 ' + missing.map(tool => tool.name).join('、') : '';
+    setRepair({ ...repair, status, message: reason + remaining });
+  }
+
   repairButton?.addEventListener('click', async () => {
-    if (pending || snapshot?.installing || !api?.environmentRepair) return;
-    pending = true; repairing = true; render();
-    repairText = ''; repairPanel.hidden = false;
-    repairOutput.textContent = ''; repairStatus.textContent = '正在检测环境…';
-    get('environmentRepairStop').disabled = false;
+    if (busy() || !api?.environmentRepair) return;
+    pending = true;
+    operation = 'repair';
+    error = '';
+    dismissRepair();
+    setRepair({ id: LOCAL_REPAIR, status: 'running', message: REPAIR_LABELS.running, output: '' });
+    render();
+    repairStatus.scrollIntoView({ block: 'nearest' });
     try {
       const result = await api.environmentRepair();
       if (!result?.ok) throw Error(result?.error || 'AI 修复失败');
-      acceptSnapshot(result.data); repairStatus.textContent = result.data.repairSkipped ? 'Python、Node.js、Git 均已就绪，无需修复' : '修复任务已结束';
+      if (!Array.isArray(result.data?.tools)) throw Error('未收到环境复检结果，请重新检测。');
+      const accepted = acceptSnapshot(result.data);
+      if (repair?.id === LOCAL_REPAIR) finishLegacyRepair(accepted ? result.data : snapshot);
+    } catch (cause) {
+      if (repairing()) {
+        const status = stopping ? 'cancelled' : 'failed';
+        setRepair({ ...repair, status, message: stopping ? REPAIR_LABELS.cancelled : cause?.message || REPAIR_LABELS.failed });
+      }
+    } finally {
+      pending = false;
+      operation = '';
+      render();
+      if (pane.classList.contains('active') && !repairPanel.hidden) repairStatus.scrollIntoView({ block: 'nearest' });
     }
-    catch (cause) { error = cause?.message || 'AI 修复启动失败'; }
-    finally { repairing = false; pending = false; get('environmentRepairStop').disabled = true; render(); }
   });
-  get('environmentRepairStop')?.addEventListener('click', () => {
-    get('environmentRepairStop').disabled = true;
-    repairStatus.textContent = '正在停止…';
-    void api.environmentRepairStop();
+  stopButton?.addEventListener('click', async () => {
+    if (!repairing() || stopping || !api?.environmentRepairStop) return;
+    const id = ++stopRequest;
+    stopping = true;
+    stopError = '';
+    render();
+    try {
+      const result = await api.environmentRepairStop();
+      if (!result?.ok) throw Error(result?.error || '未收到停止确认');
+    } catch (cause) {
+      if (id !== stopRequest || !repairing()) return;
+      stopping = false;
+      stopError = '停止失败，请重试。' + (cause?.message || '');
+      render();
+    }
   });
   api?.onEnvironmentRepairProgress?.(event => {
-    if (!repairing) return;
-    if (event.type === 'tool_execution_start') repairStatus.textContent = `正在执行 ${event.toolName}`;
-    if (event.type === 'agent_start') repairStatus.textContent = '正在分析环境…';
-    const update = event.assistantMessageEvent;
-    if (event.type === 'message_update' && update?.type === 'text_delta') {
-      repairText = (repairText + update.delta).slice(-40000);
-      repairOutput.textContent = repairText;
+    // A versioned snapshot already includes the full text. Never append its delta twice.
+    if (!repairing() || repair.id !== LOCAL_REPAIR) return;
+    if (event.type === 'tool_execution_start') repair.message = `正在执行 ${event.toolName}`;
+    if (event.type === 'agent_start') repair.message = '正在分析环境…';
+    if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') {
+      repair.output = (repair.output + event.assistantMessageEvent.delta).slice(-40000);
     }
     if (event.type === 'message_end' && event.message?.role === 'assistant' && event.message.errorMessage) {
-      repairStatus.textContent = event.message.errorMessage;
+      repair.message = legacyFailure = event.message.errorMessage;
     }
+    renderRepair();
   });
   helpButton.addEventListener("click", async () => {
     const url = safeHelpUrl();

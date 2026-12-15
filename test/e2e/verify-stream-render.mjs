@@ -3,6 +3,7 @@
  * 覆盖：段落、列表（含空行续项）、代码围栏（含空行）、表格、引用、标题、任务列表。 */
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { markdownElement } from "../helpers/markdown-element.mjs";
 
 const code = readFileSync("src/renderer/js/markdown.js", "utf8");
 const sandbox = {};
@@ -17,6 +18,11 @@ assert.match(mdRender(portTable), /<td[^>]*>sshd<\/td>/);
 assert.doesNotMatch(mdRender('文字 | 分隔\n---'), /<table>/);
 const CASES = [
   portTable,
+  "1. hi\r\n\r\n2. next\r\n\r\n3. end",
+  "\uFEFF- hi\r\r- next\r\rmore",
+  "~~~text\ncode\n```\n\nmore code\n~~~\n\nnext",
+  "````\n```\n\n# inside\n````\n\n# outside",
+  "- one\n\n  12. two\n\n- three\n\n\n- four\n\nend",
   "简单段落。",
   "第一段。\n\n第二段。",
   "第一段。\n\n第二段。\n\n第三段。",
@@ -37,11 +43,11 @@ const normalize = (html) => html.replace(/<span class="md-tail">([\s\S]*?)<\/spa
 
 let fails = 0;
 for (const text of CASES) {
+  const el = markdownElement();
   // 模拟逐字符流式：每个前缀都必须一致
   for (let i = 1; i <= text.length; i++) {
     const prefix = text.slice(0, i);
     const full = mdRender(prefix);
-    const el = { __frozen: null, innerHTML: "", querySelector: () => null };
     streamRender(el, prefix);
     if (normalize(el.innerHTML) !== full) {
       fails++;
@@ -56,7 +62,6 @@ for (const text of CASES) {
   for (const extra of ["\n", "\n\n", "\n\n\n"]) {
     const t = text + extra;
     const full = mdRender(t);
-    const el = { __frozen: null, innerHTML: "", querySelector: () => null };
     streamRender(el, t);
     if (normalize(el.innerHTML) !== full) {
       fails++;
@@ -68,7 +73,7 @@ for (const text of CASES) {
 // 冻结前进路径：两次连续渲染（第二次 frozen 不变、只重渲 tail）
 {
   const text = "甲。\n\n乙。\n\n丙。";
-  const el = { __frozen: null, innerHTML: "", querySelector: () => null };
+  const el = markdownElement();
   streamRender(el, "甲。\n\n乙。");
   const snap1 = el.innerHTML;
   streamRender(el, text);
@@ -79,6 +84,16 @@ for (const text of CASES) {
   // 第三次：frozen 不变，只动 tail
   streamRender(el, text + "。");
   if (normalize(el.innerHTML) !== mdRender(text + "。")) { fails++; console.log("MISMATCH tail-only"); }
+}
+{
+  const el = markdownElement();
+  const block = 'x'.repeat(48) + '\n\n';
+  for (let n = 1; n <= 400; n++) streamRender(el, block.repeat(n));
+  assert.equal(el.innerHTML, mdRender(block.repeat(400)));
+  assert.equal(el.counts.resets, 1);
+  assert.equal(el.counts.chars, el.innerHTML.length, 'Never rewrite a completed paragraph');
+  streamRender(el, 'corrected\n\ntext');
+  assert.equal(normalize(el.innerHTML), mdRender('corrected\n\ntext'));
 }
 console.log(fails ? `FAILED: ${fails} mismatches` : "ALL STREAM RENDER TESTS PASS");
 process.exit(fails ? 1 : 0);

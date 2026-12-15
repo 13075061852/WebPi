@@ -11,29 +11,42 @@ export function preserveTerminalHistory(term) {
   // Only hold an incomplete ESC. OSC/DCS payloads pass through untouched, even
   // when they contain ESC c. All other terminal controls retain xterm semantics.
   function split(data) {
-    const parts = []; let text = '';
-    for (const ch of data) {
+    // Slice at actual reset boundaries. Concatenating a character at a time
+    // makes a chain of millions of strings when replaying a large transcript.
+    if (state === 'escape') { data = '\x1b' + data; state = 'ground'; }
+    const parts = [];
+    let start = 0;
+    for (let i = 0; i < data.length; i++) {
+      if (state === 'ground') {
+        i = data.indexOf('\x1b', i);
+        if (i < 0) break;
+        state = 'escape';
+        continue;
+      }
+      const ch = data[i];
       if (state === 'escape') {
-        if (ch === 'c') { if (text) parts.push(text); text = ''; parts.push(null); state = 'ground'; }
-        else if (ch === '\x1b') text += '\x1b';
-        else { text += '\x1b' + ch; state = 'P]X^_'.includes(ch) ? 'string' : 'ground'; }
-      } else if (state === 'string' || state === 'string-escape') {
-        text += ch;
+        if (ch === 'c') {
+          if (i - 1 > start) parts.push(data.slice(start, i - 1));
+          parts.push(null); start = i + 1;
+        }
+        if (ch !== '\x1b') state = 'P]X^_'.includes(ch) ? 'string' : 'ground';
+      } else {
         if (ch === '\x07' || ch === '\x18' || ch === '\x1a' || (state === 'string-escape' && ch === '\\')) state = 'ground';
         else state = ch === '\x1b' ? 'string-escape' : 'string';
-      } else if (ch === '\x1b') state = 'escape';
-      else text += ch;
+      }
     }
-    if (text) parts.push(text);
+    const end = data.length - (state === 'escape' ? 1 : 0);
+    if (end > start) parts.push(data.slice(start, end));
     return parts;
   }
   function drain() {
     if (disposed || busy || !queue.length) return;
     busy = true;
     const { data, done } = queue.shift(), parts = split(data);
+    let cursor = 0;
     function next() {
-      if (disposed || !parts.length) { busy = false; done?.(); drain(); return; }
-      let part = parts.shift();
+      if (disposed || cursor === parts.length) { busy = false; done?.(); drain(); return; }
+      let part = parts[cursor++];
       if (part === null) {
         if (normal()) {
           // Compute after preceding writes have parsed, including writes in the

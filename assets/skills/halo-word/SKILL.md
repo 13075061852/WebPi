@@ -1,28 +1,26 @@
 ---
 name: halo-word
-description: 编写和修改可编辑 Word DOCX 文档，包括报告、方案、合同草稿、规范与含表格图片的文档。使用内置 docx 工具、样式与结构检查，不依赖安装 Word。
+description: 创建、阅读和修改可编辑的 Word（DOCX）报告、方案、合同草稿和规范，支持模板填充、目录、自动编号、页眉页脚与图文表格。仅需起草文字时直接提供正文。
 ---
 
 # Word 文档
 
-新建或美化时应用 [文档视觉设计标准](../document-design.md)。
+按[共享工作流](../office-workflow.md)调用 `office_document`。沿用原模板的样式和分节。新建或美化时参考[文档视觉设计标准](../document-design.md)和 `status` 示例目录中的 `word.cjs`。
 
-先读 [共享工作流](../office-workflow.md)。调用 `office_document({action:"status"})` 获取 `examples` 目录后按需读取 `word.cjs`，使用 `office.docx` 完整 API，不受演示模板限制。
+## 新建 DOCX
 
-## 编写
+用 `office.docx` 的 `Document`、`Paragraph`、`TextRun` 组织正文。字号 `size` 用半磅，11 pt 写作 `22`。页面尺寸、页边距和缩进常用 twip，`ImageRun` 的 `transformation` 用像素，保持图片比例。
 
-先明确受众、文档目的、数据来源和篇幅。用户有模板时优先保留模板布局；没有模板可使用 A4、约 2 cm 页边距、中文正文字体 10.5–11pt、统一标题层级。正文内容与用户要求匹配，不填虚构事实。
+- 用 `HeadingLevel` 和 `keepNext` 控制层级与分页，用 `numbering` 定义多级编号。页眉页脚用 `Header`、`Footer`，页码用 `PageNumber.CURRENT`。
+- 表格总宽度控制在版心内。长表的首行设置 `tableHeader: true`，能放入一页的行可加 `cantSplit: true`。
+- 将 `await office.docx.Packer.toBuffer(doc)` 返回的内容写入文件。使用 `TableOfContents` 时，更新域后核对目录和页码。未更新时说明这一点。
 
-使用 Document、Paragraph、TextRun、HeadingLevel、Table/TableRow/TableCell、Header/Footer、PageNumber 和 ImageRun 等原生对象。使用标题样式而非仅加粗正文；数字编号使用 numbering 定义，避免以手工数字冒充自动编号。表格总宽度不得超过版心；长表设置重复表头并避免一行跨页；图片保持比例。页码使用字段，目录用 TableOfContents，需要在 Word/转换器更新字段后复查。
+## 修改与检查
 
-docx 的 size 是半磅，页面和缩进一般是 twip，图片 transformation 为像素；不要混用单位。模板按品牌调整字体/字号/色彩，不把每段都装进文本框。
+先用 `inspect` 检查原件。需要正文摘要时加 `verbose: true`。摘要仅来自 `word/document.xml`，查找页眉、脚注或完整文本时用 `office.JSZip` 读取对应部件。
 
-## 编辑
+占位符模板可用 `await office.docx.patchDocument({ outputType: "nodebuffer", data, patches, keepOriginalStyles: true })`。复杂修改先检查样式、编号和关系文件，再用 `office.XML` 按节点处理跨文本片段的内容，保留书签、图片和内容类型。真实修订与批注要保留作者、ID 和范围，不用颜色模拟。
 
-对现有 DOCX 先用 inspect 检查并阅读文本摘要，必要时用 JSZip 解包读取 word/document.xml、styles.xml、numbering.xml 和关系文件。docx 不是通用的 DOCX 读取再无损保存器。简单占位符替换可查阅内置 docx 的 patchDocument；复杂保留样式编辑使用 XML 解析而非盲目字符串替换，保留编号、书签、关系、图片和内容类型。修订/批注需要正确的 OOXML 作者、ID 和范围，不能通过红字假装真实修订。超出已验证范围时如实说明。
+另存后核对 `checks`，检查替换次数、遗漏占位符及未改区域。能转换时查看原生导出的 PDF，注意孤立标题、跨页表格、页脚及缺字。
 
-## 交付检查
-
-原生 DOCX 必须 inspect 成功。核对标题层级、页边距、表格、页码及实际文本。可用原生转换器时导出 PDF 再视觉检查每页；无转换器不要声称分页已经验证。
-
-官方 API：https://docx.js.org/api/ 。示例入口为 examples/word.cjs。
+[docx API 参考](https://docx.js.org/api/)

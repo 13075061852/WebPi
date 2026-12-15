@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { categoryIndex, workspaceMenuBounds } from '../src/renderer/js/workspace-menu.mjs';
 import {
   WORKSPACE_CATEGORIES,
   buildWorkspaceSwitcherData,
@@ -147,4 +148,18 @@ assert.deepEqual(
   assert.deepEqual(emptyRepoView.sessions, []);
 }
 
-console.log('PASS workspace-switcher 3-level data and selection');
+// Arrow keys cycle categories, while Home / End reach the edges.
+assert.equal(categoryIndex('ArrowLeft', 0, 3), 2);
+assert.equal(categoryIndex('ArrowRight', 2, 3), 0);
+assert.equal(categoryIndex('Home', 1, 3), 0);
+assert.equal(categoryIndex('End', 1, 3), 2);
+assert.equal(categoryIndex('Enter', 0, 3), -1);
+for (const width of [280, 320, 478, 500, 960, 1920]) {
+  for (const left of [-7, 0, 12, width / 2, width - 16]) {
+    const box = {left, top:83, width:Math.min(460, width - 20)};
+    const {shift, maxHeight} = workspaceMenuBounds(box, width, 300);
+    assert.ok(left + shift >= 10 && left + shift + box.width <= width - 10);
+    assert.equal(maxHeight + box.top, 290);
+  }
+}
+console.log('PASS workspace-switcher selection, category keys and narrow viewport bounds');

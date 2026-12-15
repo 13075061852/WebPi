@@ -1,3 +1,4 @@
+/// <reference path="./ui-globals.d.ts" />
 /* Restore palette, solid theme, and wallpaper before first paint. */
 document.documentElement.dataset.theme = 'light';
 try {

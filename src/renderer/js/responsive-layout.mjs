@@ -1,14 +1,15 @@
 // Automatic folds are separate from the user's saved sidebar/preview choices.
+/** @param {{onToggleSidebar?:()=>void, onChange?:()=>void}} [options] */
 export function initResponsiveLayout({ onToggleSidebar, onChange = () => {} } = {}) {
   const body = document.body;
   const previewQuery = matchMedia('(max-width: 1119px)');
   const sidebarQuery = matchMedia('(max-width: 759px)');
-  const sidebar = document.querySelector('#sidebar');
-  const center = document.querySelector('#center');
-  const chat = document.querySelector('#chat');
-  const exclusiveButton = document.querySelector('#btnPreviewExclusive');
-  const sidebarButton = document.querySelector('#btnChatSidebar');
-  const previewButton = document.querySelector('#btnPreviewToggle');
+  const sidebar = document.getElementById('sidebar');
+  const center = document.getElementById('center');
+  const chat = document.getElementById('chat');
+  const exclusiveButton = document.getElementById('btnPreviewExclusive');
+  const sidebarButton = document.getElementById('btnChatSidebar');
+  const previewButton = document.getElementById('btnPreviewToggle');
   const sync = () => {
     body.classList.toggle('preview-auto-collapsed', previewQuery.matches);
     body.classList.toggle('sb-auto-collapsed', sidebarQuery.matches);
@@ -40,15 +41,16 @@ export function initResponsiveLayout({ onToggleSidebar, onChange = () => {} } = 
   sidebarButton.addEventListener('click', () => {
     body.classList.remove('focus-mode');
     if (sidebarQuery.matches) body.classList.toggle('sb-drawer-open');
-    else onToggleSidebar();
+    else onToggleSidebar?.();
     sync();
   });
   document.addEventListener('pointerdown', event => {
-    if (!sidebar.contains(event.target) && !sidebarButton.contains(event.target)) {
+    if (event.target instanceof Node && !sidebar.contains(event.target) && !sidebarButton.contains(event.target)) {
       body.classList.remove('sb-drawer-open');
     }
   });
   document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
     if (event.key === 'Escape' && body.classList.contains('sb-drawer-open')) {
       body.classList.remove('sb-drawer-open');
       sidebarButton.focus();

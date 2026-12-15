@@ -12,6 +12,8 @@ export const sourceChecks = [
   ['scripts/check-syntax.mjs'],
   [eslint, 'src', 'scripts', 'test', '--max-warnings', '0'],
   ['scripts/check-fixture-portability.mjs'],
+  [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.json'],
+  [require.resolve('typescript/bin/tsc'), '-p', 'tsconfig.strict.json'],
 ];
 
 export function runSourceCheck(args) {
@@ -30,6 +32,6 @@ export async function checkSource(run = runSourceCheck) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const report = await checkSource();
-  for (const result of report.results) console.log(`SOURCE ${result.code === 0 && !result.error ? 'PASS' : 'FAIL'} ${path.basename(result.args[0])} (${(result.durationMs / 1000).toFixed(1)}s)${result.error ? ': ' + result.error : ''}`);
+  for (const result of report.results) console.log(`SOURCE ${result.code === 0 && !result.error ? 'PASS' : 'FAIL'} ${result.args.includes('-p') ? 'tsc ' + result.args.at(-1) : path.basename(result.args[0])} (${(result.durationMs / 1000).toFixed(1)}s)${result.error ? ': ' + result.error : ''}`);
   process.exitCode = report.passed ? 0 : 1;
 }

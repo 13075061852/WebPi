@@ -59,7 +59,7 @@ export function videoSubtitlesTool(cwd) {
   return {
     name: 'video_subtitles',
     label: '视频字幕',
-    description: '内置视频中文字幕工具（无需手动拼接 subtitle.cjs 或处理 app.asar 路径）。先读取 halo-video-subtitles 技能。支持 status（查环境）、inspect（查视频参数）、transcribe（轻量本地识别生成 project.json）、make_srt（校验并导出 SRT）、render（烧录硬字幕 MP4 并完整验收）、frames（按时间戳抽帧供 read 视觉核对）。render 返回的成品会在回复底部自动显示交付卡片。',
+    description: '内置视频中文字幕工具（无需手动拼接 subtitle.cjs 或处理 app.asar 路径）。用于已有视频，不生成新场景。支持 status（查环境）、inspect（查视频参数）、transcribe（轻量本地识别生成 project.json）、make_srt（校验并导出 SRT）、render（烧录硬字幕 MP4 并完整验收）、frames（按时间戳抽帧供 read 视觉核对）。render 返回的成品会在回复底部自动显示交付卡片。',
     parameters: {
       type: 'object',
       properties: {

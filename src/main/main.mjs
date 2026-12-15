@@ -11,6 +11,7 @@ import { createThemeImages } from './theme-images.mjs';
 import { createReleaseHistoryFetch } from './release-history-fetch.mjs';
 import { createStartupLifecycle } from './startup-lifecycle.mjs';
 import { restoreWindowState } from './window-state.mjs';
+import { checkIpcRequest, checkIpcReply } from '../shared/ipc-contracts.mjs';
 import { inspectPreview } from "./preview-inspection.mjs";
 import { createPreviewControl } from './preview-control.mjs';
 import { createDesktopControl } from './desktop-control.mjs';
@@ -35,6 +36,7 @@ import { GlobalProxy } from './global-proxy.mjs';
 import { WindowsSystemProxy } from './windows-system-proxy.mjs';
 import { StoreProxy } from './store-proxy.mjs';
 import { EnvironmentManager } from "./environment-manager.mjs";
+import { EnvironmentRepair } from "./environment-repair.mjs";
 import { GitHubAuth } from './github-auth.mjs';
 import { GitRepositories } from './git-repositories.mjs';
 import { CloudflareService } from './cloudflare.mjs';
@@ -68,9 +70,10 @@ const LIMITS = {
 /* 路径归一化：Windows 反斜杠 → 正斜杠、去尾斜杠、小写（仅用于比较） */
 const normP = (p) => String(p || "").replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
 
-/* 凭据保管库加密（Windows DPAPI / macOS Keychain，不可用时回退明文） */
+/* 凭据保管库加密（Windows DPAPI / macOS Keychain，不可用时拒绝写入新凭据） */
 const seal = (s) => {
   try {
+    if (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text') return null;
     if (safeStorage?.isEncryptionAvailable?.()) return safeStorage.encryptString(s).toString("base64");
   } catch {}
   return null;
@@ -192,11 +195,15 @@ function bootstrap() {
     emit(channel, payload);
   });
   const environment = new EnvironmentManager({
-    fetcher: (...args) => session.defaultSession.fetch(...args),
+    // GlobalProxy configures Undici. Read fetch per request so proxy changes apply
+    // and the downloader can inspect GitHub's 302 Location before following it.
+    fetcher: (url, init) => globalThis.fetch(url, init),
     onChange: state => emit('halo:environment-progress', state),
   });
+  const environmentRepair = new EnvironmentRepair({ environment, bridge, store });
+  app.once('before-quit', () => environmentRepair.stop());
   const githubAuth = new GitHubAuth({ store });
-  const gitRepositories = new GitRepositories({ auth: githubAuth, store, fetchImpl: (...args) => fetch(...args) });
+  const gitRepositories = new GitRepositories({ auth: githubAuth, store, fetchImpl: (url, init) => fetch(url, init) });
   const cloudflareDir = path.join(app.getPath('userData'), 'cloudflare');
   fs.mkdirSync(cloudflareDir, { recursive: true });
   const cloudflare = new CloudflareService({ cwd: cloudflareDir });
@@ -274,6 +281,7 @@ function bootstrap() {
     clearTimeout(startupWatchdog);
     startup.fail('interface', error);
     const owner = splashWin && !splashWin.isDestroyed() ? splashWin : mainWin;
+    /** @type {Electron.MessageBoxOptions} */
     const options = { type: 'error', title: 'Pi Halo 启动未完成', message: '主界面未能正常加载',
       detail: `${String(error?.message || error)}\n\n可以重试启动。项目、聊天记录和账户配置会保留。`,
       buttons: ['重试启动', '退出'], defaultId: 0, cancelId: 1, noLink: true };
@@ -364,7 +372,7 @@ function bootstrap() {
     mainWin.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) =>
       trustedMediaFrame(contents, details) && (permission !== 'media' || details.mediaType === 'audio'));
     mainWin.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => callback(
-      trustedMediaFrame(contents, details) && (permission !== 'media' || (details.mediaTypes?.length > 0 && details.mediaTypes.every(type => type === 'audio')))));
+      trustedMediaFrame(contents, details) && (permission !== 'media' || ('mediaTypes' in details && Array.isArray(details.mediaTypes) && details.mediaTypes.length > 0 && details.mediaTypes.every(type => type === 'audio')))));
 
     mainWin.webContents.on("will-attach-webview", (event, preferences, params) => {
       // Isolate public websites from the app and from SSH preview sessions.
@@ -372,7 +380,7 @@ function bootstrap() {
       try { const url = new URL(params.src); website = params.partition === 'persist:website-preview' && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; } catch {}
       if (!website && ![...servers.previews.values()].some(p => p.url === params.src)) { event.preventDefault(); return; }
       delete preferences.preload;
-      delete preferences.preloadURL;
+      if ('preloadURL' in preferences) delete preferences.preloadURL;
       if (website) preferences.preload = path.join(DIST, 'src', 'preload', 'website-preview.cjs');
       preferences.nodeIntegrationInSubFrames = false; preferences.nodeIntegrationInWorker = false;
       preferences.webviewTag = false;
@@ -418,7 +426,7 @@ function bootstrap() {
       splashWin = null;
     });
     mainWin.on("close", () => {
-      store.set('windowState', { bounds: mainWin.getNormalBounds(), maximized: mainWin.isMinimized() ? wasMaximized : mainWin.isMaximized() });
+      store.set('windowState', { bounds: mainWin.getNormalBounds(), maximized: mainWin.isMinimized() ? wasMaximized : mainWin.isMaximized() }, { bestEffort: true });
       if (!quitting) {
         quitting = true;
         startup.dispose();
@@ -447,6 +455,7 @@ function bootstrap() {
     getSessionId: () => bridge.session?.sessionId,
     confirmAuthorize: async (info, signal) => {
       if (signal?.aborted || quitting || !mainWin || mainWin.isDestroyed()) return false;
+      /** @type {Electron.MessageBoxOptions} */
       const options = {
         type: 'warning',
         title: '确认授权 AI 操作桌面窗口',
@@ -496,7 +505,10 @@ function bootstrap() {
           : trustedSender(e, channel === 'halo:splash-done');
         if (!trusted) throw Error('不可信的界面请求');
         if (updateClosing) throw Error('正在关闭应用并准备更新');
-        return { ok: true, data: await fn(...args) };
+        checkIpcRequest(channel, args);
+        const data = await fn(...args);
+        checkIpcReply(channel, data);
+        return { ok: true, data };
       } catch (err) {
         return { ok: false, error: String(err?.message || err) };
       }
@@ -541,17 +553,22 @@ function bootstrap() {
     if (result.code !== 0) throw Error(result.output || "读取端口失败");
     return { items: parseListeningPorts(result.output), updated: Date.now() };
   });
+  const releaseHistory = createReleaseHistory({ fetchImpl:historyRequests.fetch, offline: process.env.PI_OFFLINE === '1' });
   const updates = createAppUpdates({updater:electronUpdater.autoUpdater, app, getWindow:() => mainWin,
+    skippedVersion:store.data.skippedUpdateVersion,
+    saveSkippedVersion:version => store.set('skippedUpdateVersion', version),
+    loadHistory:() => releaseHistory(true),
     getTasks: async () => {
       const terminalTasks = await terminalUpdateTasks(terminals.sessions);
       return [
       ...bridge.updateTasks(),
       ...terminalTasks,
-      ...(environmentRepairBusy ? [{kind:'environment',name:'AI 环境修复'}] : []),
-      ...(environment.job ? [{kind:'environment',name:'环境安装（需完成当前安装步骤）'}] : []),
+      ...(environmentRepair.busy ? [{kind:'environment',name:'AI 环境修复'}] :
+          environment.job ? [{kind:'environment',name:'环境安装（需完成当前安装步骤）'}] : []),
       ];
     },
     confirmInstall: async tasks => {
+      /** @type {Electron.MessageBoxOptions} */
       const options = {type:'question',title:'更新前仍有任务运行',message:'选择何时安装更新',
         detail:tasks.map(task => task.name).join('\n') + '\n\n等待期间可继续使用。常驻服务或终端命令需结束后才会更新；环境安装会先完成当前配置。',
         buttons:['立即中断并更新','任务完成后更新','取消'],defaultId:1,cancelId:2,noLink:true};
@@ -563,15 +580,16 @@ function bootstrap() {
       updateClosing = true; quitting = true;
       const win = mainWin;
       if (win && !win.isDestroyed()) {
-        store.set('windowState',{bounds:win.getNormalBounds(),maximized:win.isMaximized()});
+        store.set('windowState',{bounds:win.getNormalBounds(),maximized:win.isMaximized()}, { bestEffort: true });
         win.hide();
       }
       startup.dispose(); clearTimeout(startupWatchdog); disarmTreeWatcher();
       if (win && !win.isDestroyed()) win.destroy();
       if (splashWin && !splashWin.isDestroyed()) splashWin.destroy();
-      const terminalCleanup = terminals.dispose(); environmentRepairCancelled = true;
-      await Promise.all([terminalCleanup, bridge.stopForUpdate(), environmentRepairBridge?.stopForUpdate()]);
-      await Promise.all([bridge.dispose(), environmentRepairBridge?.dispose(), environment.job]);
+      const terminalCleanup = terminals.dispose();
+      environmentRepair.stop();
+      await Promise.all([terminalCleanup, bridge.stopForUpdate(), environmentRepair.job, environment.job]);
+      await bridge.dispose();
     },
     onInstallError: error => {
       dialog.showErrorBox('更新未能开始', String(error?.message || error) + '\n将重新打开应用，下载的安装包会保留。');
@@ -580,10 +598,10 @@ function bootstrap() {
     emit:state => emit('halo:app-update', state)});
   handle('halo:check-app-update', () => updates.check(true));
   handle('halo:app-update-state', () => updates.getState());
-  const releaseHistory = createReleaseHistory({ fetchImpl:historyRequests.fetch, offline: process.env.PI_OFFLINE === '1' });
   handle('halo:release-history', force => releaseHistory(force === true));
   handle('halo:download-app-update', () => updates.download());
-  handle('halo:install-app-update', () => updates.install());
+  handle('halo:install-app-update', version => updates.install(version));
+  handle('halo:skip-app-update', version => updates.skip(version));
   handle('halo:cancel-app-update-install', () => updates.cancelInstall());
   app.once('before-quit', () => updates.dispose());
   if (app.isPackaged && process.env.PI_OFFLINE !== '1') {
@@ -612,13 +630,7 @@ function bootstrap() {
       await servers.connect(id);
     }
     if (session !== bridge.session || session.isStreaming) throw Error("会话状态已变化，请重新选择服务器");
-    const previous = id && store.data.serverLastSessions?.[id];
-    if (previous && fs.existsSync(previous) && previous !== session.sessionFile) await bridge.openSession(previous);
-    bridge.serverTargets.set(bridge.session.sessionId, id || null);
-    store.set("serverTargets", Object.fromEntries(bridge.serverTargets));
-    bridge._noteSession();
-    bridge.pushState();
-    return bridge.publicState();
+    return bridge.selectServer(id);
   }));
   handle("halo:server-disconnect", (id) => {
     if (!servers.list().some(s => s.id === id)) throw Error("服务器不存在");
@@ -628,17 +640,9 @@ function bootstrap() {
   });
   handle("halo:server-reorder", (ids) => servers.reorder(ids));
   handle("halo:server-remove", (id) => switchSession(() => bridge.removeServer(id)));
-  let environmentRepairBridge = null;
-  let environmentRepairBusy = false;
-  let environmentRepairCancelled = false;
   registerGitAndEnvIpc({
     handle, app, dialog, shell, getMainWin: () => mainWin, store, bridge,
-    environment, githubAuth, gitRepositories, cloudflare, emit, seal, unseal,
-    repairState: {
-      get busy() { return environmentRepairBusy; }, set busy(v) { environmentRepairBusy = v; },
-      get cancelled() { return environmentRepairCancelled; }, set cancelled(v) { environmentRepairCancelled = v; },
-      get bridge() { return environmentRepairBridge; }, set bridge(v) { environmentRepairBridge = v; },
-    },
+    environment, environmentRepair, githubAuth, gitRepositories, cloudflare,
   });
   registerMediaAndProxyIpc({
     handle, dialog, session, getMainWin: () => mainWin,
@@ -647,16 +651,17 @@ function bootstrap() {
   });
   handle("halo:get-state", () => bridge.publicState());
   handle("halo:init", (cwd) => bridge.start(cwd));
-  handle("halo:prompt", (text, opts) => bridge.prompt(text, opts));
-  handle("halo:steer", (text, attachments) => bridge.steer(text, attachments));
-  handle("halo:followUp", (text, attachments) => bridge.followUp(text, attachments));
+  handle("halo:prompt", (text, opts, sessionId) => bridge.prompt(text, opts, sessionId));
+  handle("halo:steer", (text, attachments, sessionId) => bridge.steer(text, attachments, sessionId));
+  handle("halo:followUp", (text, attachments, sessionId) => bridge.followUp(text, attachments, sessionId));
   handle("halo:queue-promote", (request) => bridge.promoteQueued(request));
   handle("halo:queue-remove", (request) => bridge.removeQueued(request));
-  handle("halo:abort", () => {
+  handle("halo:abort", sessionId => {
+    bridge.assertCurrentSession(sessionId);
     desktop.revoke();
     return bridge.abort();
   });
-  handle("halo:compact", (instructions) => bridge.compact(instructions));
+  handle("halo:compact", (instructions, sessionId) => bridge.compact(instructions, sessionId));
   handle("halo:list-models", () => bridge.listModels());
   handle("halo:refresh-models", (opts) => bridge.refreshModels(opts || {}));
   handle("halo:default-model-get", async () => store.data.defaultModel || "");
@@ -685,9 +690,9 @@ function bootstrap() {
   handle("halo:auth-account-quotas", (providerId) => bridge.authAccountsQuota(providerId));
   handle("halo:ext-toggle", (extPath, enabled) => bridge.setExtensionEnabled(extPath, enabled));
   let sessionSwitchQueue = Promise.resolve();
-  const switchSession = (action) => {
+  const switchSession = (action, { revokeDesktop = true } = {}) => {
     const result = sessionSwitchQueue.then(async () => {
-      desktop.revoke();
+      if (revokeDesktop) desktop.revoke();
       // Startup may still be warming the first runtime when the UI restores a project.
       if (bridge.startingPromise) await bridge.startingPromise;
       return action();
@@ -732,16 +737,7 @@ function bootstrap() {
     treeWatcher = null;
   };
 
-  /* 原生终端池：独立进程、批量输出和背压控制。 */
-  const terminalMemory = new TerminalMemory(path.join(app.getPath('userData'), 'terminal-memory'));
-  const terminals = new TerminalPool((ch, payload) => {
-    if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(ch, payload);
-  }, terminalMemory);
-  app.on("before-quit", () => terminals.dispose());
-  registerWorkspaceIpc({
-    handle, shell, clipboard, nativeImage, ClipboardItem,
-    bridge, limits: LIMITS, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,
-  });
+  let terminals;
   handle("halo:pick-project", async (currentPath) => {
     const res = await dialog.showOpenDialog(mainWin, {
       title: "选择项目目录",
@@ -764,7 +760,9 @@ function bootstrap() {
   }));
 
   /* ---------------- 插件与技能（pi 包生态） ---------------- */
-  registerPackageIpc({ handle, app, bridge, store, limits: LIMITS });
+  registerPackageIpc({ handle, app, bridge, store, limits: LIMITS,
+    reloadPackages: () => switchSession(() => bridge.reloadPackages(), { revokeDesktop: false }),
+  });
   handle("halo:projects-list", async options => bridge.projectsList(options));
   handle("halo:project-switch", ({ cwd }) => switchSession(() => bridge.switchProject(cwd)));
   handle("halo:project-add", ({ dir }) => switchSession(() => bridge.addProject(dir)));
@@ -839,6 +837,20 @@ function bootstrap() {
   });
 
   app.whenReady().then(async () => {
+    // Windows safeStorage is unavailable before ready. Open the encrypted
+    // terminal index here, before any renderer can request a session.
+    const terminalMemory = new TerminalMemory(path.join(app.getPath('userData'), 'terminal-memory'), {
+      seal,
+      unseal,
+    });
+    terminals = new TerminalPool((ch, payload) => {
+      if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(ch, payload);
+    }, terminalMemory);
+    app.on("before-quit", () => terminals.dispose());
+    registerWorkspaceIpc({
+      handle, shell, clipboard, nativeImage, ClipboardItem,
+      bridge, limits: LIMITS, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,
+    });
     // Keep website cookies/local storage across restarts, separate from app and SSH sessions.
     await Promise.all([globalProxy.addSession(session.defaultSession), globalProxy.addSession(session.fromPartition('persist:website-preview'))]);
     protocol.handle('halo-theme', createThemeImages({

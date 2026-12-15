@@ -10,7 +10,7 @@ export async function mountPDFTextLayer(page, data) {
   const { pageWidth, pageHeight } = viewport.rawDims;
   const resize = () => {
     const scale = page.clientWidth / viewport.width * viewport.scale;
-    layer.style.setProperty('--total-scale-factor', scale);
+    layer.style.setProperty('--total-scale-factor', String(scale));
     layer.style.width = `${pageWidth * scale}px`;
     layer.style.height = `${pageHeight * scale}px`;
   };

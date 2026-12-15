@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 /* ============================================================
    Pi Halo — auth / login modal & multi-account switching
    与 pi CLI 共享 ~/.pi/agent/auth.json
@@ -20,7 +21,7 @@ export function createAuthModal({
   async function openAuthModal() {
     authFilter = "all";
     document.querySelectorAll("#authFilters .af-chip").forEach((x) =>
-      x.classList.toggle("active", x.dataset.af === "all"));
+      x.classList.toggle("active", x.getAttribute("data-af") === "all"));
     $("#authSearch").value = "";
     openModal("authModal");
     await renderAuthList();
@@ -146,10 +147,12 @@ export function createAuthModal({
 
   async function doLogout(providerId) {
     try {
-      await api.authLogout(providerId);
+      const result = await api.authLogout(providerId);
+      if (!result?.ok) throw Error(result?.error || '未知错误');
       toast("已登出", "ok");
     } catch (e) {
       toast(`登出失败：${e?.message || e}`, "err");
+      return;
     }
     await renderAuthList();
     updateAuthSummary();
@@ -186,7 +189,7 @@ export function createAuthModal({
 
   async function captureAccount(providerId) {
     const r = await api.authAccountCapture(providerId)
-      .catch((e) => ({ ok: false, error: e?.message || String(e) }));
+      .catch((e) => /** @type {const} */ ({ ok: false, error: e?.message || String(e) }));
     if (r?.ok) {
       toast(`已保存账户「${r.data.label}」`, "ok");
       await renderAuthList();
@@ -276,9 +279,14 @@ export function createAuthModal({
     if (ok) return;
     if (!S.models.length) { toast("所有模型均已登出，请先在登录配置里登录账号", "err"); return; }
     const m = S.models[0];
-    const r = await api.setModel(m.provider, m.id);
-    if (r?.ok) applyState(r.data);
-    if (cur) toast(`当前模型已不可用，已自动切换到 ${m.name}`, "ok");
+    try {
+      const r = await api.setModel(m.provider, m.id);
+      if (!r?.ok) throw Error(r?.error || '未知错误');
+      applyState(r.data);
+      if (cur) toast(`当前模型已不可用，已自动切换到 ${m.name}`, "ok");
+    } catch (e) {
+      toast(`自动切换模型失败：${e?.message || e}`, "err");
+    }
   }
 
   async function onAuthEvent(ev) {

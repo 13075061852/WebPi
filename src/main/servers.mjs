@@ -74,15 +74,18 @@ export class ServerManager {
       client.removeListener('close', close);
       if (this.previews.get(key)?.close === close) this.previews.delete(key);
     };
-    await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
+    await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', () => resolve(undefined)); });
     client.once('close', close);
     try {
       ensureOpen();
       this.previews.set(key, { id, close, url: null });
-      const localPort = listener.address().port, base = '127.0.0.1:' + localPort;
+      const address = listener.address();
+      if (!address || typeof address === 'string') throw Error('本地预览端口不可用');
+      const localPort = address.port, base = '127.0.0.1:' + localPort;
       // A wall-clock deadline also covers stalled SSH forwarding, DNS and TLS handshakes.
       // Socket inactivity timers alone can restart during a handshake or a trickled response.
       const startProbe = (deadline, operation) => {
+        /** @type {() => void} */
         let cancel;
         const promise = new Promise(resolve => {
           let settled = false, resource;
@@ -151,19 +154,6 @@ export class ServerManager {
       const started = performance.now(), deadline = started + this.previewTimeoutMs;
       let httpCancelled = false;
       let httpRequest = headerProbe('http', base, deadline, { direct: true });
-      const httpProbe = {
-        cancel: () => { httpCancelled = true; httpRequest.cancel(); },
-        promise: (async () => {
-          const result = await httpRequest.promise;
-          if (result || httpCancelled || closed) return result;
-          // Give a slow but valid HEAD its full budget. A failed HEAD may mean this
-          // endpoint is TLS; finish that negotiation before issuing any fallback GET.
-          // This also releases a silent TLS connection on single-threaded HTTP servers.
-          if (await secureProbe.promise || httpCancelled || closed) return null;
-          httpRequest = headerProbe('http', base, performance.now() + this.previewTimeoutMs, { method: 'GET', direct: true });
-          return httpRequest.promise;
-        })(),
-      };
       // Open the HEAD channel first: a single-threaded HTTP server must not accept a
       // silent TLS ClientHello ahead of its real HTTP request. Once that remote TCP
       // connection exists, HTTP response discovery and TLS negotiation run in parallel.
@@ -177,6 +167,19 @@ export class ServerManager {
           tlsRequest = certificateProbe('127.0.0.1', localPort, deadline);
           const certificate = await tlsRequest.promise;
           return certificate?.fingerprint256 ? { scheme: 'https', fingerprint: certificate.fingerprint256 } : null;
+        })(),
+      };
+      const httpProbe = {
+        cancel: () => { httpCancelled = true; httpRequest.cancel(); },
+        promise: (async () => {
+          const result = await httpRequest.promise;
+          if (result || httpCancelled || closed) return result;
+          // Give a slow but valid HEAD its full budget. A failed HEAD may mean this
+          // endpoint is TLS; finish that negotiation before issuing any fallback GET.
+          // This also releases a silent TLS connection on single-threaded HTTP servers.
+          if (await secureProbe.promise || httpCancelled || closed) return null;
+          httpRequest = headerProbe('http', base, performance.now() + this.previewTimeoutMs, { method: 'GET', direct: true });
+          return httpRequest.promise;
         })(),
       };
       const selected = await firstValid([httpProbe, secureProbe]);

@@ -31,7 +31,7 @@ function limits(sc){
 function setScroll(sc,t,l){if(isRoot(sc)){window.scrollTo({top:t,left:l,behavior:"instant"});}else{sc.scrollTop=t;sc.scrollLeft=l;}}
 function getScroll(sc){if(isRoot(sc))return{top:window.scrollY,left:window.scrollX};return{top:sc.scrollTop,left:sc.scrollLeft};}
 function setOs(v){
- osT=v;var de=rootSc();
+ osT=v;var de=rootSc();if(!(de instanceof HTMLElement))return;
  if(v)de.style.transform="translateY("+v+"px)";else de.style.transform="";
  try{parent.postMessage({__haloOs:{v:Math.round(v*10)/10,dy:Math.round((cy-sy)*10)/10,by:Math.round(by*10)/10}},"*")}catch(_e){}
 }
@@ -83,7 +83,7 @@ function bounceBack(){
 }
 function pushSample(x,y){var t=performance.now();samples.push({t:t,x:x,y:y});while(samples.length>2&&t-samples[0].t>120)samples.shift();}
 document.addEventListener("pointerdown",function(e){
- if(!window.__haloTouchOn||e.button!==0||e.target.closest("input,textarea,select,[contenteditable=true]"))return;
+ if(!window.__haloTouchOn||e.button!==0||!(e.target instanceof Element)||e.target.closest("input,textarea,select,[contenteditable=true]"))return;
  var sc=scrollerAt(e.target);
  if(!sc)return;
  cancelAnimationFrame(rafG);cancelAnimationFrame(rafD);cancelAnimationFrame(rafB);

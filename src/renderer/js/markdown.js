@@ -174,43 +174,50 @@ function rich(src) {
   return mdRender(src, cwd ? cwd.replace(/[\\/]$/, "") + "/__chat__.md" : null);
 }
 
-/* ---- 流式渲染切分：长回复只重渲染尾部，避免每 delta 全量 O(n²) ----
- * 规则：空行且其前一行不是列表续行（mdList 会把"空行+列表项"并入同一列表）时，
- * 该空行之前的段落即可冻结；代码围栏内不冻结。冻结语义与 mdBlocks 逐块渲染完全一致。 */
+// A block can be committed only after a complete blank line. A list can
+// continue after one blank line, even if its next marker is still incomplete.
 function mdStreamSplit(text) {
-  const lines = String(text ?? "").split("\n");
-  let fence = null;
-  let li = false;   // 自上次冻结点起是否处于列表块
-  let freeze = 0;   // lines[0..freeze) 可安全冻结
-  for (let i = 0; i < lines.length; i++) {
+  const lines = text.split("\n");
+  let fence = "", list = false, boundary = 0, offset = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
     const line = lines[i];
+    offset += line.length + 1;
     if (fence) {
-      if (/^\s*(`{3,}|~{3,})/.test(line)) fence = null;
+      if (line.trimStart().startsWith(fence)) fence = "";
       continue;
     }
-    if (/^\s*(`{3,}|~{3,})/.test(line)) { fence = line; continue; }
-    if (LI_RE.test(line)) { li = true; continue; }
-    if (line.trim() === "") {
-      const next = lines[i + 1];
-      const nextIsLi = next !== undefined && LI_RE.test(next);
-      if (!(li && nextIsLi)) freeze = i + 1; // 列表续行处不能冻结，其余空行都是安全切点
-      li = nextIsLi;
-      continue;
-    }
-    li = false;
+    const opening = line.match(/^\s*(`{3,}|~{3,})\s*\w*\s*$/);
+    if (opening) { fence = opening[1]; list = false; continue; }
+    if (!line.trim()) {
+      if (!list || (i + 2 < lines.length && !LI_RE.test(lines[i + 1]))) boundary = offset;
+      list = false;
+    } else list = LI_RE.test(line);
   }
-  return { frozen: lines.slice(0, freeze).join("\n"), tail: lines.slice(freeze).join("\n") };
+  return { frozen: text.slice(0, boundary), tail: text.slice(boundary) };
 }
 
-/* 增量渲染：frozen 部分渲染一次后冻结，只有 tail 随 delta 重渲 */
+const mdStreams = new WeakMap();
 function streamRender(el, text) {
-  const { frozen, tail } = mdStreamSplit(text);
-  if (el.__frozen !== frozen) {
-    el.__frozen = frozen;
-    el.innerHTML = rich(frozen) + (tail ? `<span class="md-tail">${rich(tail)}</span>` : "");
-  } else {
-    const t = el.querySelector(".md-tail");
-    if (t) t.innerHTML = rich(tail);
-    else if (tail) el.innerHTML = rich(frozen) + `<span class="md-tail">${rich(tail)}</span>`;
+  text = String(text ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const cwd = document.documentElement.dataset.projectCwd;
+  const previous = mdStreams.get(el);
+  // A corrected response or project switch invalidates relative image links.
+  const reuse = previous && previous.cwd === cwd && text.startsWith(previous.prefix)
+    && el.lastElementChild === previous.last;
+  const prefix = reuse ? previous.prefix : "";
+  const { frozen, tail } = mdStreamSplit(text.slice(prefix.length));
+  const live = reuse && previous.live;
+  if (live && !frozen && tail) {
+    live.innerHTML = rich(tail);
+    return;
   }
+  const html = (frozen ? rich(frozen) : "") + (tail ? '<span class="md-tail">' + rich(tail) + '</span>' : "");
+  if (reuse) {
+    if (live) live.remove();
+    if (html) el.insertAdjacentHTML("beforeend", html);
+  } else {
+    el.innerHTML = html;
+  }
+  const last = el.lastElementChild;
+  mdStreams.set(el, { cwd, prefix: prefix + frozen, last, live: tail ? last : null });
 }

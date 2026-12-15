@@ -16,12 +16,35 @@ otherwise Windows can resolve `multiUser.nsh` to NSIS's unrelated built-in
 `MultiUser.nsh` before searching the original template directory.
 
 The installer displays nine phases at actual operation boundaries. Elapsed
-time is measured with `GetTickCount`; it is not a countdown or simulated
-percentage. The native progress bar and current-file status remain active.
+time is measured with `GetTickCount`. An indeterminate native progress bar
+runs until Nsis7z reports its first valid positive byte count. It then tracks
+bytes through 85%, or switches at the write stage if totals are unavailable.
+The callback skips expensive 64-bit operations only when a conservative byte
+threshold proves the next visible tick is unreachable. Only a successful
+final validation advances the bar to 100%.
 Only phase messages are added to the details list, avoiding thousands of
 list-view updates while unpacking dependencies. Logs survive failed installs
 at `%TEMP%\Pi-Halo-<version>-install.log` and are copied to `install.log` in the
 application directory on completion.
+
+`installer-process.nsh` combines capability and process checks into one
+noninteractive query. It preserves the stock prompt and retry loop. Automatic
+close requires a matching registered directory, the main executable, ASAR
+and a matching executable path. If only a process name is available, a
+possible match requires manual closure or cancellation. Upgrade still invokes
+the previous version's uninstaller with its data-preservation flags and
+rollback handling. Existing installations gain the new uninstaller on the
+following upgrade.
+
+The physical Wrangler CLI uses the preload in `src/main/cloudflare-cli.cjs`
+to load the Cloudflare SDK and its web shim together from ASAR. Pi keeps its
+Node dependency tree on disk. Alternate AWS and Smithy bundler distributions
+stay in ASAR. Three SDKs omit redundant TypeScript sources in their own
+`src` directories. Preserve licenses, both runtime module formats and
+Wrangler templates when updating dependencies. Run
+`node test/verify-installer-dependencies.mjs` to check Node exports, source
+counterparts and physical entry points. On Windows the test also runs
+Wrangler offline with an isolated SDK archive under Electron-as-Node.
 
 For per-user installs, an empty destination on the same volume receives the
 already-extracted directory with `Rename`, avoiding a second copy of every
@@ -71,6 +94,12 @@ Run `node test/verify-installer-native.mjs --runtime --nsis <makensis.exe>`
 after NSIS is available. Its silent, non-installing fixture checks extraction
 and exports with a missing output directory and two concurrent processes.
 Artifact verification also compares the DLL embedded in the actual setup EXE.
+
+Run `node test/verify-installer-progress.mjs --runtime --nsis <makensis.exe> --plugins <plugins/x86-unicode>`
+and `node test/verify-installer-process.mjs` with the same arguments for
+Windows progress and process probes. `node build/test-installer-fastpath.cjs`
+uses `ELECTRON_BUILDER_CACHE` or the repository QA cache. It exercises directory
+moves, copy fallback, file locks and restoration using temporary data.
 
 For visual checks without installing or starting the app, compile
 `node test/tools/build-installer-ui-preview.mjs --nsis <makensis.exe>` and open

@@ -1,7 +1,15 @@
 // Xterm uses cell coordinates, which differ from string offsets for Chinese
 // characters. Keep a position for each character, including wrapped URL rows.
+/**
+ * @typedef {{x:number, y:number}} CellPoint
+ * @typedef {(event:MouseEvent, url:string)=>void} FollowLink
+ * @typedef {{text:string, range:{start:CellPoint, end:CellPoint}, activate:FollowLink}} TerminalLink
+ * @param {Pick<TerminalWidget, 'buffer'>} term
+ * @param {FollowLink} activate
+ */
 export function createTerminalLinkProvider(term, activate) {
   return {
+    /** @param {number} y @param {(links:TerminalLink[]|undefined)=>void} callback */
     provideLinks(y, callback) {
       const buffer = term.buffer.active;
       let first = y - 1, last = first;

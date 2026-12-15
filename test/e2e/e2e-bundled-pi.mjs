@@ -116,7 +116,8 @@ try {
   assert.ok(calls[0].tools.some(t => t.function.name === 'powershell'));
   assert.ok(!calls[0].tools.some(t => t.function.name === 'bash'));
   const policy = fs.readFileSync('assets/delivery-policy.md', 'utf8');
-  const skills = ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt'];
+  const skills = ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt',
+    'halo-video-subtitles', 'halo-ui-design', 'halo-project-debug', 'halo-preview-test'];
   // Check the actual provider payload from the packaged session, not just the
   // resource inventory or a separately invoked extension handler.
   for (const call of calls) {
@@ -126,14 +127,14 @@ try {
     assert.equal(prompt.split(policy).length - 1, 1, 'The delivery policy must not duplicate across tool turns');
     assert.ok(prompt.includes(agentPrompt), 'The selected custom agent must reach every provider request');
     assert.ok(prompt.includes(projectRule), 'Project AGENTS.md must reach the provider');
-    for (const skill of skills) assert.ok(prompt.includes(skill), `Packaged ${skill} must remain exposed`);
+    for (const skill of skills) assert.equal(prompt.split(`<name>${skill}</name>`).length - 1, 1, `${mode} must expose ${skill} exactly once in the skill list`);
   }
   fs.mkdirSync('test/results', { recursive: true });
   fs.writeFileSync(`test/results/${mode}-kernel-prompts.json`, JSON.stringify({
     passed: true, sdkVersion: JSON.parse(fs.readFileSync('package.json', 'utf8')).dependencies['@earendil-works/pi-coding-agent'],
     provider: 'local-fixture', requests: calls.length, verbatimPolicy: true, customAgent: true, projectRules: true, skills,
   }, null, 2));
-  console.log(`PASS ${mode} provider payload preserves delivery policy, custom agent, project rules and all six bundled skills`);
+  console.log(`PASS ${mode} provider payload preserves delivery policy, custom agent, project rules and all ${skills.length} bundled skills`);
   const toolResults = calls.at(-1).messages.filter(m => m.role === 'tool');
   assert.ok(toolResults.some(m => String(m.content).includes('bundled-pi-ok')), 'Native PowerShell read must succeed');
   if (desktopExpected) {

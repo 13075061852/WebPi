@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 const playbackMessages = {
   deleted: '本地视频已删除',
   expired: '视频链接已失效或被删除',
@@ -5,9 +6,11 @@ const playbackMessages = {
   unknown: '该记录未保存视频地址',
 };
 
-export function initVideoHistory({ body, api, open } = {}) {
+/** @param {{body:HTMLElement, api:Pick<MediaApi, 'videoHistory'|'videoHistoryPlayback'>, open:()=>void}} options */
+export function initVideoHistory({ body, api, open }) {
   const doc = body.ownerDocument;
   let listRequest = 0, playbackRequest = 0, active = null, pending = null;
+  /** @template {keyof HTMLElementTagNameMap} K @param {K} tag @param {string} [className] @param {string} [text] */
   const node = (tag, className, text) => {
     const element = doc.createElement(tag);
     if (className) element.className = className;
@@ -38,6 +41,7 @@ export function initVideoHistory({ body, api, open } = {}) {
     label.textContent = status === 'deleted' ? playbackMessages.deleted : status === 'expired' ? playbackMessages.expired : '';
     sourceRow.querySelectorAll('button').forEach(button => { button.disabled = status === 'deleted' || status === 'expired'; });
   }
+  /** @param {VideoRecord} job @param {'local'|'remote'} source */
   async function play(job, source, sourceRow, record, notice) {
     stopPlayback();
     const sequence = playbackRequest;
@@ -106,6 +110,7 @@ export function initVideoHistory({ body, api, open } = {}) {
       notice.textContent = playbackMessages.unavailable;
     }
   }
+  /** @param {VideoRecord} job */
   function renderRecord(job) {
     const record = node('div', 'video-history-record');
     record.dataset.jobId = job.id;
@@ -126,7 +131,7 @@ export function initVideoHistory({ body, api, open } = {}) {
     const notice = node('div', 'video-history-notice');
     notice.setAttribute('role', 'status');
     notice.setAttribute('aria-live', 'polite');
-    for (const [source, address] of [['local', job.file], ['remote', job.url]]) {
+    for (const [source, address] of /** @type {const} */ ([['local', job.file], ['remote', job.url]])) {
       if (!address) continue;
       const sourceRow = node('div', 'video-history-source');
       sourceRow.dataset.source = source;

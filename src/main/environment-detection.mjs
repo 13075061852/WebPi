@@ -6,7 +6,11 @@ const WINGET_HELP = 'https://learn.microsoft.com/windows/package-manager/winget/
 const PYTHON_PROBE = 'import json,sys; print(json.dumps({"version":sys.version.split()[0],"path":sys.executable}))';
 const PATH_PROBE = '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); @{machine=[Environment]::GetEnvironmentVariable("Path", "Machine"); user=[Environment]::GetEnvironmentVariable("Path", "User")} | ConvertTo-Json -Compress';
 
-/** Small, hidden, bounded probes; never invoke command text through a shell. */
+/** Small, hidden, bounded probes; never invoke command text through a shell.
+ * @param {string} file
+ * @param {string[]} args
+ * @param {{env?: NodeJS.ProcessEnv, timeoutMs?: number}} [options]
+ */
 function runCommand(file, args, { env, timeoutMs = 8000 } = {}) {
   return new Promise((resolve) => {
     let child;
@@ -205,6 +209,12 @@ function pathProblem(tool, deps) {
     error: `已找到可用的 ${tool.name}，但尚未加入 PATH；一键配置将修复当前用户的命令路径。` };
 }
 
+// Appending the working directory cannot displace a broken command earlier in PATH.
+function pathConflict(tool, conflictPath) {
+  return { ...tool, installed: false, problem: 'conflict', conflictPath,
+    error: `PATH 中优先匹配的 ${tool.name} 命令不可用。已找到其他可用版本，请检查 PATH 顺序。` };
+}
+
 async function probe(file, args, deps) {
   try {
     return await deps.run(file, args, { env: deps.env });
@@ -215,6 +225,7 @@ async function probe(file, args, deps) {
 
 async function pythonStatus(deps) {
   const names = deps.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'];
+  /** @type {Array<{file: string, args: string[], needsPath?: boolean}>} */
   const candidates = executableCandidates(names, deps).map((file) => ({ file, args: ['-I', '-c', PYTHON_PROBE] }));
   if (deps.platform === 'win32') {
     candidates.push(...executableCandidates(['py'], deps).map((file) => ({ file, args: ['-3', '-I', '-c', PYTHON_PROBE] })));
@@ -228,17 +239,23 @@ async function pythonStatus(deps) {
     if (key !== 'PYTHON_MANAGER_AUTOMATIC_INSTALL' && key.toLowerCase() === 'python_manager_automatic_install') delete probeEnv[key];
   }
   const seen = new Set();
+  const firstCommands = new Map();
+  const api = deps.platform === 'win32' ? path.win32 : path.posix;
   for (const { file, args, needsPath } of candidates) {
     const key = pathKey(file, deps.platform);
     if (seen.has(key)) continue;
     seen.add(key);
+    const command = api.basename(key);
+    if (!needsPath && !firstCommands.has(command)) firstCommands.set(command, file);
     const result = await probe(file, args, { ...deps, env: probeEnv });
     if (result.code !== 0) continue;
     try {
       const value = JSON.parse(result.stdout.trim());
-      const api = deps.platform === 'win32' ? path.win32 : path.posix;
       if (!/^3\.\d+\.\d+(?:[\w.+-]*)$/.test(value.version) || !api.isAbsolute(value.path) || !deps.exists(value.path) || privateRuntime(value.path, deps)) continue;
       const tool = { id: 'python', name: 'Python', installed: true, version: value.version, path: value.path };
+      // py -3, python3 and python are distinct shell commands.
+      const first = firstCommands.get(needsPath ? api.basename(pathKey(value.path, deps.platform)) : command);
+      if (first && first !== file) return pathConflict(tool, first);
       return needsPath ? pathProblem(tool, deps) : tool;
     } catch { /* An alias or another executable did not return a Python result. */ }
   }
@@ -257,7 +274,9 @@ async function versionStatus(id, name, names, pattern, deps) {
     const version = String(result.stdout || '').trim().match(pattern)?.[1];
     if (version) {
       const tool = { id, name, installed: true, version, path: file };
-      return id !== 'winget' && !availablePaths.has(pathKey(file, deps.platform)) ? pathProblem(tool, deps) : tool;
+      if (id === 'winget') return tool; // Invoked by absolute path, not by the shell.
+      if (candidates.length && file !== candidates[0]) return pathConflict(tool, candidates[0]);
+      return availablePaths.has(pathKey(file, deps.platform)) ? tool : pathProblem(tool, deps);
     }
   }
   return { id, name, installed: false, version: null, path: null,
@@ -270,7 +289,7 @@ export async function detectEnvironment(options = {}) {
   const deps = dependencies(options);
   // Detection must not change the caller's process or persisted environment.
   deps.env = { ...deps.env };
-  await refreshProcessPath(deps);
+  if (!options.pathRefreshed) await refreshProcessPath(deps);
   const [python, node, git, winget] = await Promise.all([
     pythonStatus(deps),
     versionStatus('node', 'Node.js', ['node'], /^v(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/, deps),

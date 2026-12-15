@@ -15,6 +15,10 @@ assert.match(source, /state -ceq 'uploaded'/);
 assert.match(source, /digest -ieq "sha256:/);
 assert.match(source, /size -eq \$Local.size/);
 assert.match(source, /Assert-Draft \$release/);
+assert.match(source, /release-local\.json/);
+assert.match(source, /git\/ref\/tags\/\$tag/);
+assert.match(source, /verify-windows-signatures\.ps1/);
+assert.match(source, /actions\/runs\/\$env:GITHUB_RUN_ID/);
 assert.match(source, /\$maxAttempts = 3/);
 assert.doesNotMatch(source, /gh release upload \$tag @assets --clobber/);
 if (process.platform !== 'win32') {
@@ -31,6 +35,9 @@ const report = { version: '1.2.3', assets: names };
 for (const [i, key] of ['executable', 'blockmap', 'latest'].entries()) {
   report[key] = { file: names[i], sha256: assets[i].digest.slice(7) };
 }
+const commit = 'a'.repeat(40);
+const prepared = { version: report.version, commit, passed: true, artifacts: report,
+  ci: { status: 'completed', conclusion: 'success', headSha: commit } };
 const wrapper = String.raw`
 param([string] $ProductionScript)
 $ErrorActionPreference = 'Stop'
@@ -39,9 +46,30 @@ $script:calls = [Collections.Generic.List[object]]::new()
 $script:counts = @{}
 $script:reads = 0
 $script:created = $false
+$script:tagReads = 0
+$signatureTracker = @{ checks = 0 }
+$env:HALO_EXPECTED_SIGNER_SUBJECT = $fixture.signer
+$env:GITHUB_ACTIONS = $fixture.actions
+if ($fixture.cloud) {
+  $env:GITHUB_ACTIONS = 'true'
+  $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+  $env:GITHUB_JOB = 'upload'
+  $env:GITHUB_WORKFLOW_REF = 'offline/fixture/.github/workflows/release.yml@refs/heads/main'
+  $env:GITHUB_EVENT_PATH = (Join-Path (Get-Location) 'event.json')
+  $env:GITHUB_RUN_ID = '99'
+  $env:GITHUB_RUN_ATTEMPT = '2'
+  $env:GITHUB_SHA = 'c' * 40
+}
 $script:release = [PSCustomObject]@{ id = 91; tag_name = 'v1.2.3'; draft = $true; assets = @($fixture.assets) }
 if ($fixture.published) { $script:release.draft = $false }
 function Start-Sleep { param($Seconds) }
+function Get-AuthenticodeSignature {
+  param($LiteralPath)
+  if ([IO.Path]::GetFileName($LiteralPath) -cne $fixture.expected[0].name) { throw 'Wrong signature target' }
+  $signatureTracker.checks++
+  return [PSCustomObject]@{ Status = $fixture.signature; SignerCertificate = @{ Subject = 'CN=Fixture' }
+    TimeStamperCertificate = $fixture.timestamp }
+}
 function gh {
   $argv = @($args)
   $script:calls.Add($argv)
@@ -51,6 +79,23 @@ function gh {
       $script:fixture.metadataFailures--
       $global:LASTEXITCODE = 1
       return
+    }
+    if ($argv[-1] -ceq 'repos/offline/fixture/git/ref/tags/v1.2.3') {
+      $script:tagReads++
+      $object = @{ type = 'commit'; sha = $fixture.tagSha }
+      if ($fixture.annotated) { $object = @{ type = 'tag'; sha = 'b' * 40 } }
+      if ($fixture.moved -and $script:tagReads -eq 2) { $object.sha = 'f' * 40 }
+      return (@{ ref = 'refs/tags/v1.2.3'; object = $object } | ConvertTo-Json -Compress)
+    }
+    if ($argv[-1] -ceq ('repos/offline/fixture/git/tags/' + 'b' * 40)) {
+      return (@{ sha = 'b' * 40; object = @{ type = 'commit'; sha = $fixture.tagSha } } | ConvertTo-Json -Compress)
+    }
+    if ($argv[-1] -ceq 'repos/offline/fixture/actions/runs/99') {
+      $run = @{ id = 99; run_attempt = 2; head_sha = 'c' * 40; repository = @{ full_name = 'offline/fixture' }
+        status = 'in_progress'; event = 'workflow_dispatch'; path = '.github/workflows/release.yml' }
+      if ($fixture.staleRun) { $run.status = 'completed' }
+      if ($fixture.wrongWorkflow) { $run.path = '.github/workflows/ci.yml' }
+      return ($run | ConvertTo-Json -Compress)
     }
     if ($argv[-1] -like '*releases?per_page=100') {
       if ($fixture.absent -and -not $script:created) { return '[[]]' }
@@ -92,7 +137,7 @@ function gh {
 }
 $failure = $null
 try { . $ProductionScript } catch { $failure = $_.Exception.Message }
-[PSCustomObject]@{ error = $failure; calls = @($script:calls.ToArray()); reads = $script:reads } |
+[PSCustomObject]@{ error = $failure; calls = @($script:calls.ToArray()); reads = $script:reads; signatureChecks = $signatureTracker.checks } |
   ConvertTo-Json -Depth 15 | Set-Content -LiteralPath result.json -Encoding UTF8
 `;
 const scenarios = [];
@@ -102,16 +147,57 @@ function scenario(name, extra, verify, setup = () => {}) {
   mkdirSync(path.join(cwd, 'dist'));
   names.forEach((file, i) => writeFileSync(path.join(cwd, 'dist', file), content[i]));
   writeFileSync(path.join(cwd, 'test/results/release-artifacts.json'), JSON.stringify(report));
-  writeFileSync(path.join(cwd, 'fixture.json'), JSON.stringify({ assets, expected: assets, ...extra }));
+  if (!extra.cloud && !extra.noLocal) {
+    writeFileSync(path.join(cwd, 'test/results/release-local.json'), JSON.stringify({ ...prepared, ...extra.local }));
+  }
+  if (extra.cloud) writeFileSync(path.join(cwd, 'event.json'), JSON.stringify({
+    inputs: { tag: extra.dispatchTag || 'v1.2.3' }, repository: { full_name: 'offline/fixture' },
+  }));
+  writeFileSync(path.join(cwd, 'fixture.json'), JSON.stringify({ assets, expected: assets, tagSha: commit, ...extra }));
   writeFileSync(path.join(cwd, 'wrapper.ps1'), wrapper);
   setup(cwd);
   scenarios.push({ name, cwd, verify });
 }
 function success(result) { assert.equal(result.error, null); }
 function uploadNames(result) { return result.uploads.map(call => path.basename(call[3])); }
+function blocked(pattern) {
+  return result => {
+    assert.match(result.error, pattern);
+    assert.equal(result.calls.filter(call => call[0] === 'release').length, 0, 'No draft creation or upload permitted');
+  };
+}
 try {
+  scenario('no-preparation', { noLocal: true }, blocked(/Missing release-local/));
+  scenario('actions-flag-alone', { noLocal: true, actions: 'true' }, blocked(/Missing release-local/));
+  for (const [name, local] of Object.entries({
+    failed: { passed: false }, wrongType: { passed: 'false' }, wrongVersion: { version: '1.2.2' },
+    shortSha: { commit: 'a'.repeat(7) }, mismatchedCi: { ci: { ...prepared.ci, headSha: 'f'.repeat(40) } },
+    failedCi: { ci: { ...prepared.ci, conclusion: 'failure' } },
+    badList: { artifacts: { ...report, assets: names.slice(0, 2) } },
+  })) scenario('bad-evidence-' + name, { local }, blocked(/release-local/));
+  for (const key of ['executable', 'blockmap', 'latest']) {
+    const artifacts = { ...report, [key]: { ...report[key], sha256: '0'.repeat(64) } };
+    scenario('mismatched-' + key, { local: { artifacts } }, blocked(/artifact mismatch/));
+  }
+  scenario('wrong-tag', { tagSha: 'f'.repeat(40) }, blocked(/Remote tag commit differs/));
+  scenario('moved-tag', { moved: true }, blocked(/changed during upload/));
+  scenario('annotated-tag', { annotated: true }, success);
+  scenario('wrong-annotated-tag', { annotated: true, tagSha: 'f'.repeat(40) }, blocked(/Remote tag commit differs/));
+  scenario('cloud-retry', { cloud: true, assets: assets.slice(0, 2) }, result => {
+    success(result);
+    assert.deepEqual(uploadNames(result), ['latest.yml']);
+    assert.ok(result.calls.some(call => call.at(-1).endsWith('/actions/runs/99')));
+  });
+  scenario('cloud-wrong-tag', { cloud: true, dispatchTag: 'v1.2.4' }, blocked(/release dispatch/));
+  scenario('cloud-wrong-workflow', { cloud: true, wrongWorkflow: true }, blocked(/workflow run/));
+  scenario('cloud-stale', { cloud: true, staleRun: true }, blocked(/workflow run/));
+  const signed = { signer: 'CN=Fixture', signature: 'Valid', timestamp: { Subject: 'Fixture time' } };
+  scenario('signed', signed, result => { success(result); assert.equal(result.signatureChecks, 1); });
+  scenario('unsigned-when-required', { ...signed, signature: 'NotSigned' }, blocked(/Signature verification failed/));
+  scenario('wrong-signer', { ...signed, signer: 'CN=SomeoneElse' }, blocked(/Unexpected signer/));
+  scenario('missing-timestamp', { ...signed, timestamp: null }, blocked(/timestamp missing/));
   scenario('already-verified', {}, result => {
-    success(result); assert.deepEqual(result.uploads, []);
+    success(result); assert.deepEqual(result.uploads, []); assert.equal(result.signatureChecks, 0);
   });
   scenario('new-draft', { absent: true, assets: [] }, result => {
     success(result); assert.deepEqual(uploadNames(result), names);
@@ -176,7 +262,7 @@ try {
   }, cwd => writeFileSync(path.join(cwd, 'test/results/release-artifacts.json'),
     JSON.stringify({ ...report, assets: [names[0], names[1], '../unverified.exe'] })));
 
-  // One interpreter for all scenarios avoids paying Windows PowerShell cold start 22 times.
+  // One interpreter avoids paying the Windows PowerShell cold start on each case.
   writeFileSync(path.join(sandbox, 'cases.json'), JSON.stringify(scenarios.map(item => item.cwd)));
   writeFileSync(path.join(sandbox, 'batch.ps1'), [
     'param([string] $ProductionScript)',
@@ -186,7 +272,7 @@ try {
     "  try { & (Join-Path $case 'wrapper.ps1') -ProductionScript $ProductionScript } finally { Pop-Location }",
     '}',
   ].join('\n'));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL)/i.test(key)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL|^GITHUB_|^HALO_EXPECTED_SIGNER_)/i.test(key)));
   Object.assign(env, { RELEASE_TAG: 'v1.2.3', GITHUB_REPOSITORY: 'offline/fixture', GH_CONFIG_DIR: sandbox,
     HOME: sandbox, USERPROFILE: sandbox, APPDATA: sandbox, LOCALAPPDATA: sandbox,
     PSModulePath: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/Modules') });

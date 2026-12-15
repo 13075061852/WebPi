@@ -1,7 +1,9 @@
 export function initCloudflareSettings({ root = document, api = window.halo } = {}) {
+  /** @returns {HTMLElement} */
   const get = id => root.querySelector(`#${id}`);
   if (!get('cloudflareSettings')) return { refresh: async () => {} };
   let busy = false, sequence = 0;
+  /** @param {CloudflareStatus} state */
   function render(state) {
     get('cloudflareSettings').dataset.state = state.authorized ? 'ready' : 'unknown';
     get('cloudflareAuthStatus').textContent = state.authorized ? '已授权' : '未授权';

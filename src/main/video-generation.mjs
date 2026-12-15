@@ -11,8 +11,28 @@ import { videoHistoryLocation, videoHistoryURL } from './video-history.mjs';
 const DOWNLOAD_LIMIT = 512 * 1024 * 1024;
 const sameCwd = (a, b) => process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 export class VideoGeneration {
+  /**
+   * @param {import('./video-settings.mjs').VideoSettings} settings
+   * @param {string} jobsFile
+   * @param {object} [options]
+   * @param {Partial<ReturnType<typeof createVideoProviders>>} [options.providers]
+   * @param {import('./video-pricing.mjs').VideoPricing} [options.pricing]
+   * @param {import('./video-confirmations.mjs').VideoConfirmations['ask']} [options.confirmGeneration]
+   * @param {typeof fetch} [options.fetchImpl]
+   * @param {number} [options.pollMs]
+   * @param {number} [options.waitMs]
+   * @param {() => number} [options.now]
+   */
   constructor(settings, jobsFile, { providers, pricing, confirmGeneration, fetchImpl = fetch, pollMs = 10000, waitMs = 15 * 60 * 1000, now = Date.now } = {}) {
-    Object.assign(this, { settings, jobsFile, providers, pricing, confirmGeneration, fetch: fetchImpl, pollMs, waitMs, now });
+    this.settings = settings;
+    this.jobsFile = jobsFile;
+    this.providers = providers;
+    this.pricing = pricing;
+    this.confirmGeneration = confirmGeneration;
+    this.fetch = fetchImpl;
+    this.pollMs = pollMs;
+    this.waitMs = waitMs;
+    this.now = now;
     this.busy = false;
   }
   jobs() {
@@ -79,7 +99,8 @@ export class VideoGeneration {
     const hash = createHash('sha256');
     let bytes = 0, header = Buffer.alloc(0), complete = false;
     try {
-      for await (const chunk of response.body || []) {
+      const body = /** @type {import('node:stream/web').ReadableStream<Uint8Array>} */ (response.body);
+      for await (const chunk of body || []) {
         signal?.throwIfAborted();
         bytes += chunk.length;
         if (bytes > DOWNLOAD_LIMIT) throw Error('视频超过 512 MB');
@@ -269,7 +290,7 @@ export function videoTool(cwd, getService) {
     description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。本工具内置强制确认闸门：调用 action="generate" 时，系统会先在对话内弹出「视频参数确认区」并暂停等待用户点击确认或取消，用户点击确认前不会调用收费平台 API、也不会产生费用。因此只要用户明确要求生成视频，先用 models 查看同一套 default_config 和参数要求后，必须直接调用 action="generate" 来唤起对话内的视频参数确认区；严禁在未调用 generate 时用纯文本让用户“请在视频参数确认区确认”或口头二次追问（不调用 generate 界面不会弹出确认区）。若用户在确认区拒绝或未确认，改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 在用户确认后提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后界面会在回复底部统一显示视频交付卡片，正文只需简短说明实际 provider_name、model 和 usage.amount/usage.unit（usage 为 null 时说明平台未返回实际消耗，不以预估代替），不要重复输出播放链接或裸路径（仅重命名/移动后给出一次最终路径链接）。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['generate', 'status', 'list', 'models'] },
-      prompt: { type: 'string', description: '完整视频场景文本。用户已有完整可执行场景、连续动作脚本、分镜或多项具体视觉约束时，默认原文保留措辞、分段、时序与细节，不润色、概括或压缩；后续只说生成也沿用该脚本。仅明确要求优化或场景信息不足的简单请求才按 halo-video-prompt 补全，用户禁止改写时始终用原文。' },
+      prompt: { type: 'string', description: '完整视频场景文本。用户已有完整可执行场景、连续动作脚本、分镜或多项具体视觉约束时，默认原文保留措辞、分段、时序与细节，不润色、概括或压缩；后续只说生成也沿用该脚本。仅在明确要求优化或场景信息不足时按已启用的提示词技能补全，用户禁止改写时始终用原文。' },
       task_id: { type: 'string' },
       provider: { type: 'string', enum: Object.keys(VIDEO_PROVIDERS) }, model: { type: 'string' },
       first_frame: { type: 'string', description: '可选，用户指定的首帧图片本地路径' },

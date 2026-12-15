@@ -1,15 +1,31 @@
+import { updateNotes } from './update-notes.mjs';
+
+/**
+ * @param {{updater:import('electron-updater').AppUpdater, app:import('electron').App,
+ *   emit?:(state:object)=>void, getWindow:()=>Electron.BrowserWindow|null,
+ *   getTasks?:()=>Promise<Array<{name:string}>>, confirmInstall?:(tasks:Array<{name:string}>)=>Promise<string>,
+ *   beforeInstall?:()=>Promise<void>, onInstallError?:(error:Error)=>void,
+ *   skippedVersion?:unknown, saveSkippedVersion?:(version:string)=>void,
+ *   loadHistory?:()=>Promise<Array<{version:string,body:string}>>,
+ *   schedule?:(handler:()=>void,ms:number)=>NodeJS.Timeout, cancel?:(timer:NodeJS.Timeout)=>void}} options
+ */
 export function createAppUpdates({updater, app, emit = () => {}, getWindow,
+  skippedVersion, saveSkippedVersion = () => {}, loadHistory,
   getTasks = async () => [], confirmInstall = async () => 'cancel', beforeInstall = async () => {}, onInstallError = () => {},
   schedule = (fn, ms) => setTimeout(fn, ms), cancel = timer => clearTimeout(timer)}) {
   let checking, downloading, installing = false, deciding = false, waitTimer, waiting = false, disposed = false;
-  let state = {status:'idle', currentVersion:app.getVersion(), version:null, percent:0};
+  let manualRequested = false;
+  let state = {status:'idle', currentVersion:app.getVersion(), version:null, percent:0, revision:0, releaseNotes:''};
   // This controller starts the download exactly once after each successful check.
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
   updater.autoRunAppAfterInstall = true;
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
-  const update = patch => { state = {...state,...patch}; emit(state); };
+  // GitHub's versioned notes prevent a stale Atom entry from being shown
+  // for a newer manifest while the two endpoints are syncing.
+  updater.fullChangelog = true;
+  const update = patch => { state = {...state,...patch,revision:state.revision+1}; emit(state); };
   const progress = value => { const win = getWindow(); if (win && !win.isDestroyed()) win.setProgressBar(value); };
   const stopWaiting = () => { waiting = false; if (waitTimer) cancel(waitTimer); waitTimer = undefined; };
   const failed = error => {
@@ -19,37 +35,58 @@ export function createAppUpdates({updater, app, emit = () => {}, getWindow,
   };
   updater.on('error', error => { if (installing) failed(error); });
   updater.on('download-progress', info => {
-    if (!downloading || disposed) return;
+    if (!downloading || disposed || state.status !== 'downloading') return;
     const percent = Math.max(0, Math.min(100, Math.round(info.percent || 0)));
     update({status:'downloading',percent}); progress(percent / 100);
   });
+  async function fillMissingNotes(version) {
+    if (!loadHistory) return;
+    try {
+      const release = (await loadHistory()).find(item => item.version === version);
+      if (disposed || state.version !== version || !release || state.releaseNotes ||
+        !['downloading','ready'].includes(state.status)) return;
+      const releaseNotes = updateNotes({version, releaseNotes:release.body});
+      if (releaseNotes) update({releaseNotes});
+    } catch { /* Release history is optional and must never block a verified download. */ }
+  }
   async function check(manual = false) {
-    if (checking) return checking;
+    if (disposed) return state;
+    if (checking) { manualRequested ||= manual; await checking; return state; }
     if (downloading || installing || deciding || ['ready','waiting'].includes(state.status)) return state;
     if (!app.isPackaged) { if(manual) update({status:'development'}); return state; }
+    manualRequested = manual;
     checking = (async () => {
       const previous = state;
-      update({status:'checking',error:null});
+      update({status:'checking',version:null,percent:0,error:null,releaseNotes:''});
+      /** @type {import('electron-updater').UpdateInfo | undefined} */
       let available;
       const found = info => { available = info; };
       updater.once('update-available', found);
       try {
         await updater.checkForUpdates();
         if (disposed) return;
-        update(available ? {status:'available',version:available.version} : {status:'current',version:null});
-        if (available) await download();
-      } catch (error) { if (!disposed) update(manual ? {status:'error',error:error.message} : previous); }
+        if (!available) { update({status:'current'}); return; }
+        const version = available.version;
+        if (!manualRequested && version === skippedVersion) {
+          update({status:'skipped',version});
+          return;
+        }
+        update({status:'available',version,releaseNotes:updateNotes(available)});
+        await download();
+      } catch (error) { if (!disposed) update(manualRequested ? {status:'error',error:error.message} : previous); }
       finally { updater.removeListener('update-available', found); }
     })();
     try { await checking; } finally { checking = undefined; }
     return state;
   }
   async function download() {
-    if (downloading) return downloading;
+    if (downloading) { await downloading; return state; }
     if (disposed || installing || ['ready','waiting'].includes(state.status)) return state;
     if (state.status !== 'available') throw Error('请先检查是否有新版本');
     downloading = Promise.resolve().then(async () => {
+      if (disposed) return;
       update({status:'downloading',percent:0,error:null}); progress(0);
+      if (!state.releaseNotes) void fillMissingNotes(state.version);
       try {
         await updater.downloadUpdate();
         if (!disposed) { update({status:'ready',percent:100}); progress(-1); }
@@ -79,15 +116,30 @@ export function createAppUpdates({updater, app, emit = () => {}, getWindow,
     }, 1500);
     waitTimer?.unref?.();
   };
-  async function install() {
+  function requireReady(version) {
+    if (state.status !== 'ready') throw Error('更新尚未下载完成');
+    if (!version || version !== state.version) throw Error('更新版本已变化，请重新查看更新内容');
+  }
+  function skip(version) {
+    if (disposed || installing || deciding) return state;
+    requireReady(version);
+    // Only acknowledge the skip after the atomic settings write succeeds.
+    saveSkippedVersion(version);
+    skippedVersion = version;
+    update({status:'skipped',percent:0,releaseNotes:'',tasks:[],error:null});
+    return state;
+  }
+  async function install(version) {
     if (deciding || installing || disposed) return state;
-    if (!['ready','waiting'].includes(state.status)) throw Error('更新尚未下载完成');
+    requireReady(version);
     const previous = state;
     deciding = true;
     update({status:'preparing',error:null});
     try {
       const tasks = await getTasks();
+      if (disposed) return state;
       const choice = tasks.length ? await confirmInstall(tasks) : 'now';
+      if (disposed) return state;
       if (choice === 'now') await beginInstall();
       else if (choice === 'wait') { stopWaiting(); waiting = true; update({status:'waiting',tasks,error:null}); poll(); }
       else update(previous);
@@ -97,6 +149,6 @@ export function createAppUpdates({updater, app, emit = () => {}, getWindow,
     return state;
   }
   function cancelInstall() { if (waiting) { stopWaiting(); update({status:'ready',tasks:[],error:null}); } return state; }
-  return {check, download, install, cancelInstall, getState:() => state,
+  return {check, download, install, skip, cancelInstall, getState:() => state,
     dispose:() => { disposed = true; stopWaiting(); }};
 }

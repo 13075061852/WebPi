@@ -1,13 +1,16 @@
+/// <reference path="./panel-bridge.d.ts" />
 /* ============================================================
    Pi Halo — 远程 SSH 服务器列表、延迟探测与端口预览界面
    ============================================================ */
+
+import { mountConversationList } from './conversation-list.mjs';
 
 export const portKey = (id, item) => JSON.stringify([id, item.protocol, item.address, item.port]);
 
 export function createServerUI({
   $, $$, S, esc, normPath, toast, openModal, closeModal, fileEditor,
   ensurePreviewWidth, setPreviewCollapsed, previewUsesTouch,
-  sessionNotDeleted, addConversationFold, applyState, restoreHistory, loadSessions,
+  sessionNotDeleted, addConversationFold, applyState, restoreHistory, loadSessions, loadResources,
   removeWorkspaceItem, setConversationWaiting, clearChat, loadQuota, finishSessionSwitch,
   openSession, requestDeleteSession, conversationActions, syncSessionDeleteControls,
   onServersRefreshed, stateRef, api = window.halo,
@@ -31,7 +34,7 @@ export function createServerUI({
   let lastServerItems = [];
   let lastSelectedServer = null;
 
-  const isServerTabActive = () => document.querySelector('.nav-item.active')?.dataset.tab === "skills";
+  const isServerTabActive = () => document.querySelector('.nav-item.active')?.getAttribute('data-tab') === "skills";
 
   function updatePortSelection() {
     const currentKey = stateRef.getSelectedPortKey();
@@ -75,10 +78,11 @@ export function createServerUI({
     const seq = ++portRequest, box = $("#serverPorts");
     box.innerHTML = '<div class="res-empty">正在读取监听端口…</div>';
     const cached = portCache.get(id);
-    const result = !force && cached && Date.now() - cached.updated < 15000 ? { ok: true, data: cached } : await api.serverPorts(id);
+    const result = !force && cached && Date.now() - cached.updated < 15000
+      ? /** @type {const} */ ({ ok: true, data: cached }) : await api.serverPorts(id);
     if (seq !== portRequest || id !== portServerId) return;
     box.replaceChildren();
-    if (!result.ok) {
+    if (result.ok === false) {
       const error = document.createElement("div");
       error.className = "res-empty";
       error.textContent = result.error + "，点击刷新重试";
@@ -224,7 +228,7 @@ export function createServerUI({
       if (!result?.ok) throw Error(result?.error || "连接服务器失败");
       clearChat();
       applyState(result.data);
-      await restoreHistory();
+      await Promise.all([restoreHistory(), loadResources()]);
       await loadSessions();
       collapsedServers.delete(server.id);
       saveServerFolds();
@@ -260,7 +264,7 @@ export function createServerUI({
       if (!result.ok) throw Error(result.error);
       clearChat(); applyState(result.data);
       void loadQuota(S.state?.model?.provider, true);
-      await restoreHistory();
+      await Promise.all([restoreHistory(), loadResources()]);
       collapsedServers.delete(serverId); saveServerFolds(); await refreshServers(); await loadSessions(); $("#input").focus();
     } catch (e) { toast(e.message, "err"); }
     finally { finishSessionSwitch(); }
@@ -348,7 +352,7 @@ export function createServerUI({
       $(".server-group-new", group).addEventListener("click", () => void startNewServerSession(server.id));
       const rows = conversations.filter(c => c.serverId === server.id);
       if (!rows.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
-      for (const conversation of rows) {
+      else mountConversationList(children, rows, { scope: 'server:' + server.id, active: S.state?.sessionFile, render(conversation) {
         const button = document.createElement("button");
         button.className = "server-conversation" + (normPath(conversation.file) === normPath(S.state?.sessionFile) ? " active" : "");
         button.dataset.conversationFile = conversation.file || "";
@@ -370,8 +374,9 @@ export function createServerUI({
         remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 6h16M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 6l.8 13a2 2 0 0 0 2 1.8h6.4a2 2 0 0 0 2-1.8L18 6M10 10.5v6M14 10.5v6"/></svg>';
         remove.addEventListener("click", () => requestDeleteSession(conversation, row, remove));
         row.append(button, conversationActions(conversation, remove));
-        syncSessionDeleteControls(conversation, row, remove); children.appendChild(row);
-      }
+        syncSessionDeleteControls(conversation, row, remove);
+        return row;
+      } });
       if (server.id === selected) group.classList.add("current");
       if (server.id === portServerId) group.classList.add("browsing");
       list.appendChild(group);
@@ -384,7 +389,9 @@ export function createServerUI({
     const latencyTimer = setInterval(() => { if (!document.hidden && isServerTabActive()) refreshServerLatencies(true); }, 120_000);
     window.addEventListener("pagehide", () => clearInterval(latencyTimer), { once: true });
     document.addEventListener("visibilitychange", () => { if (!document.hidden && isServerTabActive()) refreshServerLatencies(); });
-    document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".server-group-menu")) closeServerMenus(); });
+    document.addEventListener("pointerdown", (e) => {
+      if (!(e.target instanceof Element) || !e.target.closest(".server-group-menu")) closeServerMenus();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && $(".server-group-menu[open]")) {
         const trigger = $(".server-group-menu[open] summary");
@@ -407,7 +414,7 @@ export function createServerUI({
     });
     document.addEventListener("projectstatechange", () => { if (S.state?.ready) void refreshServers(); });
     document.querySelectorAll('.nav-item').forEach(button => button.addEventListener("click", () => {
-      if (button.dataset.tab === "skills") void refreshServers();
+      if (button.getAttribute('data-tab') === "skills") void refreshServers();
       else syncServerPorts(lastSelectedServer, lastServerItems);
     }));
     $("#treeRefresh").addEventListener("click", (e) => { if (portServerId) { e.stopImmediatePropagation(); loadServerPorts(true); } }, true);

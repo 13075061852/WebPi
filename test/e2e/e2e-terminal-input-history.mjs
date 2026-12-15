@@ -22,6 +22,12 @@ const key = async (name, code) => {
 };
 const saved = () => app.evaluate('window.halo.ptyList().then(r=>r.data.terminals[0])');
 const screen = () => app.evaluate("[...document.querySelectorAll('.xterm-rows > div')].map(n=>n.textContent).join('').trimEnd()");
+async function focusTerminal() {
+  await app.send('Page.bringToFront');
+  await app.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await app.evaluate("document.querySelector('.xterm-helper-textarea').focus()");
+  await waitUntil(() => app.evaluate("!document.hidden && document.hasFocus() && document.activeElement.matches('.xterm-helper-textarea')"), 'Terminal must be visible and focused');
+}
 const command = async text => {
   await app.send('Input.insertText', { text });
   await waitUntil(async () => (await screen()).endsWith(text), 'Typed command was not echoed: ' + text);
@@ -32,14 +38,14 @@ try {
   app = await launchElectronApp({ fixture, profile, env });
   await app.evaluate("if(document.body.classList.contains('preview-collapsed'))document.querySelector('#btnPreviewToggle').click();document.querySelector('#btnTerm').click()");
   await waitUntil(() => app.evaluate("!!document.querySelector('.terminal-panel')?.dataset.pid && document.querySelector('.xterm-rows').textContent.includes('>')"), 'Terminal prompt missing');
-  await app.evaluate("document.querySelector('.xterm-helper-textarea').focus()");
+  await focusTerminal();
   await command('echo HISTORY_ONE'); await command('echo HISTORY_TWO');
   const id = (await saved()).id;
   await app.close(); app = null;
   app = await launchElectronApp({ fixture, profile, env });
   await app.evaluate("if(document.body.classList.contains('preview-collapsed'))document.querySelector('#btnPreviewToggle').click()");
   await waitUntil(() => app.evaluate("!!document.querySelector('.terminal-panel')?.dataset.pid && document.querySelector('.xterm-rows').textContent.includes('>')"), 'Restored prompt missing');
-  await app.evaluate("document.querySelector('.xterm-helper-textarea').focus()");
+  await focusTerminal();
   await app.send('Input.insertText', { text: 'unfinished draft' });
   await waitUntil(async () => (await screen()).endsWith('unfinished draft'), 'Draft was not echoed');
   await key('ArrowUp', 38);
@@ -81,22 +87,34 @@ try {
     const shot = await app.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(fixture, `terminal-${theme}.png`), Buffer.from(shot.result.data, 'base64'));
   }
+  const { output, commands, ...record } = await saved();
+  assert.ok(commands.includes('echo HISTORY_TWO'));
   await app.close(); app = null;
-  const indexFile = path.join(profile, 'terminal-memory/index.json');
-  const index = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
-  delete index.terminals[0].commands; fs.writeFileSync(indexFile, JSON.stringify(index));
-  app = await launchElectronApp({ fixture, profile, env });
+  const memory = path.join(profile, 'terminal-memory');
+  for (const name of fs.readdirSync(memory)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(memory, name), 'utf8'), /HISTORY_ONE|HISTORY_TWO|CHILD_PROGRAM_INPUT/);
+  }
+  // Recreate the original, pre-command-index layout in an independent profile.
+  const legacyProfile = path.join(fixture, 'legacy-profile'), legacy = path.join(legacyProfile, 'terminal-memory');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.copyFileSync(path.join(profile, 'halo-settings.json'), path.join(legacyProfile, 'halo-settings.json'));
+  fs.writeFileSync(path.join(legacy, 'index.json'), JSON.stringify({
+    terminals: [record], views: { [record.project]: { activeId: id, open: true, tiled: false } },
+  }));
+  fs.writeFileSync(path.join(legacy, id + '.log'), output);
+  app = await launchElectronApp({ fixture, profile: legacyProfile, env });
   await app.evaluate("if(document.body.classList.contains('preview-collapsed'))document.querySelector('#btnPreviewToggle').click()");
   await waitUntil(async () => (await saved()).commands?.includes('echo HISTORY_TWO'), 'Old transcript did not migrate to recallable history');
   await waitUntil(async () => (await saved()).output.match(/Microsoft Windows \[/g)?.length >= 3 && (await screen()).endsWith('>'), 'Migrated terminal prompt missing');
-  await app.send('Page.bringToFront');
-  await app.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await app.evaluate("document.querySelector('.xterm-helper-textarea').focus()");
+  await focusTerminal();
   await app.send('Input.insertText', { text: 'migration draft' });
   await waitUntil(async () => (await screen()).endsWith('migration draft'), 'Migrated terminal did not accept keyboard input');
   const latest = (await saved()).commands.at(-1);
   await key('ArrowUp', 38);
   await waitUntil(async () => (await screen()).endsWith(latest), 'Migrated command could not be recalled');
   await app.close(); app = null;
+  assert.equal(fs.readFileSync(path.join(legacy, id + '.log'), 'utf8'), output, 'Legacy transcript must remain untouched');
+  assert.doesNotMatch(fs.readFileSync(path.join(legacy, 'index.json'), 'utf8'), /HISTORY_ONE|HISTORY_TWO/);
+  assert.ok(fs.existsSync(path.join(legacy, id + '.0.log.enc')));
   console.log(JSON.stringify({ ok: true, fixture, checks: ['actual keyboard input', 'restart Up/Down recall', 'unfinished draft', 'rapid Up/Up/Enter', 'child input isolation', 'old transcript migration', '8px rounded scrollbar', 'global light/dark colors'] }));
 } finally { await app?.stop(); }

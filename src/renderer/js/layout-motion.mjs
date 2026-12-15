@@ -16,8 +16,17 @@ export function createLayoutMotion({ setPaused }) {
   let maskFades = [];
   let running = false;
   const selectors = { sidebar: '#sidebar', center: '#center', chat: '#chat', device: '#pvBody .dev-shell' };
+  const livePanes = () => [...layout.children].filter(element => element instanceof HTMLElement)
+    .filter(element => element.matches('#sidebar, #center, #chat'));
+  function clearTransitionNames() {
+    for (const selector of Object.values(selectors)) {
+      const element = document.querySelector(selector);
+      if (element instanceof HTMLElement) element.style.removeProperty('view-transition-name');
+    }
+  }
   function holdViewports() {
     const held = [...document.querySelectorAll('#pvBody iframe, #pvBody webview')].map(element => {
+      if (!(element instanceof HTMLElement)) return () => {};
       const { width, height } = element.getBoundingClientRect();
       if (!width || !height) return () => {};
       const properties = { width: `${width}px`, height: `${height}px`, flex: 'none' };
@@ -61,7 +70,7 @@ export function createLayoutMotion({ setPaused }) {
   async function slideLivePanes(changes) {
     // Panes must stay live in every theme: scaling captured textures can stretch
     // the entire text layer during Chromium's snapshot capture/handoff.
-    const panes = [...layout.children].filter(element => element.matches('#sidebar, #center, #chat'));
+    const panes = livePanes();
     const visible = panes.filter(element => element.getBoundingClientRect().width > 1 && element.checkVisibility({ visibilityProperty: true }));
     const before = getComputedStyle(layout).gridTemplateColumns;
     const restoreViewports = holdViewports();
@@ -73,7 +82,7 @@ export function createLayoutMotion({ setPaused }) {
     const reduce = () => { if (reduced.matches) cancel(); };
     root.classList.add('layout-motion', 'layout-motion-live');
     root.classList.remove('layout-motion-global', 'layout-sidebar-enter', 'layout-sidebar-leave', 'layout-device-held', 'layout-preview-fold');
-    for (const selector of Object.values(selectors)) document.querySelector(selector)?.style.removeProperty('view-transition-name');
+    clearTransitionNames();
     try {
       // Read, commit and animate in one task so the final layout never flashes
       // before the animation's first frame. State/ARIA are committed just once.
@@ -103,7 +112,7 @@ export function createLayoutMotion({ setPaused }) {
     await within(setPaused(true), 350).catch(() => {});
   }
   async function morphLiveDevice(changes) {
-    const panes = [...layout.children].filter(element => element.matches('#sidebar, #center, #chat'));
+    const panes = livePanes();
     const before = new Map(panes.map(element => [element, element.getBoundingClientRect()]));
     const restoreViewports = holdViewports();
     const morph = createDeviceMorph();
@@ -122,6 +131,7 @@ export function createLayoutMotion({ setPaused }) {
       // transcript on every frame; translate and clip fixed-size live panes.
       changes.forEach(item => item.change());
       const after = new Map(panes.map(element => [element, element.getBoundingClientRect()]));
+      /** @type {KeyframeAnimationOptions} */
       const options = { duration: 280, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' };
       if (morph) animations.push(...morph.animate(options));
       for (const element of panes) {
@@ -209,7 +219,7 @@ export function createLayoutMotion({ setPaused }) {
       for (const mask of masks) mask.remove();
       masks.clear();
       root.classList.remove('layout-motion', 'layout-motion-live', 'layout-motion-global', 'layout-sidebar-enter', 'layout-sidebar-leave', 'layout-device-held', 'layout-preview-fold');
-      for (const selector of Object.values(selectors)) document.querySelector(selector)?.style.removeProperty('view-transition-name');
+      clearTransitionNames();
       running = false;
       void setPaused(false);
     }

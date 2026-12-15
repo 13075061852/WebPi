@@ -174,7 +174,7 @@ export async function readGeneratedImage(response, signal, onProgress) {
 export function imageTool(cwd, getCredential) {
   return {
     name:'image_generate', label:'图片生成',
-    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。先读取 halo-imagegen 技能。支持可选 aspect_ratio（画幅比例）和 background（opaque/transparent），多会话并发时自动排队。只返回最终文件路径，不返回 base64；成功后由回复底部交付卡片统一展示图片，正文简短说明结果即可，不要重复输出图片链接或裸路径（仅重命名/移动后提供一次最终路径链接）。',
+    description:'使用 Pi 已登录的 OpenAI Codex 订阅生成图片或按本地参考图编辑，消耗订阅额度，无需 API Key。仅请求图片提示词或分析参考图时不调用此工具。支持可选 aspect_ratio（画幅比例）和 background（opaque/transparent），多会话并发时自动排队。只返回最终文件路径，不返回 base64；成功后由回复底部交付卡片统一展示图片，正文简短说明结果即可，不要重复输出图片链接或裸路径（仅重命名/移动后提供一次最终路径链接）。',
     parameters:{type:'object',properties:{prompt:{type:'string',description:'要生成的图片、用途、构图和需要保留的内容'},aspect_ratio:{type:'string',enum:['auto','1:1','16:9','9:16','4:3','3:4','3:2','2:3'],description:'可选画幅比例，如 16:9、9:16、1:1'},background:{type:'string',enum:['auto','opaque','transparent'],description:'可选背景模式，transparent 表示透明底'},references:{type:'array',items:{type:'string'},maxItems:3,description:'可选，用户指定的本地参考图片路径，最多3张'}},required:['prompt']},
     execute:async(_id,args,signal,onUpdate)=>{
       const startedAt = Date.now();
@@ -190,6 +190,7 @@ export function imageTool(cwd, getCredential) {
         const credential = await getCredential();
         signal?.throwIfAborted();
         if (!credential?.access || !credential?.accountId) throw Error('请先在模型登录中登录 OpenAI Codex 订阅账户');
+        /** @type {Array<{type:'input_text', text:string} | {type:'input_image', image_url:string}>} */
         const content = [{type:'input_text',text:args.prompt}];
         for (const file of args.references || []) {
           if (typeof file !== 'string') throw Error('参考图路径无效');

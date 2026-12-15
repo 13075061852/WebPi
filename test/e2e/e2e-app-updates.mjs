@@ -33,11 +33,12 @@ app.whenReady().then(async()=>{
   const start=source.indexOf('beforeInstall: async () => {')+'beforeInstall: '.length;
   const end=source.indexOf(',\n    onInstallError:',start);
   assert.ok(start>0&&end>start);
-  let release,installed=0,saved=0,disposed=0;
+  let release,finishRepair,repairStopped=false,installed=0,saved=0,disposed=0;
   const gate=new Promise(resolve=>{release=resolve});
   const context={updateClosing:false,quitting:false,mainWin:win,splashWin:null,store:{set:()=>{saved++}},
-   startup:{dispose(){}},clearTimeout,startupWatchdog:null,disarmTreeWatcher(){},terminals:{dispose(){}},environmentRepairCancelled:false,
-   bridge:{stopForUpdate:()=>gate,dispose:async()=>{disposed++}},environmentRepairBridge:null,environment:{job:null}};
+   startup:{dispose(){}},clearTimeout,startupWatchdog:null,disarmTreeWatcher(){},terminals:{dispose(){}},
+   environmentRepair:{stop:()=>{repairStopped=true},job:new Promise(resolve=>{finishRepair=resolve})},
+   bridge:{stopForUpdate:()=>gate,dispose:async()=>{disposed++}},environment:{job:null}};
   const beforeInstall=vm.runInNewContext('('+source.slice(start,end)+')',context);
   const updater=new EventEmitter();
   updater.checkForUpdates=async()=>{updater.emit('update-available',{version:'99.0.0'})};
@@ -46,10 +47,12 @@ app.whenReady().then(async()=>{
   const service=createAppUpdates({updater,app:{isPackaged:true,getVersion:()=>'1.0.15'},getWindow:()=>win,beforeInstall,
    getTasks:async()=>[{name:'Foreground task'},{name:'Background task'}],confirmInstall:async()=> 'now'});
   await service.check();assert.equal(installed,0,'Automatic download does not install');
-  const install=service.install();await new Promise(resolve=>setImmediate(resolve));
+  const install=service.install('99.0.0');await new Promise(resolve=>setImmediate(resolve));
   assert.ok(win.isDestroyed(),'Main window closes before waiting for task cleanup');
   assert.equal(installed,0);assert.equal(saved,1);assert.equal(context.updateClosing,true);
-  release();await install;assert.equal(installed,1);assert.equal(disposed,1);
+  assert.equal(repairStopped,true);
+  release();await new Promise(resolve=>setImmediate(resolve));assert.equal(installed,0);assert.equal(disposed,0);
+  finishRepair();await install;assert.equal(installed,1);assert.equal(disposed,1);
   console.log('PASS real window closes before blocked cleanup; geometry saved, task cleanup completes, visible installer requested once; no real install');
  }finally{if(!win.isDestroyed())win.destroy();app.quit();}
 }).catch(error=>{console.error(error);app.exit(1)});

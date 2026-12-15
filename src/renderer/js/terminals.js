@@ -5,6 +5,7 @@ window.initTerminals = (getCwd, toast, openPreview) => {
   const host = $("termHost"), pane = $("cpane-preview");
   let tiled = false, resizeTimer = 0, creating = null;
   const restoredProjects = new Set(), restoring = new Map();
+  let recording = true, historyEpoch = 0;
   const key = () => getCwd().replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
   const current = () => [...records.values()].filter(r => r.project === key());
   const active = () => records.get(activeByProject.get(key()));
@@ -13,24 +14,37 @@ window.initTerminals = (getCwd, toast, openPreview) => {
     return { background: "#00000000", foreground: cs.getPropertyValue("--txt").trim(),
       cursor: cs.getPropertyValue("--txt-dim").trim(), selectionBackground: "#71809655" };
   };
-  const send = (name, data) => window.halo[name](data).catch(e => toast(e.message, "err"));
+  /** @param {PanelReply<void>} request */
+  const send = request => request.catch(e => toast(e.message, "err"));
+  function setHistory(status) {
+    if (!status || status.enabled === recording) return;
+    recording = status.enabled;
+    historyEpoch++;
+    for (const record of records.values()) record.commands.setRecording(recording);
+  }
   const rememberView = () => {
-    if (window.halo.ptyView) send('ptyView', { project: getCwd(), activeId: activeByProject.get(key()), open: pane.classList.contains('term-open'), tiled });
+    if (window.halo.ptyView) send(window.halo.ptyView({ project: getCwd(), activeId: activeByProject.get(key()), open: pane.classList.contains('term-open'), tiled }));
   };
   function restore() {
     const project = key();
     if (!project || restoredProjects.has(project) || !window.halo.ptyList) return Promise.resolve();
     if (restoring.has(project)) return restoring.get(project);
     const work = (async () => {
+      const requestEpoch = historyEpoch;
       const reply = await window.halo.ptyList();
       if (!reply?.ok) throw Error(reply?.error || '无法恢复终端');
       if (key() !== project) return;
       const saved = reply.data;
+      if (requestEpoch === historyEpoch) {
+        setHistory(saved.history);
+        if (saved.history?.error) toast(saved.history.error, 'err');
+      }
       tiled = !!saved.tiled;
       if (saved.open) { pane.classList.add('term-open'); $('btnTerm').classList.add('active'); }
       for (const record of saved.terminals) {
         if (key() !== project) return;
-        if (!records.has(record.id)) await createTerminal(record);
+        if (!records.has(record.id)) await createTerminal(record, requestEpoch);
+        record.output = ''; // Release each restored tail before replaying the next terminal.
       }
       if (key() !== project) return;
       if (records.has(saved.activeId)) activeByProject.set(project, saved.activeId);
@@ -41,7 +55,7 @@ window.initTerminals = (getCwd, toast, openPreview) => {
   }
   function fit() {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
+    resizeTimer = window.setTimeout(() => {
       if (!pane.classList.contains("term-open")) return;
       if (document.documentElement.classList.contains('layout-motion')) { fit(); return; }
       for (const r of current()) if (!r.panel.hidden) {
@@ -50,7 +64,7 @@ window.initTerminals = (getCwd, toast, openPreview) => {
         r.fit.fit();
         if (r.started && !r.exited && (r.cols !== r.term.cols || r.rows !== r.term.rows)) {
           r.cols = r.term.cols; r.rows = r.term.rows;
-          send("ptyResize", { id: r.id, cols: r.cols, rows: r.rows });
+          send(window.halo.ptyResize({ id: r.id, cols: r.cols, rows: r.rows }));
         }
       }
     }, 120);
@@ -71,9 +85,9 @@ window.initTerminals = (getCwd, toast, openPreview) => {
       tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(r === active()));
       tab.title = r.cwd; tab.onclick = () => { activeByProject.set(key(), r.id); render(); rememberView(); r.term.focus(); };
       const close = document.createElement("button"); close.textContent = "×";
-      close.title = "关闭 " + r.name + " 并结束进程"; close.setAttribute("aria-label", close.title);
+      close.title = "关闭 " + r.name + "、结束进程并删除此终端记录"; close.setAttribute("aria-label", close.title);
       close.onclick = () => {
-        send("ptyKill", r.id); r.commands.dispose(); r.history.dispose(); r.term.dispose(); r.panel.remove(); records.delete(r.id); render(); rememberView();
+        send(window.halo.ptyKill(r.id)); r.commands.dispose(); r.history.dispose(); r.term.dispose(); r.panel.remove(); records.delete(r.id); render(); rememberView();
       };
       wrap.append(tab, close); $("termTabs").append(wrap);
     }
@@ -90,7 +104,8 @@ window.initTerminals = (getCwd, toast, openPreview) => {
     creating ||= restore().then(() => createTerminal()).then(rememberView).finally(() => { creating = null; });
     return creating;
   }
-  async function createTerminal(saved = null) {
+  /** @param {TerminalSnapshot | null} [saved] */
+  async function createTerminal(saved = null, requestEpoch = historyEpoch) {
     if (current().length >= 8) return toast("每个项目最多开启 8 个终端", "err");
     const requestedProject = key();
     const { loadTerminalRuntime } = await import('./terminal-runtime.mjs');
@@ -101,6 +116,7 @@ window.initTerminals = (getCwd, toast, openPreview) => {
     const { waitForStartupFrame } = await import('./startup.mjs');
     const { createTerminalCommandHistory } = await import('./terminal-command-history.mjs');
     if (key() !== requestedProject || (!saved && !pane.classList.contains('term-open'))) return;
+    if (saved && (!recording || requestEpoch !== historyEpoch)) saved = { ...saved, commands: [], output: '' };
     const openLink = (event, url) => {
       event.preventDefault();
       void Promise.resolve().then(() => openPreview(url)).catch(() => toast("无法打开预览", "err"));
@@ -124,9 +140,9 @@ window.initTerminals = (getCwd, toast, openPreview) => {
     });
     const history = preserveTerminalHistory(term);
     const commands = createTerminalCommandHistory(term, {
-      commands: saved?.commands, replaying: !!saved, migrate: saved && !Array.isArray(saved.commands),
-      remember: command => { if (window.halo.ptyCommand) send('ptyCommand', { id, command }); },
-      write: data => send('ptyWrite', { id, data }),
+      commands: saved?.commands, recording, replaying: !!saved, migrate: saved && !Array.isArray(saved.commands),
+      remember: command => { if (window.halo.ptyCommand) send(window.halo.ptyCommand({ id, command })); },
+      write: data => send(window.halo.ptyWrite({ id, data })),
     });
     term.registerLinkProvider(createTerminalLinkProvider(term, openLink));
     const fitAddon = new window.FitAddon.FitAddon(); term.loadAddon(fitAddon);
@@ -147,7 +163,7 @@ window.initTerminals = (getCwd, toast, openPreview) => {
       if (activeByProject.get(r.project) !== id) { activeByProject.set(r.project, id); render(); rememberView(); }
     });
     commands.resume();
-    term.onData(data => { if (!r.exited && commands.input(data)) send("ptyWrite", { id, data }); });
+    term.onData(data => { if (!r.exited && commands.input(data)) send(window.halo.ptyWrite({ id, data })); });
     const terminalKey = createTerminalKeyHandler(term, toast);
     term.attachCustomKeyEventHandler(event => terminalKey(event) && commands.key(event));
     render();
@@ -169,16 +185,17 @@ window.initTerminals = (getCwd, toast, openPreview) => {
     } else {
       if (result.data.windowsPty) term.options.windowsPty = result.data.windowsPty;
       r.started = true;
-      panel.dataset.pid = result.data.pid;
+      panel.dataset.pid = String(result.data.pid);
       // The pane can be closed while native startup is in flight.
-      if (!records.has(id)) send("ptyKill", id);
+      if (!records.has(id)) send(window.halo.ptyKill(id));
     }
     fit(); term.focus();
   }
   window.halo.onPtyOut(({ id, data }) => {
     const r = records.get(id);
-    if (r) r.history.write(data, () => send("ptyAck", { id, size: data.length }));
-    else send("ptyAck", { id, size: data.length });
+    const acknowledge = () => send(window.halo.ptyAck({ id, size: data.length }));
+    if (r) r.history.write(data, acknowledge);
+    else acknowledge();
   });
   window.halo.onPtyExit(({ id, exitCode }) => {
     const r = records.get(id); if (!r) return;

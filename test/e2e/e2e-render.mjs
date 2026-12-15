@@ -552,7 +552,7 @@ console.log('PASS Delete confirms removal, ignores text editing and ignores held
 console.log('PASS native tree drop imports files into the folder, refreshes tree and does not attach to chat');
 console.log('PASS Word/Excel/PDF native drop into chat through preload and main IPC');
 // Use the production loading markup without issuing a marketplace request.
-const loadingMarkup = appSource.match(/box\.innerHTML = `(<div class="pkg-loading"[\s\S]*?)`;/)[1];
+const { marketLoadingMarkup: loadingMarkup } = await import('../../src/renderer/js/package-panel.mjs');
 await evalJS(`document.querySelector('#settingsModal').hidden=false; document.querySelector('#settingsModal').classList.add('show');
   document.querySelectorAll('.set-pane').forEach(p=>p.classList.toggle('active',p.id==='setPane-pkgs'));
   document.querySelectorAll('.set-nav').forEach(p=>p.classList.toggle('active',p.dataset.pane==='pkgs'));

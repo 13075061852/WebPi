@@ -22,6 +22,7 @@
 !endif
 
 !macro customHeader
+  !include "${BUILD_RESOURCES_DIR}\installer-process.nsh"
   SetFont "Microsoft YaHei UI" 9
   BrandingText "Pi Halo ${VERSION}"
   ShowInstDetails nevershow

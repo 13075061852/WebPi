@@ -1,6 +1,6 @@
 {
   "name": "pi-halo",
-  "version": "1.0.34",
+  "version": "1.0.35",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
@@ -23,6 +23,9 @@
     "test:multisession-ui": "node test/e2e/e2e-multisession.mjs",
     "test:inject": "node test/check-touch-script.mjs",
     "check": "node scripts/check-syntax.mjs",
+    "check:types": "tsc -p tsconfig.json && tsc -p tsconfig.strict.json",
+    "test:workspace-safety": "node test/e2e/e2e-workspace-safety.mjs",
+    "test:workspace-endurance": "node test/e2e/e2e-workspace-endurance.mjs",
     "lint": "eslint src scripts test --max-warnings 0",
     "dist": "electron-builder --win",
     "dist:local": "electron-builder --win --publish never",
@@ -61,6 +64,9 @@
       "!assets/themes/**/*",
       "!assets/icon.png",
       "!node_modules/@cloudflare/workerd-*/**/*",
+      "!node_modules/cloudflare/src/**/*.ts",
+      "!node_modules/openai/src/**/*.ts",
+      "!node_modules/@anthropic-ai/sdk/src/**/*.ts",
       "!node_modules/exceljs/dist/**/*",
       "!node_modules/pdf-lib/dist/**/*",
       "!node_modules/pdf-lib/src/**/*",
@@ -122,7 +128,8 @@
     "esbuild": "^0.28.2",
     "eslint": "^9.0.0",
     "globals": "^17.11.0",
-    "pptx-preview": "^1.0.7"
+    "pptx-preview": "^1.0.7",
+    "typescript": "5.9.3"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

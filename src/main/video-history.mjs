@@ -120,6 +120,8 @@ export class VideoHistory {
     if (this.tokens.size > this.tokenLimit) this.tokens.delete(this.tokens.keys().next().value);
     return `halo-preview://video-history/${token}`;
   }
+  /** @param {{url: string, network?: string}} job @param {'HEAD'|'GET'} method
+   * @param {Pick<import('./video-http.mjs').VideoRequest, 'headers'|'signal'|'timeoutMs'>} [options] */
   async remote(job, method, { headers, signal, timeoutMs = 10000 } = {}) {
     let target = videoHistoryURL(job.url);
     if (!target) throw Error('视频地址无效');

@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": false
+  },
+  "include": [
+    "src/shared/**/*.mjs",
+    "src/main/conversation-meta.mjs",
+    "src/main/private-json.mjs",
+    "src/main/terminal-vault.mjs",
+    "src/main/halo-store.mjs",
+    "src/renderer/js/composer-drafts.mjs"
+  ]
+}

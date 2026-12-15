@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 
+/** @returns {Promise<string>} */
 export function runGitAuth(args, { timeout = 15000, input = '', sensitive = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, { windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
@@ -24,6 +25,7 @@ export function runGitAuth(args, { timeout = 15000, input = '', sensitive = fals
 }
 
 export class GitHubAuth {
+  /** @param {{run?: typeof runGitAuth, store?: import('./halo-store.mjs').HaloStore}} [options] */
   constructor({ run = runGitAuth, store } = {}) {
     this.run = run; this.store = store; this.busy = false; this.tokens = new Map();
     this.selectionRequest = 0; this.selectedAccount = ''; this.generation = 0; this.accountGenerations = new Map();
@@ -32,7 +34,8 @@ export class GitHubAuth {
     try {
       const text = await this.run(['credential-manager', 'github', 'list', '--no-ui']);
       const accounts = text.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/.test(line));
-      const saved = this.store?.data?.githubAccount || this.selectedAccount;
+      const selected = this.store?.data?.githubAccount;
+      const saved = typeof selected === 'string' && selected ? selected : this.selectedAccount;
       const selectedAccount = accounts.includes(saved) ? saved : accounts[0] || '';
       return { available: true, accounts, selectedAccount, busy: this.busy };
     } catch (error) { return { available: false, accounts: [], selectedAccount: '', busy: this.busy, error: error.message }; }

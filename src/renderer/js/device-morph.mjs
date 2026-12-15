@@ -1,8 +1,8 @@
 // Only clone the inexpensive device chrome. Never clone an iframe or webview:
 // the original page stays mounted, paused and covered until its final paint.
 export function createDeviceMorph() {
-  const body = document.querySelector('#pvBody');
-  const shell = body?.querySelector('.dev-shell');
+  const body = document.getElementById('pvBody');
+  const shell = /** @type {HTMLElement | null} */ (body?.querySelector('.dev-shell'));
   if (!shell?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null;
   const animations = [];
   const overlay = document.createElement('div');
@@ -21,11 +21,11 @@ export function createDeviceMorph() {
     };
   }
   function layer() {
-    const container = body.cloneNode(false);
+    const container = /** @type {HTMLElement} */ (body.cloneNode(false));
     container.removeAttribute('id'); container.removeAttribute('style');
     container.classList.remove('device-morph-hidden');
     container.classList.add('device-morph-layer');
-    const chrome = shell.cloneNode(false);
+    const chrome = /** @type {HTMLElement} */ (shell.cloneNode(false));
     chrome.removeAttribute('id'); chrome.removeAttribute('style');
     chrome.classList.add('device-morph-shell');
     const status = shell.querySelector('.dev-statusbar');
@@ -48,6 +48,7 @@ export function createDeviceMorph() {
     return `inset(${rect.top} ${innerWidth - parseFloat(rect.left) - parseFloat(rect.width)}px ${innerHeight - parseFloat(rect.top) - parseFloat(rect.height)}px ${rect.left})`;
   }
   const first = capture(), old = layer();
+  const skins = [old];
   place(old, first);
   overlay.style.clipPath = clip(first);
   document.body.appendChild(overlay);
@@ -57,6 +58,7 @@ export function createDeviceMorph() {
   return {
     animate(options) {
       const last = capture(), next = layer();
+      skins.push(next);
       finalFrame = last;
       place(next, first);
       animations.push(overlay.animate({ clipPath: [clip(first), clip(last)] }, options));
@@ -75,12 +77,12 @@ export function createDeviceMorph() {
       // Keep the final chrome in place while the guest paints its resized
       // viewport. Cancelling filled effects alone exposes the old geometry.
       overlay.style.clipPath = clip(finalFrame);
-      for (const container of overlay.children) {
+      for (const { container, chrome } of skins) {
         Object.assign(container.style, finalFrame.body);
-        Object.assign(container.querySelector('.device-morph-shell').style, finalFrame.shell);
+        Object.assign(chrome.style, finalFrame.shell);
       }
-      overlay.firstElementChild.style.opacity = '0';
-      overlay.lastElementChild.style.opacity = '1';
+      old.container.style.opacity = '0';
+      skins.at(-1).container.style.opacity = '1';
       // The opaque overlay still covers the guest. Make its real surface visible
       // before the paint fence: hidden frames cannot deliver the requested paint.
       body.classList.remove('device-morph-hidden');

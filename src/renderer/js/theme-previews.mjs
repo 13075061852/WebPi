@@ -1,13 +1,16 @@
 /** Lazy preview loading with a stable skeleton and decoded-image fade-in. */
 export function initThemePreviews(root = document) {
+  /** @type {WeakMap<Element, () => Promise<void>>} */
+  const loaders = new WeakMap();
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       observer.unobserve(entry.target);
-      entry.target.loadPreview();
+      void loaders.get(entry.target)?.();
     }
   });
   for (const sample of root.querySelectorAll('.wallpaper-sample')) {
+    if (!(sample instanceof HTMLElement)) continue;
     const source = getComputedStyle(sample).backgroundImage.match(/^url\(["']?(.*?)["']?\)$/)?.[1];
     if (!source) continue;
     sample.style.backgroundImage = 'none';
@@ -18,7 +21,7 @@ export function initThemePreviews(root = document) {
     picture.decoding = 'async';
     sample.prepend(picture);
     let running = false;
-    sample.loadPreview = async () => {
+    const loadPreview = async () => {
       if (running) return;
       running = true;
       sample.dataset.previewState = 'loading';
@@ -40,8 +43,9 @@ export function initThemePreviews(root = document) {
     sample.closest('[data-theme-choice]')?.addEventListener('click', event => {
       if (sample.dataset.previewState !== 'error') return;
       event.stopImmediatePropagation();
-      sample.loadPreview();
+      void loadPreview();
     }, true);
+    loaders.set(sample, loadPreview);
     observer.observe(sample);
   }
 }

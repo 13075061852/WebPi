@@ -1,6 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { redactDiagnostics } from '../shared/environment-diagnostics.mjs';
+
+/**
+ * @typedef {(message: string) => void} OutputListener
+ * @typedef {{run?: typeof import('./environment-manager.mjs').runEnvironmentInstaller,
+ *   env?: NodeJS.ProcessEnv, onOutput?: OutputListener, files?: typeof fs, signal?: AbortSignal}} InstallationOptions
+ */
 
 // Reviewed upstream manifests, 2026-10-08. Keep URL and digest updates together.
 // https://github.com/microsoft/winget-pkgs/tree/master/manifests/p/Python/Python/3/14/3.14.7
@@ -23,12 +30,20 @@ export const PINNED_INSTALLERS = Object.freeze({
 
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const DOWNLOAD_HOSTS = new Set(['www.python.org', 'python.org', 'nodejs.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
-const clean = value => String(value || '').replace(/https?:\/\/[^\s/@]+:[^\s/@]+@/gi, 'https://***@').slice(-3000);
+const clean = value => redactDiagnostics(value).slice(-3000);
 const envValue = (env, name) => String(env[Object.keys(env).find(key => key.toLowerCase() === name.toLowerCase())] || '');
 const powershell = env => path.win32.join(envValue(env, 'SystemRoot') || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const encodedCommand = script => ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n' + script, 'utf16le').toString('base64')];
 const jsonLiteral = value => `[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(JSON.stringify(value)).toString('base64')}')) | ConvertFrom-Json`;
 const integrityError = message => Object.assign(Error(message), { integrityFailure: true });
+
+function failedStep(error, signal) {
+  return { code: error?.code === null || Number.isInteger(error?.code) ? error.code : -1, error: signal?.aborted ? '已取消配置' : clean(error?.message), output: clean(error?.output),
+    ...(error?.cancelled || signal?.aborted ? { cancelled: true } : {}),
+    ...(error?.rebootRequired ? { rebootRequired: true } : {}),
+    ...(error?.integrityFailure ? { integrityFailure: true } : {}),
+    ...(error?.timedOut ? { timedOut: true } : {}) };
+}
 
 export function officialInstallAvailable({ env = process.env, platform = process.platform, arch = process.arch } = {}) {
   const local = envValue(env, 'LOCALAPPDATA');
@@ -37,14 +52,19 @@ export function officialInstallAvailable({ env = process.env, platform = process
 
 function trustedURL(value) {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || !DOWNLOAD_HOSTS.has(url.hostname)) throw Error('安装包下载地址不在官方来源列表中');
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !DOWNLOAD_HOSTS.has(url.hostname)) throw integrityError('安装包下载地址不在官方来源列表中');
   return url.href;
 }
 
-/** Streaming download; redirects stay on official delivery hosts and SHA-256 is mandatory. */
-export async function downloadVerifiedArtifact(artifact, destination, { fetcher = globalThis.fetch, onOutput = () => {}, files = fs, timeout = 10 * 60 * 1000 } = {}) {
+/** Streaming download; redirects stay on official delivery hosts and SHA-256 is mandatory.
+ * @param {{url: string, sha256: string}} artifact
+ * @param {string} destination
+ * @param {{fetcher?: typeof fetch, onOutput?: OutputListener, files?: typeof fs, timeout?: number, signal?: AbortSignal}} [options]
+ */
+export async function downloadVerifiedArtifact(artifact, destination, { fetcher = globalThis.fetch, onOutput = () => {}, files = fs, timeout = 10 * 60 * 1000, signal } = {}) {
   if (!/^[a-f\d]{64}$/i.test(artifact.sha256)) throw integrityError('缺少安装包 SHA-256 校验值');
   const controller = new AbortController();
+  const request = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), timeout);
   let handle;
   let reader;
@@ -53,7 +73,9 @@ export async function downloadVerifiedArtifact(artifact, destination, { fetcher 
   try {
     let url = trustedURL(artifact.url);
     for (let redirects = 0; redirects <= 5; redirects++) {
-      response = await fetcher(url, { redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: controller.signal });
+      request.throwIfAborted();
+      response = await fetcher(url, { redirect: 'manual', credentials: 'omit', cache: 'no-store', signal: request });
+      request.throwIfAborted();
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       const location = response.headers.get('location');
       await response.body?.cancel();
@@ -72,7 +94,9 @@ export async function downloadVerifiedArtifact(artifact, destination, { fetcher 
     let received = 0;
     let lastOutput = 0;
     for (;;) {
+      request.throwIfAborted();
       const chunk = await reader.read();
+      request.throwIfAborted();
       if (chunk.done) break;
       received += chunk.value.byteLength;
       if (received > MAX_DOWNLOAD_BYTES) throw integrityError('安装包超过允许大小');
@@ -87,6 +111,7 @@ export async function downloadVerifiedArtifact(artifact, destination, { fetcher 
     if (!received || (expectedLength && expectedLength !== received)) throw integrityError('安装包下载不完整，请检查网络后重试');
     if (digest.digest('hex') !== artifact.sha256.toLowerCase()) throw integrityError('安装包 SHA-256 校验失败，已停止配置');
     onOutput('官方安装包 SHA-256 校验通过');
+    request.throwIfAborted();
     return destination;
   } catch (error) {
     await reader?.cancel().catch(() => {});
@@ -94,17 +119,23 @@ export async function downloadVerifiedArtifact(artifact, destination, { fetcher 
     await handle?.close().catch(() => {});
     handle = null;
     if (created) await files.unlink(destination).catch(() => {});
-    throw Object.assign(Error(controller.signal.aborted ? '官方下载超时，请检查网络或代理后重试' : clean(error.message)),
-      { ...(error.integrityFailure ? { integrityFailure: true } : {}), ...(controller.signal.aborted ? { timedOut: true } : {}) });
+    if (signal?.aborted) throw Object.assign(Error('已取消下载'), { cancelled: true });
+    if (controller.signal.aborted) throw Object.assign(Error('官方下载超时，请检查网络或代理后重试'), { timedOut: true });
+    throw Object.assign(Error(clean(error.message)), failedStep(error, signal));
   } finally {
     clearTimeout(timer);
     await handle?.close().catch(() => {});
   }
 }
 
-/** Append only verified directories; preserve the user's raw PATH and registry value type. */
-export async function ensureUserPath(directories, { run, env = process.env, onOutput = () => {}, files = fs } = {}) {
+/** Append only verified directories; preserve the user's raw PATH and registry value type.
+ * @param {string[]} directories
+ * @param {InstallationOptions} [options]
+ * @returns {Promise<{code: number | null, output: string, error?: string, timedOut?: boolean, cancelled?: boolean, integrityFailure?: boolean, rebootRequired?: boolean}>}
+ */
+export async function ensureUserPath(directories, { run, env = process.env, onOutput = () => {}, files = fs, signal } = {}) {
   try {
+    signal?.throwIfAborted();
     if (typeof run !== 'function') throw Error('缺少环境配置执行器');
     if (!Array.isArray(directories)) throw Error('环境目录无效');
     const normalized = [...new Set(directories.map(value => String(value).replace(/[\\/]+$/, '')))];
@@ -146,8 +177,9 @@ try {
   [void][HaloEnvironmentBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 1000, [ref]$broadcastResult)
 } catch { }
 Write-Output 'USER_PATH_UPDATED'`;
+    signal?.throwIfAborted();
     const result = await run(powershell(env), encodedCommand(script), { env, timeout: 30000 });
-    if (result.code !== 0) return { ...result, error: `更新当前用户 PATH 失败。${clean(result.error || result.output)}` };
+    if (result.code !== 0 || result.timedOut) return { ...result, output: clean(result.output), error: `更新当前用户 PATH 失败。${clean(result.error || result.output)}` };
     const keys = Object.keys(env).filter(key => key.toLowerCase() === 'path');
     const target = keys[0] || 'Path';
     const entries = envValue(env, 'PATH').split(';').filter(Boolean);
@@ -156,7 +188,7 @@ Write-Output 'USER_PATH_UPDATED'`;
     env[target] = entries.join(';');
     onOutput('已更新当前用户 PATH');
     return { code: 0, output: '已更新当前用户 PATH' };
-  } catch (error) { return { code: -1, error: clean(error.message), output: '' }; }
+  } catch (error) { return failedStep(error, signal); }
 }
 
 function assertOwnedChild(root, target) {
@@ -171,13 +203,28 @@ async function safeRemove(root, target, files) {
   if (stat && !stat.isSymbolicLink()) await files.rm(target, { recursive: true, force: true });
 }
 
+async function checkNode(directory, version, run, env, signal, message) {
+  signal?.throwIfAborted();
+  const probe = await run(path.join(directory, 'node.exe'), ['--version'], { env, timeout: 15000 });
+  signal?.throwIfAborted();
+  if (probe.code !== 0 || probe.timedOut || String(probe.output || probe.stdout || '').trim() !== `v${version}`) {
+    throw Object.assign(Error(message + clean(probe.error || probe.output)), probe, { code: probe.code === 0 ? -1 : probe.code });
+  }
+}
+
+/**
+ * @param {string} id
+ * @param {InstallationOptions & {fetcher?: typeof fetch, arch?: NodeJS.Architecture,
+ *   platform?: NodeJS.Platform, download?: typeof downloadVerifiedArtifact}} [options]
+ */
 export async function installOfficialTool(id, {
   run, onOutput = () => {}, fetcher = globalThis.fetch, env = process.env,
-  arch = process.arch, platform = process.platform, files = fs, download = downloadVerifiedArtifact,
+  arch = process.arch, platform = process.platform, files = fs, download = downloadVerifiedArtifact, signal,
 } = {}) {
   let staging;
   let root;
   try {
+    signal?.throwIfAborted();
     if (!Object.hasOwn(PINNED_INSTALLERS, id)) throw Error('不支持的环境');
     if (!officialInstallAvailable({ env, arch, platform })) throw Error('官方自动配置支持 Windows x64 / ARM64，并需要有效的用户应用目录');
     if (typeof run !== 'function') throw Error('缺少环境配置执行器');
@@ -191,13 +238,16 @@ export async function installOfficialTool(id, {
     const filename = path.basename(new URL(artifact.url).pathname);
     const archive = path.join(staging, filename);
     onOutput(`正在从官方来源下载 ${metadata.name} ${metadata.version}（当前用户安装）…`);
-    await download(artifact, archive, { fetcher, onOutput, files });
+    signal?.throwIfAborted();
+    await download(artifact, archive, { fetcher, onOutput, files, signal });
+    signal?.throwIfAborted();
     if (id !== 'node') {
       // Both full installers register a regular user installation and persist PATH themselves.
       const args = id === 'python'
         ? ['/quiet', '/norestart', 'InstallAllUsers=0', 'PrependPath=1', 'Include_launcher=0', 'Include_test=0']
         : ['/CURRENTUSER', '/VERYSILENT', '/NORESTART', '/SP-', '/NOCANCEL', '/SUPPRESSMSGBOXES', '/NOCLOSEAPPLICATIONS', '/o:PathOption=Cmd'];
       onOutput(`正在安装 ${metadata.name}，请稍候…`);
+      signal?.throwIfAborted();
       const result = await run(archive, args, { onOutput, env });
       const code = result.code >>> 0;
       return { ...result, output: clean(result.output), error: result.error && clean(result.error),
@@ -214,23 +264,23 @@ $options = ${jsonLiteral({ archive, unpacked })}
 Expand-Archive -LiteralPath $options.archive -DestinationPath $options.unpacked
 Write-Output 'NODE_ARCHIVE_EXTRACTED'`;
     onOutput('正在解压 Node.js…');
+    signal?.throwIfAborted();
     const extracted = await run(powershell(env), encodedCommand(extractScript), { env, timeout: 3 * 60 * 1000 });
-    if (extracted.code !== 0) return { ...extracted, error: `Node.js 解压失败。${clean(extracted.error || extracted.output)}` };
+    signal?.throwIfAborted();
+    if (extracted.code !== 0 || extracted.timedOut) return { ...extracted, output: clean(extracted.output), error: `Node.js 解压失败。${clean(extracted.error || extracted.output)}` };
     const candidate = path.join(unpacked, folder);
     for (const name of ['node.exe', 'npm.cmd', 'npx.cmd']) if (!(await files.stat(path.join(candidate, name))).isFile()) throw Error(`Node.js 安装包缺少 ${name}`);
-    const probe = await run(path.join(candidate, 'node.exe'), ['--version'], { env, timeout: 15000 });
-    if (probe.code !== 0 || String(probe.output || probe.stdout || '').trim() !== `v${metadata.version}`) throw Error(`Node.js 无法在此系统上运行。${clean(probe.error || probe.output)}`);
+    await checkNode(candidate, metadata.version, run, env, signal, 'Node.js 无法在此系统上运行。');
     const existing = await files.lstat(target).catch(() => null);
+    signal?.throwIfAborted();
     if (existing) {
       // Never replace or recursively delete an existing runtime: it may be in use.
       if (!existing.isDirectory() || existing.isSymbolicLink()) throw Error('Node.js 目标目录已存在且不可用');
       for (const name of ['npm.cmd', 'npx.cmd']) if (!(await files.stat(path.join(target, name))).isFile()) throw Error('已有 Node.js 目录不完整，请移走该目录后重试');
-      const previous = await run(path.join(target, 'node.exe'), ['--version'], { env, timeout: 15000 });
-      if (previous.code !== 0 || String(previous.output || previous.stdout || '').trim() !== `v${metadata.version}`) throw Error('已有 Node.js 目录无法运行，请移走该目录后重试');
+      await checkNode(target, metadata.version, run, env, signal, '已有 Node.js 目录无法运行，请移走该目录后重试。');
     } else await files.rename(candidate, target);
-    return await ensureUserPath([target], { run, env, onOutput, files });
-  } catch (error) { return { code: -1, error: clean(error.message), output: '',
-    ...(error.integrityFailure ? { integrityFailure: true } : {}), ...(error.timedOut ? { timedOut: true } : {}) }; }
+    return await ensureUserPath([target], { run, env, onOutput, files, signal });
+  } catch (error) { return failedStep(error, signal); }
   finally {
     if (staging) await safeRemove(root, staging, files).catch(() => {});
   }

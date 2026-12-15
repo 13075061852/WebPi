@@ -25,8 +25,19 @@ export const redactVideoError = (value, secrets = []) => {
   return text.replace(/https?:\/\/[^\s/@]+:[^\s/@]+@/g, 'https://***@').slice(0, 600);
 };
 
+/**
+ * @typedef {object} VideoRequest
+ * @property {string | Record<string, string>} [key]
+ * @property {Record<string, string>} [headers]
+ * @property {FormData | Record<string, unknown>} [body]
+ * @property {string} [method]
+ * @property {AbortSignal} [signal]
+ * @property {RequestRedirect} [redirect]
+ * @property {number} [timeoutMs]
+ */
 export class VideoHTTP {
   constructor({ fetchImpl = fetch, network = 'system' } = {}) { this.fetch = fetchImpl; this.network = network; }
+  /** @param {string} url @param {VideoRequest} [options] */
   async raw(url, { key, headers = {}, body, method, signal, redirect = 'error', timeoutMs = 45000 } = {}) {
     const target = new URL(url);
     if (target.protocol !== 'https:' || target.username || target.password) throw Error('视频接口必须使用 HTTPS');
@@ -47,17 +58,19 @@ export class VideoHTTP {
         UND_ERR_CONNECT_TIMEOUT: '连接超时', TimeoutError: '请求超时', ECONNRESET: '连接被关闭，请检查代理或网络',
         CERT_HAS_EXPIRED: '证书已过期', UNABLE_TO_VERIFY_LEAF_SIGNATURE: '证书验证失败' };
       const failure = Error(signal?.aborted ? '已停止等待视频任务' : `${target.hostname}：${reasons[code] || '网络连接失败'}（${code}，${this.network === 'direct' ? '直连' : '全局代理配置'}）`);
-      failure.code = code;
-      throw failure;
+      throw Object.assign(failure, { code });
     }
   }
+  /** @param {string} url @param {VideoRequest} [options] */
   async request(url, options = {}) {
     const response = await this.raw(url, options);
     const secrets = [...(typeof options.key === 'string' ? [options.key] : Object.values(options.key || {})), ...Object.values(options.headers || {}).filter(value => typeof value === 'string')];
     let raw = '', size = 0;
     const decoder = new TextDecoder();
     try {
-      for await (const chunk of response.body || []) {
+      // Node's fetch body implements async iteration in addition to the DOM stream API.
+      const body = /** @type {import('node:stream/web').ReadableStream<Uint8Array>} */ (response.body);
+      for await (const chunk of body || []) {
         size += chunk.length;
         if (size > 2 * 1024 * 1024) throw Error('响应过大');
         raw += decoder.decode(chunk, { stream: true });
@@ -67,14 +80,12 @@ export class VideoHTTP {
     let data;
     try { data = JSON.parse(raw); } catch {
       const error = Error(`${new URL(url).hostname}：HTTP ${response.status}，响应不是有效 JSON`);
-      error.status = response.status; throw error;
+      throw Object.assign(error, { status: response.status });
     }
     if (!response.ok) {
       const reason = data?.error?.message || data?.message || data?.detail || data?.msg || data?.error || response.statusText;
       const error = Error(`${new URL(url).hostname}（HTTP ${response.status}）：${redactVideoError(typeof reason === 'object' ? JSON.stringify(reason) : reason, secrets)}`);
-      error.status = response.status;
-      error.data = JSON.parse(redactVideoErrorJSON(data, secrets));
-      throw error;
+      throw Object.assign(error, { status: response.status, data: JSON.parse(redactVideoErrorJSON(data, secrets)) });
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error(`${new URL(url).hostname}：响应结构无效`);
     return data;

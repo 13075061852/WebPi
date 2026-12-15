@@ -5,10 +5,11 @@ import vm from 'node:vm';
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8');
 const code = source.slice(source.indexOf('const sessionDeletions = new Map();'), source.indexOf('\nconst normPath'));
 function harness() {
-  const rows = [], requests = [], timers = [];
+  const rows = [], requests = [], timers = [], forgotten = [];
   let historyResolve, historyStarted = false;
   const S = { state: { sessionFile: 'current' }, sessions: [{ file: 'current' }, { file: 'other' }], sessionSwitchSeq: 0 };
   const context = vm.createContext({ S, CONFIRM_RESET_MS: 2600, normPath: p => String(p || '').toLowerCase(),
+    composerDrafts: { forgetSession: file => forgotten.push(file) },
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
     document: { querySelectorAll: () => rows.filter(row => !row.removed).map(row => row.main) },
     window: { halo: { deleteSession: file => new Promise(resolve => requests.push({ file, resolve })) } },
@@ -25,7 +26,7 @@ function harness() {
     context.syncSessionDeleteControls({ file }, item, buttons[1]);
     return item;
   };
-  return { S, requests, timers, row, click: item => context.requestDeleteSession({ file: item.file }, item, item.buttons[1]),
+  return { S, requests, timers, forgotten, row, click: item => context.requestDeleteSession({ file: item.file }, item, item.buttons[1]),
     visible: file => vm.runInContext(`sessionNotDeleted({file:${JSON.stringify(file)}})`, context),
     history: () => historyStarted, releaseHistory: () => historyResolve() };
 }
@@ -44,6 +45,7 @@ await new Promise(resolve => setImmediate(resolve));
 assert.ok(h.history(), 'Replacement history is still restoring');
 assert.ok(rebuilt.removed, 'Deleted row disappears before replacement history finishes');
 assert.equal(h.visible('current'), false, 'A stale list response cannot restore the deleted row');
+assert.deepEqual(h.forgotten, ['current']);
 h.releaseHistory(); await deleting;
 
 const f = harness(), other = f.row('other');
@@ -52,6 +54,7 @@ const failed = f.click(other);
 f.requests[0].resolve({ ok: false, error: 'busy' }); await failed;
 assert.ok(!other.removed && other.buttons.every(button => !button.disabled), 'Failure leaves the row available for retry');
 assert.equal(f.visible('other'), true);
+assert.deepEqual(f.forgotten, [], 'An unsuccessful deletion must keep the draft');
 await f.click(other);
 f.timers.at(-1)();
 assert.ok(!other.classes.has('confirm'), 'Confirmation still expires');

@@ -19,6 +19,7 @@ export function videoSpec(provider) {
   if (!spec) throw Error('不支持的视频平台');
   return spec;
 }
+/** @returns {{model: string, resolution: string, duration: number, ratio: string}} */
 export function validateVideoOptions(provider, input = {}) {
   const spec = videoSpec(provider);
   const options = { ...spec.defaults, ...input };
@@ -34,7 +35,7 @@ export function validateVideoOptions(provider, input = {}) {
   if (!Number.isInteger(options.duration) || (durations ? !durations.includes(options.duration) : options.duration < rules.minDuration || options.duration > rules.maxDuration)) {
     invalid('时长', options.duration, durations ? `${durations.join('、')} 秒` : `${rules.minDuration}–${rules.maxDuration} 秒（整数）`);
   }
-  return Object.fromEntries(['model', 'resolution', 'duration', 'ratio'].map(key => [key, options[key]]));
+  return { model: options.model, resolution, duration: options.duration, ratio: options.ratio };
 }
 
 export function videoModelDefaults(provider, model = videoSpec(provider).defaults.model) {
@@ -53,8 +54,12 @@ export function createVideoProviders(options = {}) {
   return { minimax: new MiniMaxVideoProvider({ http }), ...createDomesticProviders(http), ...createInternationalProviders(http), xai: new XaiVideoProvider({ http }), apimart: new ApimartVideoProvider({ http }) };
 }
 
+/** @typedef {{type: 'text', text: string} | {type: 'image_url', image_url: {url: string}, role: 'first_frame'}} VideoContent */
+
 export class MiniMaxVideoProvider {
+  /** @param {ConstructorParameters<typeof VideoHTTP>[0] & {http?: VideoHTTP}} [config] */
   constructor({ http, ...options } = {}) { this.http = http || new VideoHTTP(options); }
+  /** @param {string} route @param {string} key @param {Pick<import('./video-http.mjs').VideoRequest, 'body'|'signal'>} [options] */
   async request(route, key, { body, signal } = {}) {
     const data = await this.http.request(`https://api.minimax.cn${route}`, { key, body, signal });
     if (data.error || data.base_resp?.status_code) {
@@ -68,6 +73,7 @@ export class MiniMaxVideoProvider {
     return { message: '连接成功' };
   }
   async create(key, { prompt, firstFrame, ...options }, signal) {
+    /** @type {VideoContent[]} */
     const content = [{ type: 'text', text: prompt }];
     if (firstFrame) content.push({ type: 'image_url', image_url: { url: firstFrame }, role: 'first_frame' });
     const data = await this.request('/v2/video_generation', key, { body: { ...options, ratio: firstFrame ? 'adaptive' : options.ratio, content }, signal });

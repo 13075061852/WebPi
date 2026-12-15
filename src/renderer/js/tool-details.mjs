@@ -1,4 +1,16 @@
+/**
+ * @typedef {(path: string) => void} OpenToolFile
+ * @typedef {{ toolName?: string, onOpenFile?: OpenToolFile }} ToolOptions
+ * @typedef {{ diff?: string, patch?: string, firstChangedLine?: number, fileSnapshot?: {
+ *   path: string, existed: boolean, before: string | null, after: string | null, beforeLines: number,
+ *   afterLines: number, beforeSize: number, afterSize: number, truncated: boolean, binary: boolean
+ * } } & Record<string, unknown>} ToolDetails
+ * @typedef {{ input: HTMLElement, body: HTMLElement, out: HTMLElement, toolName: string,
+ *   args: Record<string, unknown>, onOpenFile: OpenToolFile | null, settled: boolean,
+ *   scrollToFirstChange: (() => void) | null }} ToolView
+ */
 const motions = new WeakMap();
+/** @type {WeakMap<HTMLElement, ToolView>} */
 const stateMap = new WeakMap();
 
 export const MAX_TOOL_OUTPUT = 16000;
@@ -63,6 +75,7 @@ function splitLines(text) {
   return String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
 }
 
+/** @param {Record<string, unknown>} [args] @returns {{oldText: string, newText: string}[]} */
 function normalizeEdits(args = {}) {
   if (!args || typeof args !== 'object') return [];
   const list = [];
@@ -87,7 +100,8 @@ function normalizeEdits(args = {}) {
 
 /**
  * Parse either Pi's line-numbered diff (`- 12 foo`, `+ 12 bar`, `  13 baz`, `   ...`)
- * or standard unified diff (`@@ -1,2 +1,2 @@`, `-foo`, `+bar`, ` baz`).
+ * or standard unified diff with hunk headers (`-foo`, `+bar`, ` baz`).
+ * @param {string} diffText
  */
 export function parseDiffLines(diffText) {
   const rows = [];
@@ -195,6 +209,11 @@ function renderCodeRows(doc, rows, { emptyText = '（空文件）' } = {}) {
   return wrap;
 }
 
+/**
+ * @param {Document} doc
+ * @param {string} text
+ * @param {{ highlightLines?: ReadonlySet<number>, highlightKind?: 'add' | 'del', emptyText?: string, notice?: string }} [options]
+ */
 function renderFullFileView(doc, text, { highlightLines, highlightKind, emptyText = '（空文件）', notice = '' } = {}) {
   const container = el(doc, 'div', 'td-file-panel');
   if (notice) container.append(el(doc, 'div', 'td-notice', notice));
@@ -377,6 +396,13 @@ function renderGenericInput(doc, input, args = {}) {
   }
 }
 
+/**
+ * @param {Document} doc
+ * @param {HTMLElement} input
+ * @param {{ filePath: string, modeLabel: string, statsText?: string, extraPills?: string[],
+ *   tabs?: {id: string, label: string}[], activeTab?: string, onTab?: (tabId: string) => void,
+ *   getCopyText?: () => string, onOpenFile?: OpenToolFile }} options
+ */
 function renderFileHeader(doc, input, { filePath, modeLabel, statsText, extraPills = [], tabs = [], activeTab, onTab, getCopyText, onOpenFile }) {
   input.replaceChildren();
   const head = el(doc, 'div', 'td-head is-file-head');
@@ -507,8 +533,11 @@ export function setToolDetailsOpen(card, open) {
   });
 }
 
+/** @param {HTMLElement} card @param {Record<string, unknown>} args @param {ToolOptions} [options] */
 export function wireToolDetails(card, args, options = {}) {
+  /** @type {HTMLElement} */
   const line = card.querySelector('.tool-line');
+  /** @type {HTMLElement} */
   const out = card.querySelector('.tool-out');
   const toolName = options.toolName || line?.getAttribute('title') || '';
   const input = card.ownerDocument.createElement('div');
@@ -538,6 +567,7 @@ export function wireToolDetails(card, args, options = {}) {
   });
 }
 
+/** @param {HTMLElement} card @param {Record<string, unknown>} args @param {ToolOptions} [options] */
 export function updateToolDetailsArgs(card, args, options = {}) {
   const st = stateMap.get(card);
   if (!st) return;
@@ -547,6 +577,11 @@ export function updateToolDetailsArgs(card, args, options = {}) {
   if (!st.settled) renderInputSection(card);
 }
 
+/**
+ * @param {HTMLElement} card
+ * @param {ToolView} st
+ * @param {{ text: string, details: ToolDetails | null, isError: boolean }} result
+ */
 function renderRichFileToolResult(card, st, { text, details, isError }) {
   const doc = card.ownerDocument;
   const { input, out, toolName, args, onOpenFile } = st;
@@ -607,6 +642,7 @@ function renderRichFileToolResult(card, st, { text, details, isError }) {
   };
 
   const scrollToFirstChange = () => {
+    /** @type {HTMLElement | null} */
     const hit = out.querySelector('.td-row.is-changed, .td-row.is-add, .td-row.is-del');
     if (!hit) return;
     const top = hit.offsetTop - 48;
@@ -615,7 +651,9 @@ function renderRichFileToolResult(card, st, { text, details, isError }) {
   st.scrollToFirstChange = scrollToFirstChange;
 
   const paintActiveTab = () => {
-    for (const btn of input.querySelectorAll('.td-tab')) {
+    /** @type {NodeListOf<HTMLButtonElement>} */
+    const buttons = input.querySelectorAll('.td-tab');
+    for (const btn of buttons) {
       const on = btn.dataset.tab === activeTab;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-selected', String(on));
@@ -691,6 +729,10 @@ function renderRichFileToolResult(card, st, { text, details, isError }) {
   paintActiveTab();
 }
 
+/**
+ * @param {HTMLElement} card
+ * @param {ToolOptions & { args?: Record<string, unknown>, text?: string, details?: ToolDetails | null, isError?: boolean }} [options]
+ */
 export function renderToolResult(card, { toolName, args, text = '', details = null, isError = false, onOpenFile } = {}) {
   const st = stateMap.get(card);
   const out = st?.out || card.querySelector('.tool-out');

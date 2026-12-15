@@ -6,7 +6,10 @@ import {execFile} from 'node:child_process';
 import fs from 'node:fs';
 
 export class TerminalPool {
-  constructor(send, memory = null) { this.send = send; this.memory = memory; this.sessions = new Map(); this.closing = new Set(); }
+  constructor(send, memory = null) {
+    this.send = send; this.memory = memory; this.sessions = new Map(); this.closing = new Set();
+    if (memory) memory.onError = message => this.send('halo:error', { message });
+  }
   start({ id = crypto.randomUUID(), cwd, project = cwd, name = '终端', cols = 100, rows = 30 }) {
     if (this.sessions.has(id)) throw new Error("终端已存在");
     if (this.sessions.size >= 24) throw new Error("最多同时开启 24 个终端");

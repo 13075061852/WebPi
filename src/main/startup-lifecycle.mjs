@@ -1,10 +1,13 @@
-/** Startup progress is driven by completed work, never an animation timer. */
+/** Startup progress is driven by completed work, never an animation timer.
+ * @param {{now?:()=>number, onChange?:(progress:object)=>void, onInterfaceReady?:()=>void, reveal?:()=>void}} [options]
+ */
 export function createStartupLifecycle({ now = () => Math.round(process.uptime() * 1000), onChange = () => {}, onInterfaceReady = () => {}, reveal = () => {} } = {}) {
   const steps = [
     { id: 'interface', label: '加载主界面', status: 'active', detail: '正在准备窗口和交互控件' },
     { id: 'core', label: '初始化智能体与会话', status: 'pending', detail: '加载本地模型配置、扩展和上次会话' },
     { id: 'workspace', label: '恢复工作空间', status: 'pending', detail: '恢复聊天记录、项目和文件列表' },
   ];
+  /** @type {Record<string,number>} */
   const timings = { mainEntry: now() };
   let painted = false, wired = false, interfaceReady = false, shown = false, disposed = false, revision = 0;
   const snapshot = () => ({

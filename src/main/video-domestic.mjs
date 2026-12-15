@@ -141,6 +141,7 @@ export class VolcengineVideoProvider {
   async create(key, options, signal) {
     validateInput('volcengine', options, 10000);
     const { model, prompt, firstFrame, resolution, duration, ratio } = options;
+    /** @type {import('./video-providers.mjs').VideoContent[]} */
     const content = [{ type: 'text', text: prompt }];
     if (firstFrame) content.push({ type: 'image_url', image_url: { url: firstFrame }, role: 'first_frame' });
     const data = await this.request('', key, { signal, body: { model, content, resolution, duration,

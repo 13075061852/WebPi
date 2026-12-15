@@ -46,7 +46,8 @@ export async function copyServerFile(manager, args, signal) {
   let target, temporary, created=false;
   try {
     const opened=await Promise.allSettled([open(args.sourceServerId),open(args.targetServerId)]);
-    const failure=opened.find(item=>item.status==='rejected'); if(failure) throw failure.reason;
+    if (opened[0].status === 'rejected') throw opened[0].reason;
+    if (opened[1].status === 'rejected') throw opened[1].reason;
     const source=opened[0].value; target=opened[1].value;
     signal?.throwIfAborted();
     const stat=await call(source,'lstat',args.sourcePath);

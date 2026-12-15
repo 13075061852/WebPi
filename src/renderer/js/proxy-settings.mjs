@@ -1,11 +1,14 @@
+/// <reference path="./panel-bridge.d.ts" />
 export function initProxySettings({ root = document, api = window.halo } = {}) {
-  const get = id => root.querySelector('#' + id);
+  /** @type {MediaLookup} */
+  const get = id => /** @type {MediaElements[typeof id]} */ (root.querySelector('#' + id));
   const form = get('proxyForm'), port = get('proxyPort');
   const apply = get('proxyApply'), reset = get('proxyReset'), result = get('proxyResult');
   const modeTabs = apply.parentElement;
   let revision = 0, busy = false;
   const storeStatus = get('proxyStoreStatus'), storeRepair = get('proxyStoreRepair'), storeResult = get('proxyStoreResult');
   let storeRevision = 0, storeBusy = false;
+  /** @param {StoreProxyStatus} state */
   function renderStore(state) {
     const supported = state.supported, installed = supported && state.installed;
     storeStatus.textContent = !supported ? '仅支持 Windows' : !installed ? '未安装商店' : state.enabled ? '已配置' : '未配置';
@@ -62,7 +65,7 @@ export function initProxySettings({ root = document, api = window.halo } = {}) {
   let testing = false;
   let activeNetwork = 'foreign';
   const tested = new Set();
-  const tabs = [...root.querySelectorAll('[data-network]')];
+  const tabs = [.../** @type {NodeListOf<HTMLButtonElement>} */ (root.querySelectorAll('[data-network]'))];
   const targets = { foreign: [['google', 'Google', 'www.google.com'], ['github', 'GitHub', 'github.com'],
     ['youtube', 'YouTube', 'www.youtube.com'], ['facebook', 'Facebook', 'www.facebook.com'],
     ['tiktok', 'TikTok', 'www.tiktok.com'], ['openai', 'OpenAI', 'openai.com'],
@@ -135,8 +138,9 @@ export function initProxySettings({ root = document, api = window.halo } = {}) {
     test.disabled = apply.disabled = reset.disabled = port.disabled = false;
     test.textContent = '重新测试';
   });
+  /** @param {ProxyConfig} state */
   const render = state => {
-    port.value = state.port;
+    port.value = String(state.port);
     const system = state.system;
     const enabled = system ? Boolean(system.flags & 2) : state.mode === 'proxy';
     const automatic = system && Boolean(system.flags & 12);
@@ -156,6 +160,7 @@ export function initProxySettings({ root = document, api = window.halo } = {}) {
       render(reply.data);
     } catch (error) { result.textContent = error.message; }
   }
+  /** @param {ProxyConfig['mode']} mode */
   async function save(mode) {
     if (busy || testing) return;
     busy = true; revision++;

@@ -12,13 +12,15 @@
 
 1. 按最新正式 Release 确定新版本。先用 `scripts/Invoke-GitHub.ps1 -GhArguments @('api','repos/13075061852/WebPi','--jq','.full_name')` 确认 CLI、认证和仓库访问；可用 `HALO_GH_PATH` 指定 CLI。凭据只在子进程内存使用，不写日志或文件。
    同步 `src/renderer/js/release-history-data.mjs`，覆盖全部已公开正式版本的日期和说明。`release:local` 在打包前核对快照覆盖，防止 API 限流切换备用入口后漏显示上一版本。
-2. 源码功能测试通过、版本和更新历史定稿后，运行一次 `npm run release:preflight`，通过后提交并推送 main；不要再单独重复其内部的静态、全量回归和 GUI 检查。预检使用隔离账户；静态语法、ESLint、跨平台夹具检查并行，功能及 GUI 回归串行。源码检查清除 `HALO_PACKAGED_EXE` 等残留控制变量，防止误测旧包。
+2. 源码功能测试通过、版本和更新历史定稿后，运行一次 `npm run release:preflight`，通过后提交并推送 main。不要再单独重复其内部的静态、全量回归和 GUI 检查。预检使用隔离账户，静态语法、ESLint、跨平台夹具与 TypeScript 检查并行，功能及 GUI 回归串行。源码检查清除 `HALO_PACKAGED_EXE` 等残留控制变量，防止误测旧包。
 3. 执行 `npm run release:local`。它检查干净且已推送的 main、版本一致性、GitHub 访问，并行等待**当前完整提交 SHA 的 CI**与本地准备。相同输入且不足 24 小时的成功预检直接复用；否则重跑预检。然后本机打包（不发布）、仓库外解包校验、6 项打包版测试，全部通过才输出 `READY`。
 4. 成功构建的候选包按应用/构建输入指纹和本地文件 SHA-256 留存；CI、测试或网络失败后重跑同一入口。应用/构建输入不变且产物哈希一致时复用 EXE；测试变化会重跑验证。该入口不提交、不打标签、不上传、不正式发布。安装器界面有变更时仍须完成真实原生安装向导检查。
 5. 核对 `test/results/release-local.json` 为当前提交且 `passed: true` 后，创建并推送新的版本标签。设置 `RELEASE_TAG=v<版本>`、`GITHUB_REPOSITORY=13075061852/WebPi`，执行 `scripts/Invoke-GitHub.ps1 -ScriptPath scripts/upload-release.ps1`。它用同一 CLI/认证入口上传草稿：匹配 SHA-256、大小和 uploaded 状态的远端资产跳过，缺失/不符项才传；断线先查远端，单项最多尝试三次。
 6. 上传脚本成功确认三个资产的哈希、大小、状态后，使用同一 CLI 包装入口为草稿设置更新说明并正式发布为 latest。保留本地 EXE、blockmap、latest.yml；下载匿名 `releases/latest/download/latest.yml` 并与本地哈希比较。
 7. 运行 `node scripts/verify-public-update.mjs --installer dist/Pi-Halo-Setup-<上一版>.exe --from <上一版> --to <新版本> --manifest dist/latest.yml`。它使用真实旧安装包和旧 updater 匿名查询正式源，禁止下载/安装，核对新版本、SHA-512 和大小。报告本地绝对路径、版本、Release URL、提交与阶段耗时。
 8. 正式发布、公开清单校验和旧版更新发现全部成功后，本地 `dist` 只保留最新版安装包、对应 `.exe.blockmap` 和 `latest.yml`，删除更旧版本的安装包及其 blockmap。上一版安装包必须保留到第 7 步完成；失败时保留候选产物供重试。仅清理本地顶层版本文件，保留 GitHub 历史版本和其它构建目录。
+
+本地上传入口会核对成功的 `release-local.json`、CI 提交、版本、三个资产的文件名和 SHA-256，并在上传前后核对远端标签最终指向的提交。缺少本地报告时，仅手动云构建的 upload 作业可通过工作流、标签输入与运行记录校验。需要校验签名时，在上传进程设置 `HALO_EXPECTED_SIGNER_SUBJECT` 为预期证书主体。脚本将校验安装器的 Authenticode 签名、主体和时间戳，此选项不会执行签名。
 
 公开更新探针默认直连。若本机需代理访问 GitHub，可在 `verify-public-update.mjs` 命令末尾加 `--proxy http://127.0.0.1:7890`（端口按实际配置）；它只配置隔离探针，不修改个人设置。报告记录直连/代理模式，仍使用真实旧包和匿名更新源，禁止下载或安装。网络失败只重试探针，不重新构建或上传安装器。
 

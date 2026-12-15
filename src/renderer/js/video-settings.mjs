@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 import { videoBalanceText } from './video-balance.mjs';
 const KEY_HOSTS = {
   apimart: ['apimart.ai'],
@@ -22,10 +23,14 @@ function keyLink(spec) {
 }
 
 export function initVideoSettings({ root = document, api = window.halo, onSaved = () => {} } = {}) {
-  const get = id => root.querySelector(`#${id}`), form = get('videoSettingsForm');
+  /** @type {MediaLookup} */
+  const get = id => /** @type {MediaElements[typeof id]} */ (root.querySelector(`#${id}`));
+  const form = get('videoSettingsForm');
   if (!form) return { refresh: async () => {} };
   const drafts = new Map();
-  let state, selectedProvider, enabledDraft, busy = false;
+  /** @type {VideoSettings} */
+  let state;
+  let selectedProvider, enabledDraft, busy = false;
   let balanceVersion = 0;
   async function refreshBalance() {
     const button = get('videoBalance');
@@ -95,7 +100,9 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
     const result = get('videoSettingsResult'); result.textContent = text; result.hidden = !text; result.classList.toggle('error', error);
   };
   const specFor = provider => state?.providers.find(spec => spec.id === provider);
+  /** @returns {Partial<VideoSettings>} */
   const savedFor = provider => state?.configs?.[provider] || (state && state.provider === provider ? state : {});
+  /** @param {'videoModel'|'videoResolution'|'videoDuration'|'videoRatio'} id */
   function options(id, items, selected, fallback) {
     const select = get(id);
     select.replaceChildren(...items.map(item => {
@@ -159,7 +166,8 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
     options('videoDuration', durations(spec, rules, get('videoResolution').value).map(seconds => ({ id: seconds, name: `${seconds} 秒` })), values.duration, spec.defaults.duration);
   }
   function updateControls() {
-    form.querySelectorAll('input, select, button').forEach(node => { node.disabled = busy; });
+    const controls = /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>} */ (form.querySelectorAll('input, select, button'));
+    controls.forEach(node => { node.disabled = busy; });
     get('videoProviders').querySelectorAll('button').forEach(node => { node.disabled = busy; });
     get('videoTest').disabled = busy || (!savedFor(selectedProvider).hasApiKey && !get('videoApiKey').value.trim());
   }
@@ -206,6 +214,7 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
       busy = false; form.setAttribute('aria-busy', 'false'); updateControls();
     }
   }
+  /** @template T @param {PanelReply<T>} promise */
   async function result(promise) {
     const reply = await promise;
     if (!reply?.ok) throw Error(reply?.error || '操作失败');
@@ -244,7 +253,8 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
     if (url) void result(api.openExternal(url)).catch(error => feedback(error.message || '无法打开链接', true));
   });
   get('videoProviders').addEventListener('click', event => {
-    const button = event.target.closest('button[data-provider]');
+    if (!(event.target instanceof Element)) return;
+    const button = /** @type {HTMLButtonElement | null} */ (event.target.closest('button[data-provider]'));
     const provider = button?.dataset.provider;
     if (busy || !specFor(provider) || provider === selectedProvider) return;
     remember(); showProvider(provider); form.scrollTop = 0; feedback('');

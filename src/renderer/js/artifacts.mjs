@@ -1,9 +1,14 @@
+// Tool results, Markdown/local links and unlinked absolute paths share the same file types.
+const artifactExtension = /\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|bmp|ico|avif|svg|csv|tsv|html?|md|markdown|txt|srt|zip|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac)/.source;
+const artifactEnd = new RegExp(artifactExtension + '$', 'i');
+const barePath = new RegExp(String.raw`(?:^|[\s*\`("'：])((?:[a-z]:[\\/]|\/(?!\/))[^\r\n<>|"*\`?]+?${artifactExtension})(?=$|[\s*\`"')（），。；,;])`, 'gim');
+
 export function artifactPath(value, cwd) {
   if (typeof value !== 'string') return null;
   let p = value.trim().replace(/^<|>$/g, '').replace(/\\/g, '/');
   if (p.startsWith('halo-preview://local/')) { try { p=decodeURIComponent(p.slice(21)); } catch {return null;} }
   else if (/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[a-z]:\//i.test(p)) return null;
-  if (!/\.(pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|bmp|ico|avif|svg|csv|tsv|html?|md|markdown|txt|zip|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(p)) return null;
+  if (!artifactEnd.test(p)) return null;
   if (!/^(?:[a-z]:\/|\/)/i.test(p)) p = cwd.replace(/\\/g,'/').replace(/\/$/,'')+'/'+p;
   const parts=[];
   for(const part of p.split('/')) {if(part==='..')parts.pop();else if(part!=='.')parts.push(part);}
@@ -24,7 +29,6 @@ export function replyArtifacts(text, cwd) {
   }
   // Models also deliver unlinked absolute paths, often wrapped in bold text.
   // Validate candidates through artifactFiles before displaying any cards.
-  const barePath = /(?:^|[\s*`("'：])((?:[a-z]:[\\/]|\/(?!\/))[^\r\n<>|"*`?]+?\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|bmp|ico|avif|svg|csv|tsv|html?|md|markdown|txt|zip|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac))(?=$|[\s*`"')（），。；,;])/gim;
   for (const match of text.matchAll(barePath)) {
     const p = artifactPath(match[1], cwd);
     if (p) files.set(p.toLowerCase(), p);
@@ -32,7 +36,7 @@ export function replyArtifacts(text, cwd) {
   return [...files.values()];
 }
 
-const deliveryWords = /^(?:(?:点击|点此|直接|立即|在线|播放|观看|查看|预览|打开|试听|下载|获取|保存|保存至|保存到|已保存|已保存至|已保存到|输出|访问|展示|浏览|生成|交付|成品|最终|本地|完整|文件|路径|文件路径|保存路径|输出路径|输出文件|位置|链接|地址|图片|图像|插画|海报|动图|矢量图|视频|音频|成片|短片|录音|片段|文档|报告|表格|演示文稿|幻灯片|网页|页面|压缩包|svg|png|jpe?g|webp|gif|bmp|ico|avif|pdf|word|docx?|excel|xlsx?|ppt|pptx?|csv|tsv|html?|md|markdown|zip|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac|play|watch|preview|listen|open|view|download|click|here|to|the|file|path|saved|image|img|picture|photo|video|audio|clip|film|doc|document|report|sheet|table|slides|page|link|output|final))+$/i;
+const deliveryWords = /^(?:(?:点击|点此|直接|立即|在线|播放|观看|查看|预览|打开|试听|下载|获取|保存|保存至|保存到|已保存|已保存至|已保存到|输出|访问|展示|浏览|生成|交付|成品|最终|本地|完整|文件|路径|文件路径|保存路径|输出路径|输出文件|位置|链接|地址|图片|图像|插画|海报|动图|矢量图|视频|音频|字幕|中文字幕|成片|短片|录音|片段|文档|报告|表格|演示文稿|幻灯片|网页|页面|压缩包|svg|png|jpe?g|webp|gif|bmp|ico|avif|pdf|word|docx?|excel|xlsx?|ppt|pptx?|csv|tsv|srt|html?|md|markdown|zip|mp4|webm|mov|m4v|ogv|mp3|wav|m4a|aac|ogg|opus|flac|play|watch|preview|listen|open|view|download|click|here|to|the|file|path|saved|image|img|picture|photo|video|audio|subtitles?|clip|film|doc|document|report|sheet|table|slides|page|link|output|final))+$/i;
 const deliveryActionPrefix = /^(?:(?:点击|点此|直接|立即)?(?:查看|打开|预览|下载|播放|观看|试听|保存|获取)|(?:click\s+(?:here\s+)?to\s+)?(?:view|open|preview|download|play|watch|listen)(?:\s+|$))/i;
 const sentencePunctuation = /[，,。；;！？!?]/;
 const stripSymbols = text => text.replace(/[\s\p{P}▶▷►⏵🎬🎥🔊🔈🔉⏯️🖼📄📎📥🔗]/gu, '');
@@ -163,6 +167,7 @@ export function filterArtifactPlayback(root, cwd, files = []) {
 import { formatFileSize } from './file-size.mjs';
 
 const fileDesigns = {
+  srt: ['text','字幕文件','<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M6 12h4m3 0h5M6 16h7m3 0h2"/>'],
   audio: ['audio','音频','<path d="M5 12v0M8 8v8M11 5v14M14 9v6M17 7v10M20 11v2"/>'],
   video: ['video','视频','<rect x="3" y="5" width="12" height="14" rx="2"/><path d="m15 10 6-4v12l-6-4"/>'],
   pptx: ['slides','演示文稿','<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21l4-4 4 4M8 8h8M8 12h4"/>'],
@@ -176,6 +181,7 @@ const fileDesigns = {
   zip: ['archive','压缩文件','<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M11 3v3h2v3h-2v3h2v3M10 15h4v3h-4z"/>'],
   text: ['text','文本文件','<path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/>']
 };
+/** @param {HTMLButtonElement} button @param {string} file @param {string} imageURL @param {{bytes?:number}} [options] */
 export function decorateArtifactCard(button, file, imageURL, { bytes } = {}) {
   const name = file.split(/[\\/]/).pop();
   const ext = name.split('.').pop().toLowerCase();

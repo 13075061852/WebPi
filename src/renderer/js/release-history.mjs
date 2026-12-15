@@ -1,10 +1,15 @@
 import { bundledReleases } from './release-history-data.mjs';
 
 export function initReleaseHistory({ root = document, api = window.halo } = {}) {
+  /** @returns {HTMLElement} */
   const get = id => root.querySelector(`#${id}`);
-  const list = get('releaseHistoryList'), refresh = get('releaseHistoryRefresh');
+  const list = get('releaseHistoryList');
+  /** @type {HTMLButtonElement} */
+  const refresh = root.querySelector('#releaseHistoryRefresh');
   const nav = get('releaseHistoryNav');
   const loading = get('releaseHistoryLoading');
+  // Only render() populates the article list and its navigation buttons.
+  const entries = () => /** @type {HTMLCollectionOf<HTMLElement>} */ (list.children);
   const repo = 'https://github.com/13075061852/WebPi';
   let releases = bundledReleases, current = '', pending = null, ready = false, rendered = '';
   let scrollFrame = null;
@@ -13,6 +18,7 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
     if (scrollFrame !== null) cancelAnimationFrame(scrollFrame);
     scrollFrame = null;
   }
+  /** @param {HTMLElement} entry */
   function scrollToEntry(entry) {
     stopScroll();
     const start = list.scrollTop;
@@ -31,6 +37,7 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
   for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
     list.addEventListener(event, () => { stopScroll(); syncPosition(); }, { passive: true });
   }
+  /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
   const node = (tag, text, className) => {
     const element = list.ownerDocument.createElement(tag);
     if (text !== undefined) element.textContent = text;
@@ -44,7 +51,8 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
     } catch { get('releaseHistoryStatus').textContent = '无法打开链接，请稍后重试'; }
   }
   function highlight(version, follow = true) {
-    for (const button of nav.children) {
+    const buttons = /** @type {HTMLCollectionOf<HTMLButtonElement>} */ (nav.children);
+    for (const button of buttons) {
       const active = button.dataset.version === version;
       button.classList.toggle('active', active);
       if (active) {
@@ -63,16 +71,18 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
   function syncPosition(follow = true) {
     if (!list.clientHeight || scrollFrame !== null) return;
     const top = list.getBoundingClientRect().top;
-    let active = list.firstElementChild;
-    for (const entry of list.children) {
+    const articles = entries();
+    let active = articles[0];
+    for (const entry of articles) {
       if (entry.getBoundingClientRect().top <= top + 28) active = entry;
       else break;
     }
-    if (list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) active = list.lastElementChild;
+    if (list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight - 2) active = articles[articles.length - 1];
     highlight(active?.dataset.version, follow);
   }
-  list.addEventListener('scroll', syncPosition, { passive: true });
+  list.addEventListener('scroll', () => syncPosition(), { passive: true });
   new ResizeObserver(() => {
+    /** @type {HTMLButtonElement | null} */
     const active = nav.querySelector('[aria-current]');
     if (active) highlight(active.dataset.version);
   }).observe(nav);
@@ -84,7 +94,7 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
     const previousNavTop = nav.scrollTop;
     // Keep the same paragraph in view when a new release is inserted above it.
     const listTop = list.getBoundingClientRect().top;
-    const anchor = previousTop > 0 ? [...list.children].find(entry => entry.getBoundingClientRect().bottom > listTop) : undefined;
+    const anchor = previousTop > 0 ? [...entries()].find(entry => entry.getBoundingClientRect().bottom > listTop) : undefined;
     const anchorVersion = anchor?.dataset.version;
     const anchorOffset = anchor ? anchor.getBoundingClientRect().top - listTop : 0;
     list.replaceChildren(...releases.map(release => {
@@ -124,7 +134,7 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
       button.appendChild(node('b', `v${release.version}`));
       button.appendChild(node('small', release.version === current ? '当前版本' : release.date.slice(0, 10)));
       button.onclick = () => {
-        const entry = [...list.children].find(item => item.dataset.version === release.version);
+        const entry = [...entries()].find(item => item.dataset.version === release.version);
         if (!entry) return;
         scrollToEntry(entry);
       };
@@ -132,7 +142,7 @@ export function initReleaseHistory({ root = document, api = window.halo } = {}) 
     }));
     list.scrollTop = previousTop;
     if (anchorVersion) {
-      const replacement = [...list.children].find(entry => entry.dataset.version === anchorVersion);
+      const replacement = [...entries()].find(entry => entry.dataset.version === anchorVersion);
       if (replacement) list.scrollTop += replacement.getBoundingClientRect().top - list.getBoundingClientRect().top - anchorOffset;
     }
     nav.scrollTop = previousNavTop;

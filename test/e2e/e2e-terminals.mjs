@@ -23,9 +23,10 @@ Object.assign(env, { USERPROFILE: fixture, HOME: fixture, APPDATA: path.join(fix
 const website = createServer((_request,response)=>{response.setHeader('Content-Type','text/html');response.end('<title>Terminal preview test</title><h1>Preview works</h1>');});
 await new Promise(resolve=>website.listen(0,'127.0.0.1',resolve));
 const terminalURL = `http://127.0.0.1:${website.address().port}/terminal-preview/`;
+const packaged = process.env.HALO_PACKAGED_EXE || process.env.HALO_TEST_EXECUTABLE;
 const electron = spawn(
-  process.env.HALO_TEST_EXECUTABLE || (process.platform === "win32" ? "node_modules/electron/dist/electron.exe" : "node_modules/.bin/electron"),
-  [...(process.env.HALO_TEST_EXECUTABLE ? [] : ["."]), `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`],
+  packaged || (process.platform === "win32" ? "node_modules/electron/dist/electron.exe" : "node_modules/.bin/electron"),
+  [...(packaged ? [] : ["."]), `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`],
   { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
 );
 electron.stderr.on("data", () => {});

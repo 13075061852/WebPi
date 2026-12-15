@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { blake2b } from '@noble/hashes/blake2.js';
+import { installerArchiveTool } from './installer-archive.mjs';
 
 const require = createRequire(import.meta.url);
 const asar = require('@electron/asar');
@@ -95,9 +96,9 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
   const tempRoot = path.join(root, 'tmp');
   fs.mkdirSync(tempRoot, { recursive: true });
   const temp = fs.mkdtempSync(path.join(tempRoot, 'release-verify-'));
-  const sevenZip = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor', '7z.exe');
-  const extract = args => run(sevenZip, ['x', '-y', '-bso0', '-bsp0', ...args], { windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024 });
   try {
+    const sevenZip = installerArchiveTool(temp);
+    const extract = args => run(sevenZip, ['x', '-y', '-bso0', '-bsp0', ...args], { windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024 });
     await extract([executable, '-o' + temp, '$PLUGINSDIR\\halo-installer-ui.dll']);
     const nativeUi = path.join(temp, '$PLUGINSDIR', 'halo-installer-ui.dll');
     assert.ok(fs.existsSync(nativeUi), 'Installer native UI DLL is missing');
@@ -122,6 +123,17 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
     assert.equal(await hashFile(archive), await hashFile(builtArchive), 'Installer payload differs from the tested unpacked app');
     const allowedRoots = new Set(['src', 'assets', 'node_modules', 'package.json']);
     const entries = asar.listPackage(archive).map(file => file.replaceAll('\\', '/').replace(/^\//, ''));
+    for (const file of ['node_modules/cloudflare/index.js', 'node_modules/cloudflare/shims/web.js']) {
+      assert.ok(entries.includes(file), 'Missing Cloudflare runtime: ' + file);
+      assert.ok(!asar.statFile(archive, path.normalize(file)).unpacked, 'SDK must load from ASAR: ' + file);
+    }
+    assert.ok(!entries.some(file => /^node_modules\/(?:cloudflare|openai|@anthropic-ai\/sdk)\/src\/.*\.ts$/.test(file)),
+      'Uncompiled SDK sources were packaged');
+    const looseFiles = entries.filter(file => {
+      const info = asar.statFile(archive, path.normalize(file));
+      return info.unpacked && !info.files;
+    }).length;
+    console.log(`PASS archived Cloudflare SDK and runtime filters; ${looseFiles} external ASAR files`);
     assert.ok(!entries.some(file => file.startsWith('assets/themes/')), 'Local theme originals must not be packaged');
     for (const dependency of ['docx-preview', 'pptx-preview', 'echarts', 'zrender']) {
       assert.ok(!entries.some(file => file.startsWith(`node_modules/${dependency}/`)), `Build-only preview dependency was packaged: ${dependency}`);
@@ -151,7 +163,7 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
       blockmap: { file: path.basename(blockmap), sha256: await hashFile(blockmap) },
       latest: { file: 'latest.yml', sha256: await hashFile(updateFile) },
       nativeUi: { sha256: nativeUiHash },
-      archive: { sha256: await hashFile(archive), entries: entries.length, checkedSources },
+      archive: { sha256: await hashFile(archive), entries: entries.length, checkedSources, looseFiles },
       assets: [entry.url, path.basename(blockmap), 'latest.yml'],
       ...(stageDirectory ? { stagedExe: path.join(payloadDirectory, testBuildVersion ? 'Pi Halo Test.exe' : 'Pi Halo.exe') } : {}),
     };

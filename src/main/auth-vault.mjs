@@ -1,7 +1,14 @@
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { isRecord, PrivateJsonFile } from "./private-json.mjs";
+
+function validVault(data) {
+  return (data.version == null || data.version === 1) &&
+    (data.active == null || isRecord(data.active)) && isRecord(data.accounts) &&
+    Object.values(data.accounts).every(rows => Array.isArray(rows) && rows.every(entry =>
+      isRecord(entry) && (entry.credential == null || isRecord(entry.credential))));
+}
 
 /**
  * 多账户凭据保管库（~/.pi/agent/halo-accounts.json）
@@ -9,64 +16,98 @@ import crypto from "node:crypto";
  * auth.json（走 pi 的文件锁写入路径）+ 刷新模型快照，与 pi CLI 完全互通。
  */
 export class HaloAuthVault {
+  #storage;
+  #locked = new WeakMap();
+  #legacyCredentials = false;
+
   /** @param file 保管库文件路径
    *  @param seal  (plaintext:string) => encrypted string|null（来自主进程 safeStorage）
-   *  @param unseal (encrypted:string) => plaintext string|null；两者缺省 = 明文存储（回退） */
-  constructor(file = path.join(os.homedir(), ".pi", "agent", "halo-accounts.json"), seal = null, unseal = null) {
+   *  @param unseal (encrypted:string) => plaintext string|null
+   *  @param {{memoryOnly?: boolean}} options 无系统密钥服务的独立 SDK 测试仅在内存操作 */
+  constructor(file = path.join(os.homedir(), ".pi", "agent", "halo-accounts.json"), seal = null, unseal = null, { memoryOnly = false } = {}) {
     this.file = file;
     this.seal = seal;
     this.unseal = unseal;
     this.data = { version: 1, active: {}, accounts: {} };
-    try {
-      const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (raw && typeof raw === "object") {
-        if (raw.active && typeof raw.active === "object") this.data.active = raw.active;
-        if (raw.accounts && typeof raw.accounts === "object") {
-          this.data.accounts = {};
-          for (const [k, arr] of Object.entries(raw.accounts)) {
-            this.data.accounts[k] = Array.isArray(arr) ? arr.map((a) => this.#decEntry(a)) : arr;
-          }
+    if (memoryOnly) return;
+    this.#storage = new PrivateJsonFile(file, '多账户保管库');
+    const raw = this.#storage.read(validVault);
+    if (!raw) return;
+    this.data = { ...raw, version: 1, active: isRecord(raw.active) ? raw.active : {} };
+    // The bridge may be constructed before Electron's key service is ready.
+    // Keep the original envelope out of the SDK and unlock on first access.
+    for (const rows of Object.values(raw.accounts)) {
+      for (const entry of rows) {
+        if (!entry.credential) continue;
+        if (!entry.credential.__enc) {
+          this.#legacyCredentials = true;
+          continue;
         }
+        this.#locked.set(entry, entry.credential);
+        entry.credential = null;
       }
-    } catch { /* Start empty when missing or unreadable. */ }
+    }
+  }
+
+  onError(listener) {
+    this.#storage?.onError(listener);
   }
 
   /* 落盘前加密 credential（内存中保持明文，与 auth.json 同生命周期） */
   #encEntry(entry) {
-    const c = entry?.credential;
-    if (!c || typeof c !== "object" || c.__enc || !this.seal) return entry;
-    const sealed = this.seal(JSON.stringify(c));
-    return sealed ? { ...entry, credential: { __enc: "v1", data: sealed } } : entry;
+    const original = this.#locked.get(entry);
+    if (original && !entry.credential) {
+      const { credentialLost: _lost, ...metadata } = entry;
+      return { ...metadata, credential: original };
+    }
+    if (entry.credential == null) return entry;
+    let sealed;
+    try { sealed = this.seal?.(JSON.stringify(entry.credential)); } catch { /* Never log keys. */ }
+    if (typeof sealed !== 'string' || !sealed) {
+      const message = '系统加密不可用，多账户保管库未写入。请恢复系统加密后重试。';
+      this.#storage.report(message);
+      throw Error(message);
+    }
+    return { ...entry, credential: { __enc: "v1", data: sealed } };
   }
 
-  /* 读入时解密；解密失败（密钥环境变化）则标记凭据丢失，避免把密文当明文写回 auth.json */
-  #decEntry(entry) {
-    const c = entry?.credential;
-    if (c && c.__enc === "v1" && this.unseal) {
-      try {
-        const plain = JSON.parse(this.unseal(String(c.data)) || "null");
-        if (plain && typeof plain === "object") return { ...entry, credential: plain };
-      } catch { /* Mark credential lost below. */ }
-      return { ...entry, credential: null, credentialLost: true };
+  #unlock(entry) {
+    const envelope = this.#locked.get(entry);
+    if (!envelope) return;
+    try {
+      const plain = envelope.__enc === 'v1' && JSON.parse(this.unseal?.(envelope.data) || 'null');
+      if (isRecord(plain) && plain.type && !plain.__enc) {
+        entry.credential = plain;
+        delete entry.credentialLost;
+        this.#locked.delete(entry);
+        return;
+      }
+    } catch { /* A temporary key-service error must not destroy the envelope. */ }
+    if (!entry.credentialLost) {
+      this.#storage.report('部分账户暂时无法解密，已保留原密文。请恢复系统加密后重试。');
     }
-    return entry;
+    entry.credentialLost = true;
   }
 
   save() {
-    try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const out = { ...this.data, accounts: {} };
-      for (const [k, arr] of Object.entries(this.data.accounts)) {
-        out.accounts[k] = Array.isArray(arr) ? arr.map((a) => this.#encEntry(a)) : arr;
-      }
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(out, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
-    } catch { /* Best effort durability; caller handles next read. */ }
+    if (!this.#storage) return;
+    const accounts = Object.fromEntries(Object.entries(this.data.accounts)
+      .map(([provider, rows]) => [provider, rows.map(a => this.#encEntry(a))]));
+    this.#storage.write({ ...this.data, accounts });
+    this.#legacyCredentials = false;
   }
 
   list(providerId) {
-    return Array.isArray(this.data.accounts[providerId]) ? this.data.accounts[providerId] : [];
+    // The first account request happens after startup. Upgrade old plaintext
+    // files then, without dropping the original if the key service is offline.
+    if (this.#legacyCredentials) {
+      this.#legacyCredentials = false;
+      try { this.save(); } catch { /* Reported by storage. A later save will retry. */ }
+    }
+    const rows = this.data.accounts[providerId] || [];
+    if (!Array.isArray(rows)) return [];
+    for (const entry of rows) this.#unlock(entry);
+    return rows;
   }
 
   find(providerId, accountId) {
@@ -79,15 +120,18 @@ export class HaloAuthVault {
     const fp = HaloAuthVault.fingerprint(credential);
     if (!fp) return null;
     const meta = HaloAuthVault.jwtMeta(credential);
-    const accounts = (this.data.accounts[providerId] = this.list(providerId));
+    const accounts = this.list(providerId);
     let entry = accounts.find((a) => a.fingerprint === fp) || null;
     if (!entry && credential.type === "oauth" && credential.accountId) {
       entry = accounts.find((a) => a.credential?.type === "oauth" && a.credential?.accountId === credential.accountId) || null;
-      if (entry) entry.fingerprint = fp;
+    }
+    const previous = entry;
+    if (previous && this.#locked.has(previous)) {
+      throw Error('账户暂时无法解密，已保留原密文。请恢复系统加密后重试。');
     }
     if (entry) {
-      entry.credential = credential; // 令牌可能已刷新，始终保留最新
-      entry.savedAt = Date.now();
+      entry = { ...entry, credential, fingerprint: fp, savedAt: Date.now() };
+      delete entry.credentialLost;
       if (label) { entry.label = String(label); entry.userNamed = true; }
       if (meta?.email) entry.email = meta.email;
       if (meta?.plan) entry.plan = meta.plan;
@@ -103,30 +147,48 @@ export class HaloAuthVault {
         plan: meta?.plan || null,
         credential,
       };
-      accounts.push(entry);
     }
-    this.data.active[providerId] = entry.id;
-    this.save();
+    const next = previous ? accounts.map(item => item === previous ? entry : item) : [...accounts, entry];
+    this.#commit(providerId, next, entry.id);
+    // The quota refresh path and SDK consumers retain references to entries.
+    if (previous) {
+      Object.assign(previous, entry);
+      delete previous.credentialLost;
+      next[next.indexOf(entry)] = previous;
+      return previous;
+    }
     return entry;
+  }
+
+  // Explicit edits are transactional. Preserve the previous in-memory rows if
+  // encryption or disk I/O fails so the next save cannot apply a rejected edit.
+  #commit(providerId, rows, active) {
+    const previous = this.data;
+    const accounts = { ...previous.accounts, [providerId]: rows };
+    const selected = { ...previous.active, [providerId]: active };
+    if (!rows.length) delete accounts[providerId];
+    if (!active) delete selected[providerId];
+    this.data = { ...previous, accounts, active: selected };
+    try { this.save(); }
+    catch (error) { this.data = previous; throw error; }
   }
 
   remove(providerId, accountId) {
     const accounts = this.list(providerId);
     const idx = accounts.findIndex((a) => a.id === accountId);
     if (idx < 0) return false;
-    accounts.splice(idx, 1);
-    if (!accounts.length) delete this.data.accounts[providerId];
-    if (this.data.active[providerId] === accountId) delete this.data.active[providerId];
-    this.save();
+    const active = this.data.active[providerId];
+    this.#commit(providerId, accounts.filter((_, index) => index !== idx), active === accountId ? null : active);
     return true;
   }
 
   rename(providerId, accountId, label) {
     const entry = this.find(providerId, accountId);
     if (!entry) return false;
-    entry.label = String(label || "").trim() || entry.label;
-    entry.userNamed = true; // 用户自定义名：后续不再被邮箱自动覆盖
-    this.save();
+    const edited = { ...entry, label: String(label || "").trim() || entry.label, userNamed: true };
+    if (this.#locked.has(entry)) this.#locked.set(edited, this.#locked.get(entry));
+    const rows = this.data.accounts[providerId].map(item => item === entry ? edited : item);
+    this.#commit(providerId, rows, this.data.active[providerId]);
     return true;
   }
 
@@ -169,7 +231,6 @@ export class HaloAuthVault {
       const aid = credential.accountId ? String(credential.accountId) : "";
       return aid ? `OAuth · ${aid.slice(0, 8)}` : `OAuth · ${HaloAuthVault.fingerprint(credential)?.slice(0, 6) || "?"}`;
     }
-    const k = String(credential.key || "");
-    return k.length > 12 ? `Key · ${k.slice(0, 6)}…${k.slice(-4)}` : `Key · ${HaloAuthVault.fingerprint(credential)?.slice(0, 6) || "?"}`;
+    return `Key · ${HaloAuthVault.fingerprint(credential)?.slice(0, 8) || "?"}`;
   }
 }

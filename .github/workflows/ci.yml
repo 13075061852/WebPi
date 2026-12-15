@@ -43,7 +43,7 @@ jobs:
       - name: Verify the cached font includes Chinese glyphs
         run: |
           node -e "const f=require('fontkit').openSync(process.env.HALO_DOCUMENT_FONT); for(const c of '中文项目报告') if(!f.hasGlyphForCodePoint(c.codePointAt(0))) throw Error('Document font is missing '+c); console.log('Chinese document font verified');"
-      # Read-only syntax, lint and fixture portability gates run together.
+      # Syntax, lint, incremental JS type checking and fixture portability.
       - run: node scripts/check-source.mjs
       # 离线功能回归：隔离会话/认证夹具，不需要模型账户或全局 pi SDK
       # Includes check-touch-script.mjs exactly once.
@@ -77,12 +77,24 @@ jobs:
             node scripts/check-source.mjs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $tests = @(
+              'test/verify-secure-persistence.mjs',
+              'test/verify-conversation-pages.mjs',
+              'test/verify-conversation-index.mjs',
+              'test/verify-session-retention.mjs',
+              'test/verify-builtin-skills.mjs',
+              'test/verify-builtin-lifecycle.mjs',
+              'test/verify-ipc-contracts.mjs',
+              'test/verify-write-recovery.mjs',
+              'test/verify-release-upload.mjs',
               'test/verify-windows-proxy.mjs',
               'test/verify-store-proxy.mjs',
               'test/verify-environment-detection.mjs',
               'test/verify-environment-fallback.mjs',
+              'test/verify-environment-manager.mjs',
+              'test/verify-environment-repair.mjs',
               'test/verify-installer-native.mjs',
               'test/verify-installer-progress.mjs',
+              'test/verify-installer-process.mjs',
               'test/verify-terminal-memory.mjs',
               'test/verify-desktop-control.mjs',
               'test/verify-workspace-path.mjs',
@@ -96,4 +108,16 @@ jobs:
             }
           } finally {
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $sandbox
+          }
+      - name: Initialize Electron from the clean checkout and test isolated workspaces
+        shell: pwsh
+        run: |
+          Remove-Item Env:HALO_PACKAGED_EXE -ErrorAction SilentlyContinue
+          node --input-type=module -e "import { devElectronExecutable } from './scripts/dev-electron-icon.mjs'; await devElectronExecutable(process.cwd())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node test/verify-installer-dependencies.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'update-dialog', 'environment-download', 'environment-compatibility', 'workspace-safety', 'workspace-memory', 'workspace-endurance') {
+            node "test/e2e/e2e-$test.mjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

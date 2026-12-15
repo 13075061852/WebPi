@@ -11,7 +11,7 @@ npm ci
 npm start
 ```
 
-依赖版本由 `package-lock.json` 固定。首次安装需能下载 Electron 二进制。应用优先使用随包内核；需要调试其他 Pi SDK 时，可通过 `PI_HALO_PI_PATH` 显式指定入口。
+依赖版本由 `package-lock.json` 固定。首次运行需能下载 Electron 二进制。Windows 启动器通过 Electron 包初始化运行时，再生成带开发图标的可执行文件。应用优先使用随包内核。需要调试其他 Pi SDK 时，可通过 `PI_HALO_PI_PATH` 显式指定入口。
 
 已有 Pi 用户共用 `~/.pi/agent/` 下的认证、模型、技能和扩展。测试应使用隔离配置，避免改动个人账户及真实项目。
 
@@ -33,13 +33,24 @@ npm start
 ## 检查与测试
 
 ```bash
+npm run check:source   # 并行执行语法、ESLint、夹具可移植性和两组类型检查
+npm run check:types    # 检查 src 下的自有代码，再对共享契约、设置存储等启用严格模式，不生成文件
 npm run check          # 全量语法检查（node --check 遍历 src/scripts/test）
 npm run lint           # eslint 静态检查
 npm run test:inject    # 预览注入脚本语法（离线）
 npm run test:regressions # 离线功能回归：项目/账户隔离、用量、输入消息和文档预览，无需模型账户
 npm run test:render    # 注入模拟 pi 事件流 + DOM 断言 + 截图（test/e2e/）
+npm run test:workspace-safety # 项目不可用、草稿隔离、历史搜索与重命名、Esc 和真实 DOM 增量渲染
+npm run test:workspace-memory # 重启后项目与对话恢复
+npm run test:workspace-endurance # 8 个并发流式任务、跨项目切换、草稿与重启，用本机模拟模型
+npm run test:terminal-memory # 终端恢复、暂停记录和确认清除
+npm run test:terminal-input-history # 真实键盘回显、命令历史与迁移
 node test/e2e/verify-stream-render.mjs  # 流式 markdown 增量渲染与全量渲染等价性
-node test/e2e/e2e-environment-settings.mjs # 实际 Electron 检测 + 模拟安装交互，不安装系统软件；加 --packaged 检查打包版
+node test/tools/bench-stream-render.mjs # Node 模拟 DOM 写入量与耗时，不含布局和绘制
+node test/verify-environment-repair.mjs # 模拟故障、取消、动态模型和受限修复工具
+node test/e2e/e2e-environment-download.mjs # Electron 本地跳转、代理切换和校验
+node test/e2e/e2e-environment-compatibility.mjs # PATH 冲突、修复结果和切换设置页
+node test/e2e/e2e-environment-settings.mjs # 实际 Electron 检测和模拟安装交互，不安装系统软件。加 --packaged 检查打包版
 npm run test:treewatch # 文件树 watcher：外部改动自动刷新
 npm run test:multisession    # 多会话并发：A 后台执行中切 B 发任务，验证不中断 + 徽标 + 切换保留（真实模型）
 npm run test:multisession-ui # 多会话 UI 级：执行中新建会话、running 徽标、切回后结果渲染（真实模型）
@@ -51,7 +62,15 @@ npm run test:workspace # 真实链路：agent 创建页面 → 自动预览 + �
 - `test/tools/`：历史探针与一次性调试脚本（`verify-*` / `shot-*` / `dbg-*` 等）
 - 截图输出到 `test/shot-*.png`，测试日志输出到 `test/results/`；这些可再生成的文件不纳入版本管理。CI（GitHub Actions）执行源码检查及离线回归；具体范围以 `.github/workflows/ci.yml` 为准。
 
-离线回归不需要个人模型账户；标注「真实模型」或「需已登录模型」的检查可能产生模型用量。GUI 检查应顺序执行，避免窗口抢占焦点。
+离线回归不需要个人模型账户。标注「真实模型」或「需已登录模型」的检查可能产生模型用量。源码 GUI 测试前清除 `HALO_PACKAGED_EXE`，按顺序执行，避免窗口抢占焦点。Windows CI 还会从干净依赖初始化 Electron，并用隔离配置串行运行工作区安全、重启恢复和并发切换检查。
+
+`npm run test:workspace-endurance` 使用临时项目和本机回环服务，默认执行 4 轮。可在 PowerShell 中临时设置 `$env:HALO_ENDURANCE_ROUNDS='100'` 做较长验证，结束后执行 `Remove-Item Env:HALO_ENDURANCE_ROUNDS`。脚本检查回复归属、后台完成、空白会话被回收后的草稿以及重启后的历史，并记录渲染器垃圾回收后的 JS 堆、DOM 节点和事件监听器数量。采样范围不包含主进程及系统总内存。
+
+## 内置技能维护
+
+- `assets/skills/<name>/SKILL.md` 的目录名和 frontmatter 的 `name` 保持一致。用单行 `description` 写明任务范围和容易混淆的场景，一级标题用作中文名称。将较长的参考资料放到按需读取的文件里。
+- `src/shared/builtin-skill-info.mjs` 管理设置页的顺序、分组、简述、搜索词和示例。这些展示信息不会附加到每轮模型提示中。涉及专用工具时，在 `src/main/pi-bridge.mjs` 中按同一份会话设置注册，并在 `src/main/builtin-skills.mjs` 核对共用策略的过滤范围。通用授权与收费确认规则应始终保留。
+- `npm run test:regressions` 包含技能清单、相对链接、开关、真实 Pi 资源与工具注册测试。使用 `npm run test:workspace-safety` 检查前端与真实 SDK 的重载、草稿和中文斜杠指令。用 `node test/e2e/e2e-environment-settings.mjs` 复核窄屏、搜索和设置持久性。
 
 ## 运行架构与原生依赖
 
@@ -60,8 +79,11 @@ src/
   main/main.mjs              Electron 主进程：启动动画调度、窗口、核心会话与工作区路由、文件树 watcher
   main/ipc/                  按领域拆分的 IPC 注册模块（packages / git-and-env / media-and-workspace）
   main/pi-bridge.mjs         pi SDK 桥接与会话调度；外提 pi-loader / halo-store / auth-vault / agent-scanner / quota-providers / logger
+  main/conversation-index.mjs  会话摘要缓存、并发读取与失效处理
+  main/terminal-memory.mjs   终端保留、恢复与清理，terminal-vault.mjs 负责本机加密
   main/inject/               预览帧注入脚本（触摸模拟 / 滚动条美化，独立文件便于 lint）
   shared/ipc-channels.mjs    主进程与预加载共享的 IPC 通道清单（单向/事件通道）
+  shared/ipc-contracts.mjs   工作区、消息与设置等关键 IPC 的运行时参数和部分返回值检查
   preload/preload.cjs        contextBridge 受控 API
   renderer/                  三栏 UI（原生 HTML/CSS/JS，零框架依赖）
     js/theme.js              首帧前主题绘制（防闪色）
@@ -70,7 +92,7 @@ src/
     splash.html/css/js       启动动画
 ```
 
-渲染层使用原生 HTML/CSS/JavaScript，无需前端框架构建步骤；根目录 `tsconfig.json` 提供渐进式 JSDoc 静态类型检查配置；主进程通过 Pi SDK 管理会话，并经受控 IPC 向界面转发事件。离线回归（`npm run test:regressions`）按每测试独立沙盒目录并发执行，GitHub Actions 同时运行 Ubuntu 全量回归与 Windows 冒烟检查（`.github/workflows/ci.yml`）。
+渲染层使用原生 HTML/CSS/JavaScript，无需前端框架构建步骤。主进程通过 Pi SDK 管理会话，并经受控 IPC 向界面转发事件。`tsconfig.json` 检查 `src/` 中的自有 JavaScript 和声明文件，排除第三方 vendor。`tsconfig.strict.json` 对共享模块、配置与会话元数据存储、终端加密、输入草稿等另外启用严格模式。两者均检查依赖的声明文件。离线回归（`npm run test:regressions`）按每测试独立沙盒目录并发执行，GitHub Actions 同时运行 Ubuntu 全量回归与 Windows 冒烟检查（`.github/workflows/ci.yml`）。
 
 ### Windows 原生模块与打包验证
 
@@ -78,9 +100,9 @@ Windows x64 包使用 node-pty 自带的 Node-API 预编译模块（保留 asarU
 
 ```powershell
 npm run dist:dir # 仅在明确需要本地测试包时执行
-$env:HALO_TEST_EXECUTABLE = "dist/win-unpacked/Pi Halo.exe"
+$env:HALO_PACKAGED_EXE = "dist/win-unpacked/Pi Halo.exe"
 node test/e2e/e2e-terminals.mjs
-Remove-Item Env:HALO_TEST_EXECUTABLE
+Remove-Item Env:HALO_PACKAGED_EXE
 ```
 
 ## 构建与发布入口

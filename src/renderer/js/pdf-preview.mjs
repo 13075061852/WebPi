@@ -9,7 +9,7 @@ export function mountPDFPreview(canvas, first, loadPage) {
   const pages = Array.from({ length: first.pages }, (_, index) => {
     const page = document.createElement('div');
     page.className = 'pdf-page';
-    page.dataset.page = index + 1;
+    page.dataset.page = String(index + 1);
     page.setAttribute('aria-label', `PDF 第 ${index + 1} 页`);
     const viewport = first.textLayer?.viewport;
     page.style.aspectRatio = viewport ? `${viewport.width} / ${viewport.height}` : '612 / 792';

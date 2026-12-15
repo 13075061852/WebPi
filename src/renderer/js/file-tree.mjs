@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 /* ============================================================
    Pi Halo — 工作区文件树与行内新建/删除
    ============================================================ */
@@ -25,6 +26,12 @@ export function findParentDirPath(nodes, target, parent = null) {
 }
 
 const normSlashes = (p) => String(p || "").replace(/\\/g, "/");
+export function isDeletedPath(candidate, deleted) {
+  if (!candidate || !deleted) return false;
+  const target = normSlashes(deleted).replace(/\/+$/, '');
+  const path = normSlashes(candidate);
+  return path === target || path.startsWith(target + '/');
+}
 
 export function createFileTree({
   $, $$, S, esc, fileIconFor, previewEmpty, fileEditor, toast,
@@ -38,7 +45,7 @@ export function createFileTree({
     const data = r?.data;
     if (!data) return;
     S.treeData = data;
-    if (document.querySelector('.nav-item.active')?.dataset.tab !== 'skills') {
+    if (document.querySelector('.nav-item.active')?.getAttribute('data-tab') !== 'skills') {
       $("#wsPath").textContent = data.root;
       $("#wsPath").title = data.root;
     }
@@ -74,9 +81,10 @@ export function createFileTree({
         if (!name) { done = true; S.creating = null; renderTree(); return; }
         const revision = getPreviewProjectRevision();
         const visibilityRequest = getPreviewVisibilityRequest();
-        const r = await api.createEntry({ parent: S.creating.parent, name, kind: S.creating.kind }).catch((e) => ({ error: String(e?.message || e).replace(/^Error: /, "") }));
+        const r = await api.createEntry({ parent: S.creating.parent, name, kind: S.creating.kind })
+          .catch(e => /** @type {const} */ ({ ok: false, error: String(e?.message || e).replace(/^Error: /, "") }));
         if (revision !== getPreviewProjectRevision()) return;
-        if (r?.error) { toast(r.error, "err"); inp.focus(); inp.select(); return; }
+        if (!r?.ok) { toast(r?.error || "创建失败", "err"); inp.focus(); inp.select(); return; }
         done = true;
         toast("已创建 ✓", "ok");
         const created = r.data?.path;
@@ -92,7 +100,10 @@ export function createFileTree({
       };
       inp.addEventListener("keydown", (e) => {
         if (e.key === "Enter") commit();
-        else if (e.key === "Escape") { done = true; S.creating = null; renderTree(); }
+        else if (e.key === "Escape") {
+          e.preventDefault(); e.stopPropagation();
+          done = true; S.creating = null; renderTree();
+        }
       });
       inp.addEventListener("blur", () => setTimeout(() => { if (!done && !inp.value.trim()) { done = true; S.creating = null; renderTree(); } }, 160));
       setTimeout(() => inp.focus(), 0);
@@ -189,28 +200,28 @@ export function createFileTree({
           if (next) { rows.forEach(item => { item.tabIndex = -1; }); next.tabIndex = 0; next.focus(); }
         });
         const del = $(".trow-del", row);
+        let confirmTimer;
         del.addEventListener("click", async (e) => {
           e.stopPropagation();
           if (!del.classList.contains("confirm")) {
             del.classList.add("confirm");
             del.title = "再次点击确认删除";
-            clearTimeout(row._delT);
-            row._delT = setTimeout(() => { del.classList.remove("confirm"); del.title = "删除"; }, 2600);
+            clearTimeout(confirmTimer);
+            confirmTimer = setTimeout(() => { del.classList.remove("confirm"); del.title = "删除"; }, 2600);
             return;
           }
-          clearTimeout(row._delT);
+          clearTimeout(confirmTimer);
           del.disabled = true;
           const r = await api.deleteEntry(n.path).catch((err) => ({ error: String(err?.message || err).replace(/^Error: /, "") }));
           if (r?.error) { del.disabled = false; toast(r.error, "err"); return; }
           toast("已删除 ✓", "ok");
-          const d = normSlashes(n.path);
-          if (S.previewFile && normSlashes(S.previewFile).startsWith(d)) {
+          if (isDeletedPath(S.previewFile, n.path)) {
             S.previewFile = null; fileEditor.detach();
             $("#btnOpenFile").hidden = true; $("#pvMode").hidden = true;
             $("#pvName").textContent = "未选择文件"; $("#pvBody").innerHTML = previewEmpty();
           }
-          if (S.selectedFile && normSlashes(S.selectedFile).startsWith(d)) S.selectedFile = null;
-          if (S.creating?.parent && normSlashes(S.creating.parent).startsWith(d)) S.creating = null;
+          if (isDeletedPath(S.selectedFile, n.path)) S.selectedFile = null;
+          if (isDeletedPath(S.creating?.parent, n.path)) S.creating = null;
           await loadTree(true);
         });
         container.appendChild(row);

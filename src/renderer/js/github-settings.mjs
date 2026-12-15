@@ -1,7 +1,9 @@
 export function initGitHubSettings({ root = document, api = window.halo } = {}) {
+  /** @returns {HTMLElement} */
   const get = id => root.querySelector(`#${id}`);
   if (!get('githubAccounts')) return { refresh: async () => {} };
   let busy = false, seq = 0;
+  /** @param {GitHubStatus} state */
   function render(state) {
     get('githubAuthStatus').textContent = state.accounts?.length ? '已授权' : '未授权';
     get('githubAuthStatus').classList.toggle('ready', !!state.accounts?.length);
@@ -29,6 +31,7 @@ export function initGitHubSettings({ root = document, api = window.halo } = {}) 
     if (request !== seq || busy) return;
     if (reply?.ok) render(reply.data);
   }
+  /** @param {() => PanelReply<GitHubStatus>} action */
   async function run(action, message = '请在浏览器中完成 GitHub 授权') {
     if (busy) return;
     busy = true; seq++; controls();

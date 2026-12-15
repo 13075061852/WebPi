@@ -69,7 +69,8 @@ try {
   assert.equal((await bridge.start(project)).ready, true);
   const loader = bridge.services.resourceLoader;
   assert.ok(loader instanceof sdk.DefaultResourceLoader, 'Exercise the real production resource loader');
-  const skillNames = ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt', 'halo-ui-design', 'halo-video-subtitles'];
+  const skillNames = ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt',
+    'halo-video-subtitles', 'halo-ui-design', 'halo-project-debug', 'halo-preview-test'];
   for (const name of skillNames) {
     const skill = loader.getSkills().skills.find(item => item.name === name);
     assert.ok(skill, `Bundled ${name} must be discoverable`);
@@ -77,7 +78,7 @@ try {
     assert.ok(bridge.session.systemPrompt.includes(name), `Agent base prompt must expose ${name}`);
   }
   const bundled = listBuiltinSkills();
-  assert.deepEqual(bundled.map(item => item.name), ['halo-word', 'halo-excel', 'halo-powerpoint', 'halo-pdf', 'halo-imagegen', 'halo-video-prompt', 'halo-video-subtitles', 'halo-ui-design'], 'Built-in settings list must follow curated category order');
+  assert.deepEqual(bundled.map(item => item.name), skillNames, 'Built-in settings list must follow curated category order');
   assert.equal(bundled.find(item => item.name === 'halo-imagegen').title, '图片生成', 'Image generation skill must expose a Chinese title');
   for (const item of bundled) {
     assert.equal(item.description, loader.getSkills().skills.find(skill => skill.name === item.name).description);

@@ -8,6 +8,7 @@ export function windowsProxyState(config) {
     : { flags:1, server:'', bypass:'', script:'' };
 }
 export class WindowsSystemProxy {
+  /** @param {{run?: (input: {action:string, state?:object}) => Promise<ReturnType<typeof windowsProxyState>>, platform?: NodeJS.Platform}} [options] */
   constructor({ run, platform = process.platform } = {}) { this.runner = run; this.platform = platform; }
   async run(action, state) {
     if (this.runner) return this.runner({action, state});

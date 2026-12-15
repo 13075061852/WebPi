@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { detectEnvironment, refreshProcessPath } from '../src/main/environment-detection.mjs';
+import { EnvironmentManager } from '../src/main/environment-manager.mjs';
 
 const powershell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 const windowsKey = (value) => value.replace(/\//g, '\\').toLowerCase();
@@ -138,7 +139,26 @@ function windowsFixture({ env = {}, files = {}, directories = {}, persisted = {}
   assert.deepEqual(result.installer, { name: 'WinGet', available: true, path: wingetPath, version: '1.12.470' });
   assert.ok(!Number.isNaN(Date.parse(result.updatedAt)));
   assert.deepEqual(fixture.options.env, original, 'Read-only detection must not mutate environment');
+  const childEnv = { ...original };
+  const manager = new EnvironmentManager({
+    env: childEnv, platform: 'win32', arch: 'arm64',
+    refreshPath: options => refreshProcessPath({ ...fixture.options, ...options }),
+    detect: options => detectEnvironment({ ...fixture.options, ...options }),
+    run: async () => assert.fail('Unexpected WinGet'), fallback: async () => assert.fail('Unexpected download'),
+    repairPath: async () => assert.fail('Do not write persisted PATH'),
+  });
+  const [status, concurrent] = await Promise.all([manager.status(), manager.status()]);
+  assert.deepEqual(status, concurrent);
+  assert.ok(status.tools.every(tool => tool.installed));
+  assert.equal(status.arch, 'arm64');
+  assert.equal(fixture.runs.filter(run => run.file === powershell).length, 2, 'One registry read for the standalone scan and one for shared status');
+  assert.ok(childEnv.Path.includes('C:\\Program Files\\Git\\cmd'), 'New child processes can resolve freshly installed tools');
+  childEnv.Path = original.Path;
+  manager.start(); await manager.job;
+  assert.equal(manager.snapshot().progress.at(-1).state, 'done');
+  assert.equal(fixture.runs.filter(run => run.file === powershell).length, 3, 'Ready tools need only one scan per job');
   const merged = await refreshProcessPath(fixture.options);
+  assert.equal(childEnv.Path, merged, 'Ready path also refreshes the host environment');
   assert.ok(merged.startsWith('C:\\Custom Tools;C:\\Windows;'), 'Preserve explicit inherited PATH directories');
   assert.equal(merged.split(';').filter((value) => value.toLowerCase() === 'c:\\windows').length, 1);
   assert.ok(merged.includes('C:\\Users\\Test\\AppData\\Local\\Programs\\Python\\Python314'));
@@ -186,7 +206,7 @@ function windowsFixture({ env = {}, files = {}, directories = {}, persisted = {}
   assert.equal(fixture.runs.length, 1, 'Only the persisted PATH probe should run');
 }
 
-// Broken commands/invalid output do not pretend to be installed, and later valid paths work.
+// A later executable is discoverable, but calling its name would still run the broken one.
 {
   const fixture = windowsFixture({
     env: { Path: 'C:\\Broken;C:\\Good' },
@@ -203,8 +223,39 @@ function windowsFixture({ env = {}, files = {}, directories = {}, persisted = {}
   assert.equal(result.tools[0].installed, false, 'Python 2 is not usable Python 3');
   assert.match(result.tools[0].error, /无法正常运行/);
   assert.equal(result.tools[1].version, '18.20.8', 'Detection must report older installed versions without upgrading');
-  assert.equal(result.tools[2].installed, true);
+  for (const tool of result.tools.slice(1)) {
+    assert.equal(tool.installed, false);
+    assert.equal(tool.problem, 'conflict');
+    assert.equal(tool.path, `C:\\Good\\${tool.id}.exe`);
+    assert.equal(tool.conflictPath, `C:\\Broken\\${tool.id}.exe`);
+    assert.equal(tool.repairPaths, undefined);
+  }
   assert.equal(result.installer.available, false);
+}
+
+// Different launcher names do not shadow one another. An out-of-PATH candidate
+// must not be offered as an append-only repair when an earlier command is broken.
+for (const command of ['python', 'python3']) {
+  const valid = `C:\\Good\\${command}.exe`;
+  const known = 'C:\\Program Files\\nodejs\\node.exe';
+  const fixture = windowsFixture({
+    env: { Path: 'C:\\Broken;C:\\Good', ProgramFiles: 'C:\\Program Files' },
+    files: {
+      'C:\\Broken\\python.exe': { code: 1 },
+      'C:\\Broken\\node.exe': { code: 0, stdout: 'not Node' },
+      'C:\\Broken\\winget.exe': { code: 1 },
+      'C:\\Good\\winget.exe': { code: 0, stdout: 'v1.12.470' },
+      [valid]: { code: 0, stdout: JSON.stringify({ version: '3.13.5', path: valid }) },
+      [known]: { code: 0, stdout: 'v22.19.0' },
+    },
+  });
+  const result = await detectEnvironment(fixture.options);
+  assert.equal(result.tools[0].problem, command === 'python' ? 'conflict' : undefined);
+  assert.equal(result.tools[0].installed, command === 'python3');
+  assert.equal(result.tools[0].path, valid);
+  assert.equal(result.tools[1].problem, 'conflict');
+  assert.equal(result.tools[1].path, known);
+  assert.equal(result.installer.path, 'C:\\Good\\winget.exe', 'WinGet is invoked by absolute path');
 }
 
 // A broken registry/Powershell lookup must not prevent PATH-based tools from being detected.

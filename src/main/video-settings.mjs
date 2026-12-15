@@ -16,7 +16,12 @@ export function writeVideoJSON(file, data) {
 }
 
 export class VideoSettings {
-  constructor(file, { seal, unseal }) { Object.assign(this, { file, seal, unseal }); }
+  /** @param {string} file @param {{seal: (value: string) => string | null, unseal: (value: string) => string | null}} codec */
+  constructor(file, { seal, unseal }) {
+    this.file = file;
+    this.seal = seal;
+    this.unseal = unseal;
+  }
   read() {
     if (!fs.existsSync(this.file)) return { version: 1, provider: 'minimax', enabled: true, configs: {} };
     try {

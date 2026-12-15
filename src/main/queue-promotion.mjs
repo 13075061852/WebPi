@@ -1,5 +1,6 @@
 // Pi 1.10.0 still has no public queue move operation. Isolate its two
 // synchronous queue writers here, retaining already expanded input and images.
+/** @param {(kind: 'steering'|'followUp', oldIndex: number) => void} [beforeQueue] */
 export async function promoteQueuedMessage(session, index, expected, beforeQueue = () => {}) {
   const pending = [...session.getFollowUpMessages()];
   if (!Number.isInteger(index) || index < 0 || index >= pending.length || JSON.stringify(pending) !== JSON.stringify(expected)) {

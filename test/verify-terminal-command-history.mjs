@@ -48,4 +48,35 @@ early.input('\r');
 lines = [row(''), row(''), row('C:\\p>')]; cursorY = 2; cursorX = 5; subscriptions.parsed();
 assert.deepEqual(commands, []); // Consecutive duplicate remains deduplicated.
 early.dispose();
+const paused = createTerminalCommandHistory(term, { commands: ['echo saved'], remember: text => commands.push(text), write: text => writes.push(text) });
+lines = [row('C:\\p>')]; cursorX = 5; cursorY = 0; subscriptions.osc('9;C:\\p'); subscriptions.parsed();
+paused.setRecording(false);
+assert.ok(paused.key({ type: 'keydown', key: 'ArrowUp' }), 'Paused history leaves arrows in the live shell');
+lines = [row('C:\\p>secret')]; cursorX = 11;
+paused.input('\r');
+lines = [row('C:\\p>secret'), row('C:\\p>')]; cursorX = 5; cursorY = 1;
+subscriptions.osc('9;C:\\p'); subscriptions.parsed();
+assert.deepEqual(commands, [], 'No private command crosses IPC');
+paused.setRecording(true);
+lines = [row('C:\\p>secret'), row('C:\\p>echo hi')]; cursorX = 12;
+paused.input('\r');
+lines.push(row('C:\\p>')); cursorX = 5; cursorY = 2;
+subscriptions.osc('9;C:\\p'); subscriptions.parsed();
+assert.deepEqual(commands, ['echo hi']);
+paused.setRecording(true, true);
+assert.ok(paused.key({ type: 'keydown', key: 'ArrowUp' }), 'Confirmed clear removes renderer recall');
+paused.dispose();
+// ConPTY can emit OSC for the next prompt before a resize repaint has
+// removed the old submitted row. The command must survive that split.
+const split = createTerminalCommandHistory(term, { remember: text => commands.push(text), write: text => writes.push(text) });
+lines = [row('C:\\p>')]; cursorX = 5; cursorY = 0; subscriptions.osc('9;C:\\p'); subscriptions.parsed();
+lines = [row('C:\\p>echo two')]; cursorX = 13;
+split.input('\r');
+subscriptions.osc('9;C:\\p'); subscriptions.parsed();
+assert.equal(commands.at(-1), 'echo two');
+lines = [row('C:\\p>echo two'), row('two'), row('C:\\p>')]; cursorY = 2; cursorX = 5;
+subscriptions.parsed();
+assert.equal(split.key({ type: 'keydown', key: 'ArrowUp', preventDefault() {} }), false);
+assert.equal(writes.at(-1), 'echo two');
+split.dispose();
 console.log('PASS resized ConPTY wrapped padding, echo acknowledgement, history recall and unfinished draft spaces');

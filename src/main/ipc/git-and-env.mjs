@@ -1,11 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { generateGitCommitMessage } from "../git-commit-message.mjs";
-import { PiBridge, HaloStore } from "../pi-bridge.mjs";
 
 export function registerGitAndEnvIpc({
   handle, app, dialog, shell, getMainWin, store, bridge,
-  environment, githubAuth, gitRepositories, cloudflare, emit, seal, unseal, repairState,
+  environment, environmentRepair, githubAuth, gitRepositories, cloudflare,
 }) {
   handle("halo:environment-status", () => environment.status());
   handle('halo:github-status', () => githubAuth.status());
@@ -88,47 +87,9 @@ export function registerGitAndEnvIpc({
     return state;
   });
   handle("halo:environment-install", () => {
-    if (repairState.busy) throw Error('请等待 AI 修复结束');
+    if (environmentRepair.busy) throw Error('请等待 AI 修复结束');
     return environment.start();
   });
-  handle('halo:environment-repair-stop', () => {
-    repairState.cancelled = true;
-    return repairState.bridge?.abort();
-  });
-  handle("halo:environment-repair", async () => {
-    if (repairState.busy) throw Error('AI 修复正在进行中');
-    repairState.busy = true;
-    repairState.cancelled = false;
-    try {
-      const prompt = await environment.repairPrompt();
-      if (repairState.cancelled) throw Error('已停止 AI 修复');
-      if (!prompt) return { ...environment.snapshot(), repairSkipped: true };
-      const key = store.data.defaultModel || store.data.modelKey;
-      if (!key) throw Error('请先配置默认大模型');
-      const dir = path.join(app.getPath('userData'), 'environment-repair');
-      fs.mkdirSync(dir, { recursive: true });
-      const repairStore = new HaloStore(path.join(dir, 'settings.json'));
-      repairStore.set('projects', []);
-      repairStore.set('defaultModel', key);
-      const repair = new PiBridge(repairStore, { seal, unseal }, { sessionDir: path.join(dir, 'sessions') });
-      repairState.bridge = repair;
-      repair.onEvent((channel, payload) => {
-        if (channel === 'pi:event') emit('halo:environment-repair-progress', payload.event);
-      });
-      try {
-        await repair.start(dir);
-        const [provider, ...model] = key.split('/');
-        await repair.setModel(provider, model.join('/'));
-        repair.setThinkingLevel('minimal');
-        if (repairState.cancelled) throw Error('已停止 AI 修复');
-        await repair.prompt(prompt);
-        return await environment.status();
-      } finally {
-        await repair.dispose();
-        repairState.bridge = null;
-      }
-    } finally {
-      repairState.busy = false;
-    }
-  });
+  handle('halo:environment-repair-stop', () => environmentRepair.stop());
+  handle('halo:environment-repair', () => environmentRepair.start());
 }

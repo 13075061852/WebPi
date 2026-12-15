@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync, spawn } from 'node:child_process';
+import { installerArchiveTool } from '../scripts/installer-archive.mjs';
 
 const require = createRequire(import.meta.url);
 require('../build/prepare-installer.cjs')();
@@ -12,6 +13,9 @@ const extract = fs.readFileSync('build/generated/extractAppPackage.nsh', 'utf8')
 const installer = fs.readFileSync('build/installer.nsh', 'utf8');
 assert.match(ui, /ShowWindow \$mui\.InstFilesPage\.ProgressBar 0/);
 assert.match(ui, /PiHaloCreateProgress \$PiHaloPage/);
+assert.match(ui, /\$\{PBM_SETMARQUEE\} 1 \d+/);
+assert.match(ui, /Function PiHaloShowPosition[\s\S]*?\$\{PBM_SETMARQUEE\} 0 0[\s\S]*?SetWindowLongW[\s\S]*?\$\{PBM_SETRANGE32\} 0 1000[\s\S]*?\$\{PBM_SETPOS\}/);
+assert.match(extract, /PiHaloProgress 850/, 'Writing files must end indeterminate progress even without byte totals');
 assert.equal((extract.match(/Nsis7z::ExtractWithCallback/g) || []).length, 2, 'Initial extraction and retry must use byte progress');
 assert.doesNotMatch(extract, /Nsis7z::Extract /);
 assert.ok(installer.indexOf('PiHaloProgress 1000') > installer.indexOf('关键程序文件缺失'), 'Only successful validation may complete progress');
@@ -24,14 +28,17 @@ if (process.argv.includes('--runtime')) {
   assert.ok(index >= 0 && fs.existsSync(compiler), 'Pass --nsis <makensis.exe>');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-installer-progress-'));
   try {
-    const plugin = path.resolve('tmp/electron-builder-cache/nsis-resources-3.4.1/nsis-resources-3.4.1-2jx2y/plugins/x86-unicode');
-    const archiveTool = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor/7z.exe');
+    const plugins = process.argv.indexOf('--plugins');
+    const plugin = path.resolve(plugins >= 0 ? process.argv[plugins + 1] : 'tmp/electron-builder-cache/nsis-resources-3.4.1/nsis-resources-3.4.1-2jx2y/plugins/x86-unicode');
+    const archiveTool = installerArchiveTool(fixture);
     fs.writeFileSync(path.join(fixture, 'payload.txt'), '真实解压进度\n'.repeat(500000));
     const archived = spawnSync(archiveTool, ['a', '-t7z', '-m0=lzma2', path.join(fixture, 'payload.7z'), path.join(fixture, 'payload.txt')], { encoding: 'utf8', windowsHide: true });
     assert.equal(archived.status, 0, archived.stdout + archived.stderr);
     // Instrument observation only; all calculations/control creation are the
     // production NSIS macros and the actual bundled Nsis7z plugin.
-    fs.writeFileSync(path.join(fixture, 'ui.nsh'), ui.replace('Function PiHaloExtractProgress', 'Function PiHaloExtractProgress\n  IntOp $Callbacks $Callbacks + 1'));
+    fs.writeFileSync(path.join(fixture, 'ui.nsh'), ui
+      .replace('Function PiHaloExtractProgress', 'Function PiHaloExtractProgress\n  IntOp $Callbacks $Callbacks + 1')
+      .replace('System::Int64Op $PiHaloExtractCompleted * 700', 'IntOp $Calculations $Calculations + 1\n  $&'));
     const script = String.raw`Unicode true
 Name "Pi Halo progress regression (no installation)"
 OutFile "${fixture}\probe.exe"
@@ -41,6 +48,7 @@ RequestExecutionLevel user
 !include "WinMessages.nsh"
 !addplugindir "${plugin}"
 Var Callbacks
+Var Calculations
 !include "${fixture}\ui.nsh"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowProgress
 !insertmacro MUI_PAGE_INSTFILES
@@ -53,7 +61,15 @@ Var Callbacks
     Quit
   ${'${EndIf}'}
 !macroend
-!macro Bytes DONE TOTAL EXPECTED
+!macro CheckMode STYLE
+  ${'${NSD_GetStyle}'} $PiHaloProgressBar $0
+  IntOp $0 $0 & 8
+  ${'${If}'} $0 != ${'${STYLE}'}
+    SetErrorLevel 16
+    Quit
+  ${'${EndIf}'}
+!macroend
+!macro Callback DONE TOTAL
   Push "stack-sentinel"
   Push "${'${TOTAL}'}"
   Push "${'${DONE}'}"
@@ -63,6 +79,9 @@ Var Callbacks
     SetErrorLevel 12
     Quit
   ${'${EndIf}'}
+!macroend
+!macro Bytes DONE TOTAL EXPECTED
+  !insertmacro Callback ${'${DONE}'} ${'${TOTAL}'}
   !insertmacro CheckPos ${'${EXPECTED}'}
 !macroend
 Function ShowProgress
@@ -71,7 +90,36 @@ Function ShowProgress
 FunctionEnd
 Section
   StrCpy $R1 "register-sentinel"
+  !insertmacro PiHaloProgress 30
+  !insertmacro PiHaloProgress 80
   !insertmacro PiHaloProgress 150
+  !insertmacro CheckMode 8
+  !insertmacro Callback 0 100
+  !insertmacro Callback 10 -1
+  !insertmacro Callback 10 0
+  !insertmacro Callback 101 100
+  !insertmacro Callback -1 100
+  SetSilent silent
+  !insertmacro Callback 50 100
+  SetSilent normal
+  !insertmacro CheckMode 8
+  ; Even one valid byte ends the marquee when its position rounds to 150.
+  !insertmacro Bytes 1 3000000000 150
+  !insertmacro CheckMode 0
+  ; Non-divisible totals, repeated callbacks and exact byte thresholds.
+  StrCpy $Calculations 0
+  !insertmacro Bytes 99 700000001 150
+  !insertmacro Bytes 999999 700000001 150
+  !insertmacro Bytes 1000000 700000001 150
+  !insertmacro Bytes 1000001 700000001 151
+  !insertmacro Bytes 1000001 700000001 151
+  !insertmacro Bytes 1999999 700000001 151
+  !insertmacro Bytes 2000001 700000001 152
+  StrCmp $Calculations 3 +3
+    SetErrorLevel 18
+    Quit
+  !insertmacro Bytes 350000000 700000001 499
+  !insertmacro Bytes 350000001 700000001 500
   !insertmacro Bytes 50 100 500
   !insertmacro Bytes 0 100 500
   !insertmacro Bytes 0 0 500
@@ -92,6 +140,14 @@ Section
     SetErrorLevel 13
     Quit
   ${'${EndIf}'}
+  ; No valid callbacks: writing files must also switch to determinate mode.
+  System::Call 'user32::DestroyWindow(p $PiHaloProgressBar)'
+  !insertmacro PiHaloCreateProgress $mui.InstFilesPage 20 20 300 8
+  !insertmacro PiHaloProgress 150
+  !insertmacro CheckMode 8
+  !insertmacro PiHaloProgress 850
+  !insertmacro CheckMode 0
+  !insertmacro CheckPos 850
   ; Start a fresh control for real archive extraction, not a simulated counter.
   System::Call 'user32::DestroyWindow(p $PiHaloProgressBar)'
   !insertmacro PiHaloCreateProgress $mui.InstFilesPage 20 20 300 8
@@ -107,6 +163,7 @@ Section
     Quit
   ${'${EndIf}'}
   !insertmacro CheckPos 850
+  !insertmacro CheckMode 0
   IfFileExists "$OUTDIR\payload.txt" +3
     SetErrorLevel 15
     Quit
@@ -140,7 +197,7 @@ SectionEnd
     assert.match(fs.readFileSync(path.join(fixture, 'passed.txt'), 'utf8'), /callbacks=\d+/);
     fs.mkdirSync('test/results', { recursive: true });
     fs.writeFileSync('test/results/installer-progress.json', JSON.stringify({ passed: true, at: new Date().toISOString(), realExtraction: true,
-      checks: ['separate control', 'no backwards movement', 'unknown and invalid totals', '64-bit byte counts', 'stack and register preservation', 'actual Nsis7z extraction', 'success-only completion', 'silent callback'] }, null, 2));
+      checks: ['separate control', 'native marquee until first positive byte', 'no-byte write fallback', 'no backwards movement', 'unknown and invalid totals', '64-bit byte counts', 'stack and register preservation', 'actual Nsis7z extraction', 'success-only completion', 'silent callback'] }, null, 2));
     console.log('PASS native NSIS progress: byte callbacks, no resets, 64-bit totals, stack/registers, real extraction, silent mode and final completion');
   } finally {
     assert.equal(path.dirname(fixture), os.tmpdir());

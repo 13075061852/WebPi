@@ -1,70 +1,7 @@
-/* ============================================================
-   Pi Halo — 内置技能开关与默认模型选择面板
-   ============================================================ */
-
-export function createSettingsModels({ $, S, esc, fmtTokens, toast, showPending, api = window.halo }) {
-  let builtinItems = null;
-  let builtinRequest = 0;
-  let builtinSaving = false;
+/// <reference path="./panel-bridge.d.ts" />
+/* 默认模型选择面板 */
+export function createSettingsModels({ $, esc, fmtTokens, toast, api = window.halo }) {
   let selectedModelProvider = "";
-
-  function renderBuiltin() {
-    const box = $('#pkgBuiltin');
-    if (!builtinItems) return;
-    const query = (S.pkgQuery || '').toLocaleLowerCase();
-    const items = builtinItems.filter(item => `${item.name} ${item.title} ${item.category || ''} ${item.requires || ''} ${item.description}`.toLocaleLowerCase().includes(query));
-    box.innerHTML = items.length ? items.map(item => {
-      const highlights = Array.isArray(item.highlights) && item.highlights.length
-        ? `<details class="builtin-detail"><summary>查看要点</summary><ul>${item.highlights.map(line => `<li>${esc(line)}</li>`).join('')}</ul></details>`
-        : '';
-      return `<div class="pkg-row${item.enabled ? '' : ' off'}">
-      <div class="pkg-main"><span class="pkg-name">${esc(item.title)}</span><span class="pkg-type t-skill">${esc(item.category || '内置技能')}</span>${item.requires ? `<span class="pkg-req">${esc(item.requires)}</span>` : ''}
-      <div class="pkg-installed-desc">${esc(item.description)}</div>
-      <div class="pkg-subrow"><span class="pkg-kind">${esc(item.name)}</span>${highlights}</div></div>
-      <div class="pkg-ops"><button type="button" class="ext-switch${item.enabled ? ' on' : ''}" role="switch" aria-checked="${!!item.enabled}" aria-label="${esc(item.title)}" title="${item.enabled ? '关闭' : '开启'} ${esc(item.title)}" data-builtin-name="${esc(item.name)}" ${builtinSaving ? 'disabled' : ''}></button></div>
-      </div>`;
-    }).join('') : '<div class="pkg-empty">没有匹配的内置技能</div>';
-  }
-
-  async function onBuiltinClick(event) {
-    const button = event.target.closest('[data-builtin-name]');
-    if (!button || builtinSaving) return;
-    const item = builtinItems?.find(row => row.name === button.dataset.builtinName);
-    if (!item) return;
-    builtinSaving = true;
-    ++builtinRequest;
-    renderBuiltin();
-    try {
-      const result = await api.pkgBuiltinToggle(item.name, !item.enabled);
-      if (!result?.ok || !Array.isArray(result.data)) throw Error(result?.error || '保存失败');
-      builtinItems = result.data;
-      showPending();
-    } catch (error) {
-      toast(`内置技能设置失败：${error?.message || '保存失败'}`, 'err');
-    } finally {
-      builtinSaving = false;
-      renderBuiltin();
-    }
-  }
-
-  async function loadBuiltin() {
-    if (builtinSaving) return;
-    const request = ++builtinRequest;
-    if (builtinItems) renderBuiltin();
-    else $('#pkgBuiltin').innerHTML = '<div class="pkg-loading" role="status">读取内置技能…</div>';
-    try {
-      const result = await api.pkgBuiltin();
-      if (request !== builtinRequest) return;
-      if (!result?.ok || !Array.isArray(result.data)) throw Error(result?.error || '读取失败');
-      builtinItems = result.data;
-      renderBuiltin();
-    } catch {
-      if (request !== builtinRequest) return;
-      if (!builtinItems) {
-        $('#pkgBuiltin').innerHTML = '<div class="pkg-empty" role="status">无法读取内置技能，请重新打开此列表</div>';
-      }
-    }
-  }
 
   async function loadDefaultModels() {
     const list = $("#defModelList");
@@ -75,7 +12,7 @@ export function createSettingsModels({ $, S, esc, fmtTokens, toast, showPending,
     const nav = list.querySelector('.model-providers'), panel = list.querySelector('.provider-models');
     panel.innerHTML = `<div class="pkg-empty">读取模型列表…</div>`;
     const [mr, dr] = await Promise.all([api.listModels(), api.defaultModelGet()]);
-    const models = (mr?.data || []).filter((m) => !m.error);
+    const models = (mr?.data || []).filter((m) => 'provider' in m);
     let cur = dr?.data || "";
     if (!models.length) {
       panel.innerHTML = `<div class="pkg-empty">尚未发现可用模型，请先管理登录账号</div>`;
@@ -127,5 +64,5 @@ export function createSettingsModels({ $, S, esc, fmtTokens, toast, showPending,
     renderProvider(selectedModelProvider);
   }
 
-  return { renderBuiltin, onBuiltinClick, loadBuiltin, loadDefaultModels };
+  return { loadDefaultModels };
 }

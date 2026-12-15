@@ -1,5 +1,6 @@
+/// <reference path="./ui-globals.d.ts" />
 /* Isolated, read-only Office renderer: no preload, network, forms or navigation. */
-window.addEventListener('click', e => { if (e.target.closest('a')) e.preventDefault(); });
+window.addEventListener('click', e => { if (e.target instanceof Element && e.target.closest('a')) e.preventDefault(); });
 let stopDocumentFit = () => {};
 window.addEventListener('message', async e => {
   if (e.source !== parent || e.data?.type !== 'office-document') return;
@@ -226,8 +227,9 @@ function splitWordParagraph(paragraph, fits) {
     const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
-      if (offset <= node.length) { range.setEnd(node, offset); break; }
-      offset -= node.length;
+      const length = node.textContent.length;
+      if (offset <= length) { range.setEnd(node, offset); break; }
+      offset -= length;
     }
     return range;
   };

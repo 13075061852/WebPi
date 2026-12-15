@@ -177,14 +177,14 @@
       <header id="chatHead">
         <div id="chatWorkspaceGroup" class="chat-workspace-group" hidden>
           <div id="chatWorkspaceWrap" class="chat-workspace-wrap">
-            <button id="chatWorkspace" class="chat-workspace" type="button" aria-haspopup="menu" aria-expanded="false">
+            <button id="chatWorkspace" class="chat-workspace" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="chatSessionMenu">
               <svg viewBox="0 0 24 24" class="ic ic-ws-project" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
               <svg viewBox="0 0 24 24" class="ic ic-ws-repo" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8v2a5 5 0 0 1-5 5H6"/></svg>
               <svg viewBox="0 0 24 24" class="ic ic-ws-server" aria-hidden="true"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>
               <span class="chat-ws-name" id="chatProjectName"></span>
               <svg viewBox="0 0 16 16" class="ic chat-ws-chev" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>
             </button>
-            <div id="chatSessionMenu" class="chat-session-menu" role="menu" aria-label="切换工作区与对话" hidden></div>
+            <div id="chatSessionMenu" class="chat-session-menu" role="dialog" aria-label="切换工作区与对话" hidden></div>
           </div>
           <button id="btnChatNewSession" class="pv-action chat-new-session" type="button" title="在当前项目新建对话" aria-label="在当前项目新建对话">
             <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg>
@@ -274,6 +274,25 @@
     </section>
   </div>
 </div>
+
+<dialog id="appUpdateDialog" class="app-update-dialog" aria-labelledby="appUpdateTitle" aria-describedby="appUpdateHint">
+  <header>
+    <img src="../../assets/icon-rounded.png" alt="" width="38" height="38" />
+    <div>
+      <h2 id="appUpdateTitle">星环 <span id="appUpdateVersion"></span> 已下载</h2>
+      <p>当前版本 <span id="appUpdateCurrentVersion"></span></p>
+    </div>
+    <button id="appUpdateDismiss" type="button" class="modal-x" aria-label="关闭，稍后再说" autofocus>×</button>
+  </header>
+  <h3 id="appUpdateNotesTitle">本次更新</h3>
+  <div id="appUpdateReleaseNotes" role="region" aria-labelledby="appUpdateNotesTitle" tabindex="0"></div>
+  <p id="appUpdateHint">安装时将重启星环。跳过此版本后，仍可手动检查更新。</p>
+  <p id="appUpdateError" role="alert"></p>
+  <footer>
+    <button id="appUpdateSkip" type="button" class="mini-btn">跳过此版本</button>
+    <button id="appUpdateInstall" type="button" class="mini-btn accent">立即安装</button>
+  </footer>
+</dialog>
 
 <!-- ======================= model modal ======================= -->
 <div id="conversationRenameModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="conversationRenameTitle"><div class="modal-panel"><div class="modal-head"><h3 id="conversationRenameTitle">重命名对话</h3><button class="modal-x" data-close aria-label="关闭">×</button></div><form id="conversationRenameForm" class="modal-body server-form"><label>对话名称<input id="conversationName" required maxlength="120" autocomplete="off" /></label><div id="conversationRenameError" role="alert"></div><div><button type="button" class="mini-btn" data-close>取消</button> <button id="conversationRenameSave" type="submit" class="mini-btn accent">保存</button></div></form></div></div>
@@ -503,19 +522,19 @@
           <div class="environment-install">
             <!-- Environment actions stay below all tool and authorization cards. -->
             <button type="button" id="environmentRefresh" class="mini-btn">重新检测</button>
-            <button type="button" id="environmentRepair" class="mini-btn">AI 修复</button>
+            <button type="button" id="environmentRepair" class="mini-btn" title="先在本机检测和修复 PATH。仍有异常时使用所选模型分析脱敏诊断，仅配置缺失项。">AI 修复</button>
             <button id="environmentRepairStop" type="button" class="mini-btn" hidden>停止修复</button>
             <button type="button" id="environmentCopyDiagnostics" class="mini-btn" hidden>复制诊断</button>
             <button type="button" id="environmentInstall" class="mini-btn accent" disabled>一键配置环境</button>
           </div>
           <div id="environmentIssue" class="environment-issue" role="alert" hidden><p id="environmentError"></p><button type="button" id="environmentHelp" class="mini-btn" hidden>查看安装说明 ↗</button></div>
+          <section id="environmentRepairPanel" class="environment-progress" aria-label="AI 修复结果" hidden>
+            <p id="environmentRepairStatus" role="status"></p>
+            <div id="environmentRepairOutput"></div>
+          </section>
           <section id="environmentProgressSection" class="environment-progress" aria-label="环境配置进度" hidden>
             <h4>配置进度</h4>
             <ol id="environmentProgress" role="log" aria-live="polite" aria-relevant="additions text"></ol>
-          </section>
-          <section id="environmentRepairPanel" class="environment-progress" hidden>
-            <p id="environmentRepairStatus" role="status"></p>
-            <div id="environmentRepairOutput"></div>
           </section>
         </div>
       </div>

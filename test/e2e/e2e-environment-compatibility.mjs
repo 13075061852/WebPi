@@ -103,11 +103,33 @@ try {
   assert.equal(await evaluate('document.querySelector("[data-tool=python] .environment-status").textContent'), '待配置 PATH');
   pass('Main-process fixture reaches real preload IPC and enables fallback installation without WinGet');
   await evaluate(`(async()=>{
-    const old=document.querySelector('#setPane-environment'),pane=old.cloneNode(true);pane.querySelector('#environmentTools').replaceChildren();old.replaceWith(pane);
-    const f=window.envFixture={state:${JSON.stringify(state)},calls:0,clipboard:''};
+    const f=window.envFixture={state:${JSON.stringify(state)},calls:0,repairs:0,stops:0,clipboard:''};
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{f.clipboard=text}}});
-    const api={environmentStatus:async()=>({ok:true,data:structuredClone(f.state)}),environmentInstall:()=>{f.calls++;return new Promise(resolve=>{f.resolve=resolve})},onEnvironmentProgress:fn=>{f.emit=fn},openExternal:async url=>{f.help=url;return{ok:true}},githubStatus:async()=>({ok:true,data:{accounts:[]}}),cloudflareStatus:async()=>({ok:true,data:{authorized:false,accounts:[]}})};
-    const {initEnvironmentSettings}=await import('./js/environment-settings.mjs');f.controller=initEnvironmentSettings({api});await f.controller.refresh();
+    const api={
+      environmentStatus:async()=>({ok:true,data:structuredClone(f.state)}),
+      environmentInstall:()=>{f.calls++;return new Promise(resolve=>{f.resolve=resolve})},
+      environmentRepair:()=>{f.repairs++;return new Promise(resolve=>{f.finish=resolve})},
+      environmentRepairStop:async()=>{
+        if (++f.stops === 1) return {ok:false,error:'停止请求未送达'};
+        return new Promise(resolve=>{f.finishStop=resolve});
+      },
+      onEnvironmentProgress:fn=>{f.emit=fn},
+      onEnvironmentRepairProgress:fn=>{f.delta=fn},
+      openExternal:async url=>{f.help=url;return{ok:true}},
+      githubStatus:async()=>({ok:true,data:{accounts:[]}}),
+      cloudflareStatus:async()=>({ok:true,data:{authorized:false,accounts:[]}})
+    };
+    const {initEnvironmentSettings}=await import('./js/environment-settings.mjs');
+    f.mount=async()=>{
+      const old=document.querySelector('#setPane-environment'),pane=old.cloneNode(true);
+      pane.querySelector('#environmentTools').replaceChildren();old.replaceWith(pane);
+      f.controller=initEnvironmentSettings({api});await f.controller.refresh();
+    };
+    f.publish=(id,status,message,output='',installing=false)=>{
+      Object.assign(f.state,{revision:f.state.revision+1,installing,repair:{id,status,message,output}});
+      f.emit(structuredClone(f.state));
+    };
+    await f.mount();
   })()`);
   assert.equal(await evaluate('document.querySelector("#environmentInstall").disabled'), false);
   assert.equal(await evaluate('document.querySelector("#environmentIssue").hidden'), true);
@@ -158,6 +180,100 @@ try {
   assert.equal(await evaluate('document.querySelector("#environmentCopyDiagnostics").hidden'), true);
   assert.equal(await evaluate('document.querySelectorAll(".environment-tool[data-state=ready]").length'), 3);
   pass('Explicit installer unavailability disables action; recovered tools clear failed-run controls despite old logs');
+
+  await evaluate(`envFixture.state.revision++;
+    envFixture.state.progress=[];
+    envFixture.state.installer.automaticAvailable=true;
+    Object.assign(envFixture.state.tools[0],{installed:false,problem:'conflict',conflictPath:'C:/old/python.exe',error:'请检查 PATH 顺序。'});
+    envFixture.emit(structuredClone(envFixture.state))`);
+  assert.equal(await evaluate('document.querySelector("#environmentInstall").disabled'), true, 'No automatic reinstall for a PATH conflict');
+  assert.equal(await evaluate('document.querySelector("[data-tool=python] .environment-status").textContent'), 'PATH 冲突');
+  const conflict = await evaluate('document.querySelector("[data-tool=python]").innerText');
+  assert.match(conflict, /1\.2\.3/);
+  assert.ok(conflict.includes(state.tools[0].path) && conflict.includes('C:/old/python.exe'));
+  await evaluate(`Object.assign(envFixture.state.tools[0],{problem:'path',error:'需要配置 PATH。'});
+    envFixture.state.installer.available=false;envFixture.state.revision++;envFixture.emit(structuredClone(envFixture.state))`);
+  assert.equal(await evaluate('document.querySelector("#environmentInstall").disabled'), false, 'An actionable PATH repair does not require an installer');
+  assert.equal(await evaluate('envFixture.repairs'), 0);
+  pass('PATH conflict retains both paths and the usable version, while a missing PATH remains actionable');
+
+  const repairState = () => evaluate(`(()=>{
+    const get=id=>document.getElementById('environment'+id);
+    return {state:get('RepairPanel').dataset.state, message:get('RepairStatus').textContent, output:get('RepairOutput').textContent,
+      stop:!get('RepairStop').hidden && !get('RepairStop').disabled, busy:get('Refresh').disabled && get('Install').disabled && get('Repair').hidden};
+  })()`);
+  const settled = () => until(() => evaluate('document.querySelector("#setPane-environment").getAttribute("aria-busy")==="false"'), 'repair settled');
+  await click('#environmentRepair');
+  await evaluate("envFixture.finish({ok:false,error:'请先配置默认大模型'})");
+  await settled();
+  assert.match((await repairState()).message, /配置默认大模型/);
+  assert.equal((await repairState()).state, 'failed');
+  await click('#environmentRepair');
+  assert.doesNotMatch((await repairState()).message, /配置默认大模型/);
+  await evaluate(`envFixture.delta({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'旧版输出'}});
+    envFixture.delta({type:'message_end',message:{role:'assistant',errorMessage:'模型额度不足'}});
+    envFixture.finish({ok:true,data:structuredClone(envFixture.state)})`);
+  await settled();
+  const legacyFailure = await repairState();
+  assert.equal(legacyFailure.state, 'failed');
+  assert.match(legacyFailure.message, /额度不足.*Python/);
+  assert.equal(legacyFailure.output, '旧版输出');
+  await click('#environmentRepair');
+  assert.equal((await repairState()).output, '', 'A new repair must clear the old transcript');
+  await evaluate('envFixture.finish({ok:true,data:structuredClone(envFixture.state)})');
+  await settled();
+  assert.equal((await repairState()).state, 'partial');
+  assert.match((await repairState()).message, /仍需处理 Python/);
+  await click('#environmentRepair');
+  await evaluate(`Object.assign(envFixture.state.tools[0],{installed:true,problem:null,error:null});
+    envFixture.finish({ok:true,data:{...structuredClone(envFixture.state),repairSkipped:true}})`);
+  await settled();
+  assert.equal((await repairState()).state, 'skipped');
+  assert.equal(await evaluate('document.querySelector("#environmentIssue").hidden && document.querySelector("#environmentCopyDiagnostics").hidden'), true);
+  pass('Legacy replies retain model errors and unresolved tools, then clear stale errors and advice on retry');
+
+  await evaluate(`Object.assign(envFixture.state.tools[2],{installed:false,problem:'missing'});
+    envFixture.publish(1,'running','正在配置 Git','正在检查安装程序',true);
+    envFixture.mount()`);
+  const restored = await repairState();
+  assert.equal(restored.busy && restored.stop, true, 'Restore the stop action even during a managed installation');
+  assert.equal(restored.output, '正在检查安装程序');
+  assert.equal(await evaluate('envFixture.repairs'), 4, 'Reopening the pane must never submit a repair');
+  await click('#environmentInstall');
+  assert.equal(await evaluate('envFixture.calls'), 1, 'An active repair must block a conflicting installer');
+  await click('#environmentRepairStop');
+  await until(async () => (await repairState()).stop, 'failed stop can retry');
+  assert.match((await repairState()).message, /停止请求未送达/);
+  await click('#environmentRepairStop');
+  assert.equal((await repairState()).stop, false);
+  assert.match((await repairState()).message, /等待.*安全结束/);
+  await evaluate(`envFixture.publish(1,'cancelled','已停止修复。仍需处理 Git。');
+    envFixture.finishStop({ok:false,error:'晚到的停止错误'})`);
+  await settled();
+  assert.deepEqual(await repairState(), {state:'cancelled',message:'已停止修复。仍需处理 Git。',output:'',stop:false,busy:false});
+  pass('Reopening restores running status without starting a model request, stopping can retry, and late replies cannot erase cancellation');
+
+  await click('#environmentRepair');
+  await evaluate(`envFixture.publish(2,'running','正在分析环境…','当前输出');
+    envFixture.delta({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'当前输出'}});
+    envFixture.earlier=structuredClone(envFixture.state)`);
+  assert.equal((await repairState()).output, '当前输出', 'Authoritative snapshots must not be duplicated by old delta events');
+  await evaluate(`envFixture.publish(2,'partial','已修复 Python。仍需处理 Git。','AI 建议 · 检查网络');
+    envFixture.finish({ok:true,data:envFixture.earlier})`);
+  await settled();
+  assert.deepEqual(await repairState(), {state:'partial',message:'已修复 Python。仍需处理 Git。',output:'AI 建议 · 检查网络',stop:false,busy:false});
+  await evaluate("envFixture.publish(3,'blocked','请先重启系统。仍需处理 Git。')");
+  assert.equal((await repairState()).state, 'blocked');
+  assert.equal((await repairState()).output, '');
+  await evaluate("envFixture.publish(4,'failed','仍需处理 Git。模型未授权。','Authorization: Bearer fixture-secret')");
+  assert.match((await repairState()).message, /模型未授权/);
+  assert.doesNotMatch((await repairState()).output, /fixture-secret/);
+  await evaluate(`Object.assign(envFixture.state.tools[2],{installed:true,problem:null});
+    envFixture.publish(5,'success','复检通过。');
+    envFixture.emit(envFixture.earlier)`);
+  assert.deepEqual(await repairState(), {state:'success',message:'复检通过。',output:'',stop:false,busy:false});
+  assert.equal(await evaluate('document.querySelector("#environmentCopyDiagnostics").hidden'), true);
+  pass('Latest repair outcome wins stale IPC replies and progress, including partial, blocked, failed and successful results');
   assert.deepEqual(exceptions, [], 'No renderer exceptions');
   fs.writeFileSync(path.join(resultDir, 'report.json'), JSON.stringify({ passed, diagnostics: report }, null, 2));
   console.log(`PASS environment compatibility: ${passed.length} checks; ${resultDir}`);

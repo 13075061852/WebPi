@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 export function websiteURL(value) {
   try {
     const url = new URL(value);
@@ -61,9 +62,14 @@ export function renderWebsiteCards(turn, open) {
     const address = document.createElement('span'); address.textContent = url;
     preview.append(title, address); preview.onclick = () => open(url);
     const actions = document.createElement('div'); actions.className = 'website-actions';
-    for (const [label, action] of [['复制网址', async () => {
-      await navigator.clipboard.writeText(url);
-    }], ['外部打开 ↗', () => window.halo.openExternal(url)]]) {
+    const choices = /** @type {const} */ ([
+      ['复制网址', () => navigator.clipboard.writeText(url)],
+      ['外部打开 ↗', async () => {
+        const result = await window.halo.openExternal(url);
+        if (!result?.ok) throw Error(result?.error || '无法打开网站');
+      }],
+    ]);
+    for (const [label, action] of choices) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
       button.onclick = async () => { try { await action(); if (label === '复制网址') button.textContent = '已复制'; } catch { button.textContent = '请重试'; } };
       actions.append(button);

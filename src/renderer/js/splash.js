@@ -3,7 +3,10 @@
   const status = document.getElementById('status');
   const detail = document.getElementById('startupDetail');
   const elapsed = document.getElementById('elapsed');
-  let state, receivedAt = performance.now();
+  /** @type {StartupProgress | undefined} */
+  let state;
+  let receivedAt = performance.now();
+  /** @param {StartupProgress} next */
   const render = next => {
     if (!next?.steps) return;
     if (Number.isFinite(state?.revision) && next.revision < state.revision) return;

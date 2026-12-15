@@ -32,17 +32,21 @@ export function applyNodeProxy(config, env = process.env) {
   setGlobalDispatcher(dispatcher);
   install();
   // Do not interrupt requests already using the previous agents.
-  previousHttp.keepAlive = false;
-  previousHttps.keepAlive = false;
+  for (const agent of [previousHttp, previousHttps]) Object.assign(agent, { keepAlive: false });
   return dispatcher;
 }
 
 export class GlobalProxy {
+  /**
+   * @param {import('./halo-store.mjs').HaloStore} store
+   * @param {{applyNode?:typeof applyNodeProxy, system?:import('./windows-system-proxy.mjs').WindowsSystemProxy}} [options]
+   */
   constructor(store, { applyNode = applyNodeProxy, system } = {}) {
     this.store = store;
     this.system = system;
     this.applyNode = applyNode;
     this.sessions = new Set();
+    /** @type {Promise<unknown>} */
     this.tail = Promise.resolve();
     try { this.config = normalizeProxy(store.data.globalProxy || { mode:'direct', port:7890 }); }
     catch { this.config = { mode:'direct', port:7890 }; }
@@ -81,7 +85,7 @@ export class GlobalProxy {
           ...[...this.sessions].map(session => this.applySession(session, previous)),
           ...(this.system ? [this.system.restore(snapshot)] : []),
         ]);
-        try { this.dispatcher = this.applyNode(previous); } catch { rollback.push({status:'rejected'}); }
+        try { this.dispatcher = this.applyNode(previous); } catch (reason) { rollback.push({status:'rejected', reason}); }
         void dispatcher?.close().catch(() => {});
         void old?.close().catch(() => {});
         if (rollback.some(item => item.status === 'rejected')) throw Error(error.message + '；还原未完成，请检查 Windows 系统代理设置');

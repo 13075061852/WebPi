@@ -367,9 +367,7 @@ async function fetchEndpointModels(endpoint, apiKey, extraHeaders, { fetchImpl, 
       signal: reqSignal,
     });
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status}`);
-      err.status = res.status;
-      throw err;
+      throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     }
     const body = await res.json();
     const parsed = parseModelListResponse(endpoint.kind, body);

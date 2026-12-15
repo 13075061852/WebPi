@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 const packaged = process.argv.includes('--packaged');
-const exe = path.resolve(packaged ? 'dist/win-unpacked/Pi Halo.exe' : 'node_modules/electron/dist/electron.exe');
+const exe = path.resolve(packaged ? process.env.HALO_PACKAGED_EXE || 'dist/win-unpacked/Pi Halo.exe' : 'node_modules/electron/dist/electron.exe');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-environment-ui-'));
 const userData = path.join(dir, 'profile'), workspace = path.join(dir, 'workspace'), agent = path.join(dir, 'agent');
 for (const folder of [userData, workspace, agent]) fs.mkdirSync(folder, { recursive: true });
@@ -92,6 +92,7 @@ try {
   await until(`document.querySelector('#pkgBuiltin [data-builtin-name="halo-ui-design"]').getAttribute('aria-checked') === 'false'`);
   await evaluate(`document.querySelector('#pkgBuiltin [data-builtin-name="halo-ui-design"]').click()`);
   await until(`document.querySelector('#pkgBuiltin [data-builtin-name="halo-ui-design"]').getAttribute('aria-checked') === 'true' && !document.querySelector('#pkgBuiltin [data-builtin-name="halo-ui-design"]').disabled`);
+  assert.equal(await evaluate("document.querySelector('#pkgPendingBar').hidden"), true, 'Restoring the only changed switch clears the pending notice');
   await screenshot('builtin-desktop');
   await evaluate(`document.querySelector('#pkgSearchInput').value='界面';document.querySelector('#pkgSearchInput').dispatchEvent(new Event('input',{bubbles:true}))`);
   await until(`document.querySelector('#pkgBuiltin').textContent.includes('halo-ui-design') && document.querySelectorAll('#pkgBuiltin .pkg-row').length < ${builtin.data.length}`);
@@ -113,6 +114,8 @@ try {
     const {initAppUpdates} = await import('./js/app-updates.mjs');
     const root = document.createElement('div');
     root.innerHTML = '<button id="appUpdateButton"></button>';
+    root.append(document.getElementById('appUpdateDialog').cloneNode(true));
+    document.body.append(root);
     window.updateFixture = {root,downloads:0,installs:0,cancels:0};
     initAppUpdates({root,api:{onAppUpdate:fn=>updateFixture.emit=fn,appUpdateState:async()=>({ok:true,data:{status:'idle'}}),checkAppUpdate:async()=>{},downloadAppUpdate:async()=>{updateFixture.downloads++;},installAppUpdate:async()=>{updateFixture.installs++;},cancelAppUpdateInstall:async()=>{updateFixture.cancels++;}}});
   })()`);
@@ -125,13 +128,18 @@ try {
   assert.equal(await evaluate(`updateFixture.root.querySelector('#appUpdateButton').disabled`), true);
   await evaluate(`updateFixture.emit({status:'ready',version:'1.0.2'})`);
   assert.equal(await evaluate('updateFixture.installs'),0);
-  assert.equal(await evaluate(`updateFixture.root.querySelector('#appUpdateButton').textContent`),'重启更新');
+  assert.equal(await evaluate(`updateFixture.root.querySelector('#appUpdateButton').textContent`),'查看更新');
+  assert.equal(await evaluate(`updateFixture.root.querySelector('#appUpdateDialog').open`),true);
+  await evaluate(`updateFixture.root.querySelector('#appUpdateDismiss').click()`);
   await evaluate(`updateFixture.root.querySelector('#appUpdateButton').click()`);
+  assert.equal(await evaluate('updateFixture.installs'),0);
+  await evaluate(`updateFixture.root.querySelector('#appUpdateInstall').click()`);
   assert.equal(await evaluate('updateFixture.installs'),1);
   await evaluate(`updateFixture.emit({status:'waiting',version:'1.0.2',tasks:[{}]});updateFixture.root.querySelector('#appUpdateButton').click()`);
   assert.equal(await evaluate('updateFixture.cancels'),1);
   await evaluate(`updateFixture.emit({status:'error'})`);
   assert.equal(await evaluate(`updateFixture.root.querySelector('#appUpdateButton').textContent`), '重试更新');
+  await evaluate('updateFixture.root.remove()');
   const siteURL = `http://127.0.0.1:${website.address().port}/`;
   await evaluate(`(async () => {
     const {renderWebsiteCards} = await import('./js/website-preview.mjs');
@@ -266,6 +274,10 @@ try {
     envFixture.emit(structuredClone(envFixture.state));`);
   assert.equal(await evaluate('document.querySelector("#environmentInstall").textContent'), '环境已就绪');
   assert.equal(await evaluate('document.querySelector("#environmentIssue").hidden'), true);
+  // Let Chromium release the profile and workspace before Windows fixture cleanup.
+  const closed = once(child, 'exit');
+  await evaluate('setTimeout(()=>window.halo.close(),30);true');
+  await Promise.race([closed, sleep(5000)]);
   console.log(`PASS ${packaged ? 'packaged EXE' : 'Electron'} environment settings: real detection/IPC, missing tools, progress, duplicate clicks, stale response, errors, themes and WinGet help`);
 } catch (error) {
   console.error(output);

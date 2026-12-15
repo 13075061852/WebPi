@@ -41,7 +41,9 @@ assert.deepEqual(runPreflightCheck([], { env: {}, spawnProcess: () => ({ status:
 // Start all independent read-only gates before waiting for any one to finish.
 const pending = [], started = [];
 const parallel = checkSource(args => new Promise(resolve => { started.push(args); pending.push(resolve); }));
-assert.equal(started.length, 3);
+assert.equal(started.length, 5);
+assert.ok(started.some(args => args.includes('tsconfig.strict.json')));
+assert.ok(started.some(args => args.includes('tsconfig.json')));
 assert.deepEqual(started, sourceChecks);
 pending.forEach((resolve, index) => resolve({ args: sourceChecks[index], code: index === 1 ? 1 : 0 }));
 assert.equal((await parallel).passed, false, 'A lint failure must block the combined gate');

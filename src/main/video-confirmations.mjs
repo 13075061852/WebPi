@@ -20,6 +20,7 @@ export class VideoConfirmations {
       catch (error) { this.pending.delete(id); signal?.removeEventListener('abort', cancel); reject(error); }
     });
   }
+  /** @param {{id?: string, approved?: boolean, options?: Partial<ReturnType<typeof validateVideoOptions>>}} [response] */
   respond({ id, approved, options } = {}) {
     const entry = this.pending.get(id);
     if (!entry) throw Error('此确认已结束，请查看当前任务状态');

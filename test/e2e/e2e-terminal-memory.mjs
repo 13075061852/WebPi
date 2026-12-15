@@ -87,12 +87,33 @@ try {
   assert.equal(await app.evaluate("document.querySelector('#termHost').classList.contains('tiled')"), true);
   assert.equal(await app.evaluate("document.querySelector('#cpane-preview').classList.contains('term-open')"), true, 'Restored terminal stays visible when expanding preview');
   const saved = await app.saved();
+  assert.equal(saved.history.encrypted, true, saved.history.error || 'System encryption is required');
   assert.equal(saved.activeId, ids[1]);
   assert.ok(saved.terminals[0].output.includes('TERMINAL_MEMORY_MARKER'));
   assert.equal(saved.terminals[0].cwd, cwd);
   assert.equal(fs.readFileSync(marker, 'utf8').trim(), 'RUN_ONCE', 'History replay must never execute old commands');
   await app.evaluate(`window.halo.ptyWrite(${JSON.stringify({ id: ids[0], data: 'echo CWD_RESTORED>%CD%\\cwd-check.txt\r' })})`);
   await until(() => fs.existsSync(path.join(cwd, 'cwd-check.txt')), 'Restored shell did not start in saved cwd');
+  const status = await app.evaluate('window.halo.ptyHistoryStatus()');
+  assert.equal(status.ok, true, status.error);
+  assert.equal(status.data.enabled, true, 'New profiles should record by default');
+  const unconfirmed = await app.evaluate('window.halo.ptyHistoryClear(false)');
+  assert.equal(unconfirmed.ok, false, 'Clearing requires explicit confirmation');
+  assert.ok((await app.saved()).terminals[0].output.includes('TERMINAL_MEMORY_MARKER'), 'Unconfirmed clear must retain the log');
+  const pause = await app.evaluate('window.halo.ptyHistoryRecording(false)');
+  assert.equal(pause.ok, true, pause.error);
+  assert.equal((await app.saved()).history.enabled, false, 'History was not disabled');
+  const logs = path.join(profile, 'terminal-memory');
+  const segment = id => path.join(logs, id + '.0.log.enc');
+  const beforePrivate = fs.readFileSync(segment(ids[1]));
+  const privateMarker = path.join(workspace, 'private.txt');
+  await app.evaluate(`window.halo.ptyWrite(${JSON.stringify({ id: ids[1], data: `echo PRIVATE_SENTINEL>"${privateMarker}" & echo PRIVATE_SENTINEL\r` })})`);
+  await until(() => fs.existsSync(privateMarker), 'Disabled recording interrupted the live shell');
+  assert.ok(fs.existsSync(segment(ids[0])));
+  assert.deepEqual(fs.readFileSync(segment(ids[1])), beforePrivate, 'Paused terminal must not append even encrypted output');
+  for (const name of fs.readdirSync(logs)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(logs, name), 'utf8'), /TERMINAL_MEMORY_MARKER|PRIVATE_SENTINEL/);
+  }
   await sleep(300);
   const shot = await app.send('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(fixture, 'restored-terminals.png'), Buffer.from(shot.result.data, 'base64'));
@@ -102,7 +123,22 @@ try {
   app = await launch();
   await until(() => app.evaluate("!!document.querySelector('.terminal-panel')?.dataset.pid"), 'Remaining terminal missing');
   assert.deepEqual(await app.evaluate("[...document.querySelectorAll('.terminal-panel')].map(p=>p.dataset.terminalId)"), [ids[1]]);
-  assert.equal(fs.existsSync(path.join(profile, 'terminal-memory', ids[0] + '.log')), false);
+  assert.equal(fs.existsSync(segment(ids[0])), false);
+  const paused = await app.saved();
+  assert.equal(paused.history.enabled, false, 'Privacy setting must survive restart');
+  assert.equal(paused.terminals[0].output, '');
+  assert.deepEqual(paused.terminals[0].commands, []);
+  const cleared = await app.evaluate('window.halo.ptyHistoryClear(true)');
+  assert.equal(cleared.ok, true, cleared.error);
+  assert.equal(cleared.data.enabled, false, 'Clearing must preserve the recording preference');
+  assert.equal(fs.existsSync(segment(ids[1])), false, 'Confirmed clear must remove saved logs');
+  assert.equal((await app.saved()).terminals[0].id, ids[1], 'Clearing must keep the tab');
+  const resume = await app.evaluate('window.halo.ptyHistoryRecording(true)');
+  assert.equal(resume.ok, true, resume.error);
+  assert.equal((await app.saved()).history.enabled, true, 'Recording did not resume');
+  await app.evaluate(`window.halo.ptyWrite(${JSON.stringify({ id: ids[1], data: 'echo RECORDING_RESUMED\r' })})`);
+  await until(async () => (await app.saved()).terminals[0].output.includes('RECORDING_RESUMED'), 'Clear interrupted the live shell');
+  assert.ok(!(await app.saved()).terminals[0].output.includes('PRIVATE_SENTINEL'));
   await app.close();
-  console.log(JSON.stringify({ ok: true, fixture, checks: ['three application launches', 'stable tabs', 'output/commands', 'cwd', 'active tab', 'split view', 'no command rerun', 'manual close stays deleted'] }));
+  console.log(JSON.stringify({ ok: true, fixture, checks: ['three application launches', 'stable tabs', 'output/commands', 'cwd', 'active tab', 'split view', 'no command rerun', 'manual close stays deleted', 'pause persists', 'reject unconfirmed clear', 'confirmed clear preserves preference', 'resume in live shell'] }));
 } finally { await active?.(); }

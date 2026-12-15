@@ -6,6 +6,16 @@ const ACCOUNT = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const REPO = /^[a-zA-Z0-9_.-]{1,100}$/;
 const API = 'https://api.github.com';
 
+/**
+ * @typedef {{account?: string, fullName?: string}} RepositoryRequest
+ * @typedef {{
+ *   localPath: string, account?: string, fullName?: string, displayName?: string,
+ *   id?: number, name?: string, description?: string, private?: boolean, url?: string,
+ *   defaultBranch?: string, canPush?: boolean, archived?: boolean
+ * }} RepositoryMapping
+ * @typedef {{path: string, oldPath?: string, status: string, diff?: string, omitted?: boolean, truncated?: boolean}} CommitFile
+ */
+
 export function githubRepositoryName(value) {
   if (typeof value !== 'string') throw Error('请选择有效的 GitHub 仓库');
   const [owner, name, extra] = value.split('/');
@@ -41,12 +51,18 @@ function gitFailure(stderr = '', code) {
   else if (/unable to access|Could not resolve|Failed to connect|Connection timed out/i.test(stderr)) message = '无法连接 GitHub，请检查网络和代理设置';
   else if (/Author identity unknown|unable to auto-detect email/i.test(stderr)) message = '缺少提交者信息，请设置仓库的 Git 用户名和邮箱';
   else if (/nothing to commit|no changes added/i.test(stderr)) message = '所选文件没有可提交的更改';
+  /** @type {Error & {gitCode?: number | null, gitMissing?: boolean, gitRefMissing?: boolean}} */
   const error = Error(message); error.gitCode = code;
   error.gitMissing = /not a git repository|Needed a single revision|unknown revision or path|ambiguous argument|no upstream configured|does not point to a branch|ref HEAD is not a symbolic ref/i.test(stderr);
   error.gitRefMissing = /couldn't find remote ref/i.test(stderr);
   return error;
 }
 
+/**
+ * @param {string[]} args
+ * @param {{cwd?: string, input?: string, timeout?: number, env?: NodeJS.ProcessEnv}} [options]
+ * @returns {Promise<string>}
+ */
 export function runRepositoryGit(args, { cwd, input = '', timeout = 120000, env: extraEnv = {} } = {}) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, ...extraEnv, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_OPTIONAL_LOCKS: '0',
@@ -117,6 +133,13 @@ function parseStatusV2Summary(text) {
 function samePath(a, b) { return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b; }
 
 export class GitRepositories {
+  /**
+   * @param {{
+   *   auth?: Pick<import('./github-auth.mjs').GitHubAuth, 'status' | 'credential' | 'invalidate'>,
+   *   store?: import('./halo-store.mjs').HaloStore,
+   *   fetchImpl?: typeof fetch, runGit?: typeof runRepositoryGit
+   * }} [options]
+   */
   constructor({ auth, store, fetchImpl = globalThis.fetch, runGit = runRepositoryGit } = {}) {
     this.auth = auth; this.store = store; this.fetchImpl = fetchImpl; this.runGit = runGit;
     this.cache = new Map(); this.users = new Map(); this.pending = new Map(); this.statusPending = new Map(); this.operations = new Set();
@@ -132,6 +155,11 @@ export class GitRepositories {
     if (!ACCOUNT.test(account || '') || !state.accounts.includes(account)) throw Error('请先登录并选择 GitHub 账户');
     return account;
   }
+  /**
+   * @param {string} account
+   * @param {string} route
+   * @param {{method?: 'GET'|'POST', body?: Record<string, unknown>}} [options]
+   */
   async request(account, route, { method = 'GET', body } = {}) {
     if (!route.startsWith('/') || route.startsWith('//')) throw Error('GitHub 请求地址无效');
     const token = await this.auth.credential(account);
@@ -153,9 +181,14 @@ export class GitRepositories {
     try { data = await response.json(); } catch { throw Error('GitHub 响应异常，请稍后重试'); }
     return { data, headers: response.headers };
   }
-  mappings() { return this.store?.data?.githubRepositories || {}; }
+  mappings() {
+    // HaloStore validates the map shape on load. Individual legacy records
+    // are checked again before opening any local directory.
+    return /** @type {Record<string, RepositoryMapping>} */ (this.store?.data?.githubRepositories || {});
+  }
   mappingKey(account, fullName) { return `${account.toLowerCase()}:${fullName.toLowerCase()}`; }
   localPath(account, fullName) { return this.mappings()[this.mappingKey(account, fullName)]?.localPath || ''; }
+  /** @param {RepositoryRequest & {name?: string}} [options] */
   renameLocal({ account, fullName, name } = {}) {
     if (typeof account !== 'string' || !ACCOUNT.test(account)) throw Error('请选择有效的 GitHub 账户');
     fullName = githubRepositoryName(fullName);
@@ -166,6 +199,7 @@ export class GitRepositories {
     this.store.set('githubRepositories', { ...this.mappings(), [key]: { ...saved, displayName } });
     return { displayName };
   }
+  /** @param {RepositoryRequest} [options] */
   removeLocal({ account, fullName } = {}) {
     if (typeof account !== 'string' || !ACCOUNT.test(account)) throw Error('请选择有效的 GitHub 账户');
     fullName = githubRepositoryName(fullName);
@@ -215,6 +249,7 @@ export class GitRepositories {
       canPush: data.permissions?.push === true || (data.permissions?.push === undefined && data.owner?.login?.toLowerCase() === account.toLowerCase()),
       archived: !!data.archived, localPath: this.localPath(account, fullName) };
   }
+  /** @param {{account?: string, force?: boolean}} [options] */
   async list({ account: value, force = false } = {}) {
     const account = await this.account(value), cached = this.cache.get(account);
     if (!force && cached && Date.now() - cached.time < 60000) return this.listResult(account, cached.repositories);
@@ -267,7 +302,7 @@ export class GitRepositories {
     if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0')) throw Error('请选择有效的本地目录');
     let real;
     try { real = await fs.promises.realpath(value); if (!(await fs.promises.stat(real)).isDirectory()) throw Error(); }
-    catch (cause) { const error = Error('本地目录不存在或无法访问，请重新选择'); error.localMissing = cause.code === 'ENOENT'; throw error; }
+    catch (cause) { throw Object.assign(Error('本地目录不存在或无法访问，请重新选择'), { localMissing: cause.code === 'ENOENT' }); }
     return real;
   }
   async inspect(account, fullName, cwd, repository) {
@@ -393,6 +428,7 @@ export class GitRepositories {
     this.statusPending.set(pendingKey, work);
     try { return await work; } finally { this.statusPending.delete(pendingKey); }
   }
+  /** @param {RepositoryRequest & {file?: string}} [options] */
   async filePreview({ account: value, fullName, file } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const cwd = await this.directory(this.localPath(account, fullName));
@@ -430,6 +466,7 @@ export class GitRepositories {
     const text = sections.join('\n\n') || '暂无可显示的文本差异';
     return { text: text.slice(0, 200000), truncated: text.length > 200000 };
   }
+  /** @param {RepositoryRequest & {files?: string[]}} [options] */
   async commitContext({ account: value, fullName, files } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     if (!Array.isArray(files) || !files.length || files.length > 20000 || files.some(file => typeof file !== 'string' || !file || file.includes('\0'))) throw Error('请选择需要提交的文件');
@@ -441,6 +478,7 @@ export class GitRepositories {
     const context = { repository: fullName, branch: state.branch, totalFiles: rows.length, files: [], omittedFiles: 0, truncated: false };
     let remaining = 40000;
     for (const file of rows) {
+      /** @type {CommitFile} */
       const entry = { path: file.path, status: file.status, ...(file.oldPath ? { oldPath: file.oldPath } : {}) };
       const overhead = JSON.stringify(entry).length;
       if (context.files.length >= 200 || remaining < overhead + 80) { context.omittedFiles++; context.truncated = true; continue; }
@@ -484,6 +522,7 @@ export class GitRepositories {
     }
     return context;
   }
+  /** @param {RepositoryRequest & {cwd?: string, refreshRemote?: boolean}} [options] */
   async status({ account: value, fullName, cwd, refreshRemote = false } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const repository = await this.repository(account, fullName);
@@ -525,6 +564,7 @@ export class GitRepositories {
     const effective = (await this.git(account, ['ls-remote', '--get-url', url], { cwd })).trim();
     if (effective !== url) throw Error('Git 配置将仓库地址重写到了其他地址，请检查 url.insteadOf 后重试');
   }
+  /** @param {RepositoryRequest & {parent?: string}} [options] */
   async clone({ account: value, fullName, parent } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const repository = await this.repository(account, fullName), root = await this.directory(parent);
@@ -540,6 +580,7 @@ export class GitRepositories {
       return this.result(account, repository, cwd);
     });
   }
+  /** @param {RepositoryRequest & {cwd?: string}} [options] */
   async bind({ account: value, fullName, cwd: valuePath } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const repository = await this.repository(account, fullName), cwd = await this.directory(valuePath);
@@ -572,6 +613,7 @@ export class GitRepositories {
     const fetchURL = (await this.git(account, ['remote', 'get-url', 'origin'], { cwd })).trim();
     if (fetchURL !== githubRepositoryURL(repository.fullName)) throw Error('Git 配置将仓库地址重写到了其他地址，请检查 url.insteadOf 后重试');
   }
+  /** @param {RepositoryRequest} [options] */
   async update({ account: value, fullName } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const repository = await this.repository(account, fullName), cwd = await this.directory(this.localPath(account, fullName));
@@ -602,6 +644,7 @@ export class GitRepositories {
     // Ignore dependency caches only in a newly initialized repository; preserve the project's .gitignore.
     await fs.promises.appendFile(path.join(cwd, '.git', 'info', 'exclude'), '\n# Pi Halo: local dependency caches\nnode_modules/\n.venv/\nvenv/\n__pycache__/\n', 'utf8');
   }
+  /** @param {RepositoryRequest & {cwd?: string, files?: string[], message?: string}} [options] */
   async upload({ account: value, fullName, cwd: valuePath, files = [], message = '' } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     if (!Array.isArray(files) || files.length > 20000 || files.some(file => typeof file !== 'string' || !file || file.includes('\0'))) throw Error('请选择需要提交的文件');
@@ -655,6 +698,7 @@ export class GitRepositories {
       return this.result(account, repository, cwd);
     });
   }
+  /** @param {{account?: string, name?: string, description?: string, private?: boolean}} [options] */
   async create({ account: value, name, description = '', private: isPrivate = true } = {}) {
     const account = await this.account(value);
     githubRepositoryName(`${account}/${name}`);

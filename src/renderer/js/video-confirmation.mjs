@@ -1,3 +1,5 @@
+/// <reference path="./panel-bridge.d.ts" />
+/** @param {VideoConfirmation} request */
 export function mountVideoConfirmation(card, request, api = window.halo) {
   const existing = card.querySelector('.video-confirmation');
   if (existing?.dataset.id === request.id) return;

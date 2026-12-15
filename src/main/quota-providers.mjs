@@ -219,6 +219,11 @@ async function quotaStepfun(cred, getCredential, fetchImpl) {
   return { kind: "balance", label: "余额", value: Math.max(0, v), currency: "CNY", voucher: Number.isFinite(voucher) && voucher > 0 ? voucher : 0 };
 }
 
+/**
+ * @param {string} provider
+ * @param {object|null|undefined} cred
+ * @param {{getCredential?: (provider: string) => object|null, storeData?: Record<string, unknown>, fetchImpl?: typeof fetch}} [options]
+ */
 export async function fetchProviderQuota(provider, cred, { getCredential, storeData, fetchImpl = fetch } = {}) {
   switch (provider) {
     case "autoclaw": return quotaAutoclaw(storeData, fetchImpl);

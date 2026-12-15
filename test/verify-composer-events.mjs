@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { userMessageParts, userMessageText } from '../src/renderer/js/user-message.mjs';
 import { fileIconFor } from '../src/renderer/js/file-icons.mjs';
 import { formatFileSize } from '../src/renderer/js/file-size.mjs';
+import { createComposerDrafts } from '../src/renderer/js/composer-drafts.mjs';
 
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8').replaceAll('\r\n', '\n');
 function extract(start, end) {
@@ -13,7 +14,8 @@ function extract(start, end) {
 }
 function node() {
   return { style: {}, classList: { add() {}, remove() {}, contains() { return false; } },
-    children: [], childNodes: [], replaceChildren() {}, appendChild() {}, addEventListener() {}, focus() {}, value: '', scrollHeight: 24, innerHTML: '' };
+    children: [], childNodes: [], replaceChildren() {}, appendChild() {}, addEventListener() {}, focus() {}, value: '', scrollHeight: 24, innerHTML: '',
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
 }
 function harness() {
   const input = node(), attachments = node(), messages = node(), calls = [], rows = [], order = [], notices = [];
@@ -25,14 +27,16 @@ function harness() {
     S, Map, Date, performance, clearChat() { S.historyHost = null; }, compactingSessions: new Set(), userMessageParts, userMessageText,
     $: selector => ({ '#input': input, '#attachRow': attachments, '#messages': messages, '#projList': node() })[selector] || node(),
     $$: () => [], document: { createElement: node },
-    window: { __piDebug: { ignored: 0 }, halo: Object.fromEntries(['prompt', 'steer', 'followUp', 'projectAdd'].map(method => [method, (...args) => invoke(method, ...args)])) },
+    window: { __piDebug: { ignored: 0 }, halo: Object.fromEntries(['prompt', 'steer', 'followUp', 'projectAdd', 'projectSwitch', 'pickAttachments', 'droppedFileInfo'].map(method => [method, (...args) => invoke(method, ...args)])) },
     currentPreviewContext: () => null, toPiImage: img => ({ type: 'image', mimeType: img.mediaType, data: img.data }),
     esc: x => x, trunc: x => x, fileIconFor, formatFileSize, openImagePreview() {}, closeMentions() {},
     renderUserMsg: (text, images) => { rows.push({ text: userMessageText(text), images }); order.push('user'); },
     finalizeMessage: () => order.push('message-end'), finalizeTurn: () => order.push('turn-end'),
     ensureTurn: () => { order.push('turn-start'); return {}; }, collapseThink() {},
     setStreamingUI: value => { S.streaming = value; },
-    applyState: state => { S.state = state; }, scrollDown() {},
+    applyState: state => { context.composerDrafts.activate(state); S.state = state; }, scrollDown() {},
+    IMG_DOWNSCALE: { maxBytes: 10, maxEdge: 16, quality: 0.8 },
+    downscaleImage: (...args) => invoke('downscale', ...args),
     requestAnimationFrame: callback => setImmediate(callback),
     toast: message => notices.push(message), refreshSessionsDebounced() {},
     loadTree: async () => {}, loadSessions: async () => {}, loadResources: async () => {}, loadProjects: async () => {},
@@ -40,7 +44,7 @@ function harness() {
   });
   for (const [start, end] of [
     ['async function send(', '\nfunction renderUserMsg('],
-    ['function addFileAttachment(', '\nfunction addImageFile('],
+    ['const IMAGE_SNIFF =', '\nfunction downscaleImage('],
     ['function onMessageStart(', '\nfunction onMessageUpdate('],
     ['function renderAttachments()', '\n/* ---- project'],
     ['function autoGrow()', '\nfunction scrollDown('],
@@ -48,11 +52,208 @@ function harness() {
     ['function finishSessionSwitch()', '\nfunction clearChat('],
     ['async function restoreHistory(', '\n/* ============================================================\n   sessions'],
     ['async function switchProjectViaAdd(', '\n/* ---- 项目'],
+    ['async function switchProject(cwd)', '\n/* ===='],
   ]) vm.runInContext(extract(start, end), context);
+  context.composerDrafts = createComposerDrafts({ input, state: S, render() { context.renderAttachments(); context.autoGrow(); } });
+  context.composerDrafts.activate(S.state);
   const draft = (text, images = [], files = []) => { input.value = text; S.images = images; S.files = files; context.autoGrow(); context.renderAttachments(); };
-  return { context, input, S, calls, rows, order, notices, draft };
+  return { context, input, messages, S, calls, rows, order, notices, draft };
 }
 const image = { name: 'A.png', mediaType: 'image/png', data: 'AAAA' };
+const fileA = { name: 'A.txt', path: 'C:/project/A.txt' };
+
+// A remote workspace keeps its own identity even as the local cwd changes.
+{
+  const h = harness(), local = h.S.state;
+  const remote = { ...local, sessionId: 'remote', serverId: 'storage', messageCount: 0 };
+  h.context.applyState(remote);
+  h.draft('server note', [image], [fileA]);
+  h.context.applyState({ ...local, cwd: 'C:/other' });
+  assert.equal(h.input.value, '');
+  h.context.applyState({ ...remote, cwd: 'C:/other' });
+  assert.equal(h.input.value, 'server note');
+  h.context.applyState(local);
+  const fresh = { ...remote, cwd:'C:/other', sessionId:'replacement', resumeDraftId:'remote' };
+  h.context.applyState({ ...fresh, serverId:'different' });
+  assert.equal(h.input.value, '');
+  h.context.applyState(fresh);
+  assert.equal(h.input.value, 'server note');
+  assert.equal(h.S.files[0].path, fileA.path);
+  assert.equal(h.S.images[0].data, image.data);
+}
+
+// Switching views must swap the entire draft, including the selected text.
+{
+  const h = harness(), first = h.S.state;
+  h.draft('unsent', [image], [fileA]);
+  h.input.setSelectionRange(1, 4);
+  const targets = [
+    { ...first, cwd: 'C:/other' },
+    { ...first, sessionId: 'B' },
+    { ...first, serverId: 'server-one' },
+    { ...first, serverId: 'server-two' },
+    { ...first, sessionId: null, sessionFile: 'C:/sessions/C.jsonl' },
+    { ...first, sessionId: null, messageCount: 0 },
+  ];
+  for (const [index, state] of targets.entries()) {
+    h.context.applyState(state);
+    assert.equal(h.input.value, '');
+    assert.equal(h.S.files.length + h.S.images.length, 0);
+    await h.context.send();
+    assert.equal(h.calls.length, 0, 'no implicit replay of foreign attachments');
+    h.draft('scope ' + index);
+  }
+  h.context.applyState({ ...targets.at(-1), sessionId: 'fresh' });
+  h.context.applyState({ ...first, sessionId: 'fresh', messageCount: 1 });
+  assert.equal(h.input.value, 'scope 5', 'the first message keeps the same editor');
+  for (const [index, state] of targets.slice(0, -1).entries()) {
+    h.context.applyState(state);
+    assert.equal(h.input.value, 'scope ' + index);
+  }
+  h.context.applyState({ ...first, cwd: 'c:\\Project\\' });
+  assert.equal(h.input.value, 'unsent');
+  assert.equal(h.input.selectionStart, 1);
+  assert.equal(h.input.selectionEnd, 4);
+  assert.equal(h.S.files[0], fileA);
+  assert.equal(h.S.images[0], image);
+}
+for (const accepted of [false, true]) {
+  const h = harness(), first = h.S.state;
+  h.draft('  preserve spaces  ', [image], [fileA]);
+  const pending = h.context.send();
+  h.S.sessionSwitchSeq++;
+  h.context.applyState({ ...first, sessionId: 'B' });
+  h.draft('active B');
+  h.calls[0].resolve({ ok: accepted, error: 'offline' });
+  await pending;
+  assert.equal(h.input.value, 'active B');
+  assert.equal(h.S.files.length + h.S.images.length, 0);
+  h.context.applyState(first);
+  assert.equal(h.input.value, accepted ? '' : '  preserve spaces  ');
+  assert.equal(h.S.files.length + h.S.images.length, accepted ? 0 : 2);
+}
+{
+  const h = harness(), first = h.S.state;
+  h.draft('keep', [image], [fileA]);
+  h.messages.innerHTML = 'current conversation';
+  h.context.clearChat = () => { h.messages.innerHTML = ''; };
+  h.context.applyProjectReset = () => { throw Error('failed project should not reset'); };
+  const pending = h.context.switchProject('C:/gone');
+  assert.equal(h.messages.innerHTML, 'current conversation');
+  h.calls[0].resolve({ ok: false, error: 'missing' });
+  await pending;
+  assert.equal(h.messages.innerHTML, 'current conversation');
+  assert.equal(h.S.state, first);
+  assert.equal(h.input.value, 'keep');
+  assert.equal(h.S.switchingSession, false);
+  assert.equal(h.notices.at(-1), 'missing');
+}
+{
+  // The send may reject before the project switch replies. Both failures
+  // must leave the original text and attachments available for retry.
+  const h = harness();
+  h.draft('retry this', [image], [fileA]);
+  const sending = h.context.send(), switching = h.context.switchProject('C:/gone');
+  h.calls[0].resolve({ ok: false, error: 'offline' });
+  await sending;
+  h.calls[1].resolve({ ok: false, error: 'missing' });
+  await switching;
+  assert.equal(h.input.value, 'retry this');
+  assert.equal(h.S.files[0], fileA);
+  assert.equal(h.S.images[0], image);
+}
+
+// Keep the picker, native file read and async image compression in their original view.
+{
+  const h = harness(), first = h.S.state;
+  h.draft('with image');
+  const picking = h.context.attachFiles();
+  h.calls[0].resolve({ ok: true, data: { files: [{ ...image, data: 'A'.repeat(24) }, { ...fileA, kind: 'file' }] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls[1].method, 'downscale');
+  await h.context.send();
+  assert.equal(h.calls.length, 2, 'send waits for pending media');
+  h.context.applyState({ ...first, serverId: 'remote' });
+  h.draft('remote draft');
+  h.calls[1].resolve({ data: 'AAAA', mediaType: 'image/jpeg' });
+  await picking;
+  assert.equal(h.S.images.length + h.S.files.length, 0);
+  assert.equal(h.input.value, 'remote draft');
+  h.context.applyState(first);
+  assert.equal(h.S.images[0].name, 'A.jpg');
+  assert.equal(h.S.files[0].path, fileA.path);
+  assert.equal(h.input.value, 'with image');
+  assert.equal(h.context.composerDrafts.current().preparing, 0);
+}
+{
+  const h = harness(), first = h.S.state;
+  let reader;
+  h.context.FileReader = class { readAsDataURL() { reader = this; } };
+  const reading = h.context.attachNativeFiles([{ name: 'paste.png', type: 'image/png' }, { name: 'local.txt', type: 'text/plain' }]);
+  h.context.applyState({ ...first, sessionId: 'B' });
+  reader.result = 'data:image/png;base64,AAAA';
+  reader.onload();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.calls[0].method, 'droppedFileInfo');
+  h.calls[0].resolve({ data: { path: 'C:/project/local.txt' } });
+  await reading;
+  assert.equal(h.S.images.length + h.S.files.length, 0);
+  h.context.applyState(first);
+  assert.equal(h.S.images[0].name, 'paste.png');
+  assert.equal(h.S.files[0].name, 'local.txt');
+}
+{
+  const h = harness();
+  const first = { ...h.S.state, sessionFile: 'C:/sessions/A.jsonl' };
+  h.context.applyState(first);
+  h.draft('to delete', [image], [fileA]);
+  const pending = h.context.attachFiles();
+  h.context.applyState({ ...first, sessionId: 'B', sessionFile: 'C:/sessions/B.jsonl' });
+  h.draft('keep this');
+  h.context.composerDrafts.forgetSession('c:\\sessions\\a.jsonl');
+  h.calls[0].resolve({ ok: true, data: { files: [{ ...fileA, kind: 'file' }] } });
+  await pending;
+  assert.equal(h.input.value, 'keep this');
+  h.context.applyState(first);
+  assert.equal(h.input.value, '');
+  assert.equal(h.S.files.length + h.S.images.length, 0, 'deleted draft must not return on late picker completion');
+  h.draft('active delete', [image]);
+  h.context.composerDrafts.forgetSession(first.sessionFile);
+  assert.equal(h.input.value, '');
+  assert.equal(h.S.images.length, 0);
+}
+console.log('PASS per-session drafts, delayed sends and attachment work, failed project switch preserves messages');
+
+// One key closes one UI layer. A held key cannot fall through and abort the task.
+{
+  const menu = { hidden: false }, address = { hidden: true }, focused = [];
+  let aborts = 0, drawer = false;
+  const context = vm.createContext({
+    S: { streaming: true },
+    document: { querySelector() { return null; }, body: { classList: { contains: () => drawer } } },
+    $: selector => ({ '#chatSessionMenu': menu, '#previewAddressForm': address,
+      '#chatWorkspace': { focus: () => focused.push('menu') }, '#btnBrowser': { focus: () => focused.push('address') } })[selector],
+    closePreviewAddress() { address.hidden = true; },
+    closeChatSessionMenu() { menu.hidden = true; },
+    abort() { aborts++; },
+  });
+  vm.runInContext(extract('function handleEscape(', 'function wireUI()'), context);
+  const press = options => context.handleEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {}, ...options });
+  press();
+  assert.ok(menu.hidden);
+  address.hidden = false;
+  press();
+  assert.ok(address.hidden);
+  assert.deepEqual(focused, ['menu', 'address']);
+  press({ repeat: true }); press({ defaultPrevented: true }); press({ isComposing: true });
+  press({ target: { closest: () => true } });
+  drawer = true; press(); drawer = false;
+  assert.equal(aborts, 0);
+  press();
+  assert.equal(aborts, 1);
+}
+console.log('PASS Escape respects workspace menu, address box, drawer, IME, held key and consumed events');
+
 // Both the immediate local flag and restored backend state queue during compaction.
 for (const local of [true, false]) {
   const h = harness(); h.draft('压缩后继续', [image], [{ name: '报告.pdf', path: 'C:/report.pdf' }]);
@@ -118,6 +319,7 @@ for (const scenario of ['untouched', 'new-text', 'new-image', 'edited-then-clear
     const pending = h.context.send(method);
     const call = h.calls.at(-1);
     assert.equal(call.method, method === 'prompt' ? 'prompt' : 'followUp'); assert.equal(h.input.value, '');
+    assert.equal(call.args[2], h.S.state.sessionId, 'Bind this submission to the draft owner');
     const before = h.rows.length;
     h.context.handlePiEvent({ type: 'message_start', message: { role: 'user', content: 'same text' } }, 'A', before + 1);
     call.resolve({ ok: true }); await pending;

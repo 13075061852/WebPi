@@ -84,21 +84,36 @@ export function renderGitStatusBadges(container, summary) {
 const LOCAL_STATUS_POLL_MS = 8000;
 const REMOTE_STATUS_POLL_MS = 60000;
 
+/** @param {RepositoryPanelOptions} [options] */
 export function initGitRepositories({ root = document, api = window.halo, onOpenProject, onClone, onChanged, renderLocalProjects, modalMotion } = {}) {
+  /** @returns {HTMLElement} */
   const get = id => root.querySelector(`#${id}`);
+  /** @returns {HTMLButtonElement} */
+  const getButton = id => root.querySelector(`#${id}`);
   const pane = root.querySelector('[data-pane="git"]');
   if (!pane) return { refresh: async () => {}, activate: async () => {}, updateProjects: () => {}, notifyWorkspaceChanged: () => {}, destroy: () => {} };
   const doc = pane.ownerDocument;
   const win = doc.defaultView;
-  const elements = { refresh: get('gitLocalRefresh'), browse: get('gitBrowse'), create: get('gitCreate'), message: get('gitRepositoryMessage'), list: get('gitRepositoryList') };
-  let account = '', accounts = [], repositories = [], loading = false, authenticating = false, mutating = false;
-  let localRepositories = [], localSeq = 0, localLoading = false;
-  let listSeq = 0, authSeq = 0, dialogSeq = 0, selected = null, status = null, alive = true, refreshPending = null, refreshPendingForce = false;
+  const elements = { refresh: getButton('gitLocalRefresh'), browse: getButton('gitBrowse'), create: getButton('gitCreate'), message: get('gitRepositoryMessage'), list: get('gitRepositoryList') };
+  /** @type {string[]} */
+  let accounts = [];
+  /** @type {GitRepository[]} */
+  let repositories = [];
+  /** @type {LocalRepository[]} */
+  let localRepositories = [];
+  /** @type {GitRepository | null} */
+  let selected = null;
+  /** @type {GitStatus | null} */
+  let status = null;
+  let account = '', loading = false, authenticating = false, mutating = false;
+  let localSeq = 0, localLoading = false;
+  let listSeq = 0, authSeq = 0, dialogSeq = 0, alive = true, refreshPending = null, refreshPendingForce = false;
   let view = 'closed', origin = 'local', loadedAccount = '';
   const localStatuses = new Map();
   let lastRemoteCheckAt = 0, statusRefreshing = false, localPollTimer = null, remotePollTimer = null, workspaceChangeTimer = null;
   const listeners = [];
   const listen = (element, event, action) => { element.addEventListener(event, action); listeners.push(() => element.removeEventListener(event, action)); };
+  /** @template {keyof HTMLElementTagNameMap} T @param {T} tag */
   const node = (tag, className, text) => {
     const result = doc.createElement(tag);
     if (className) result.className = className;
@@ -125,6 +140,13 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   const searchShell = node('div', 'git-picker-search-field');
   searchShell.append(icon(['M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15', 'm16 16 5 5']), remote.search);
   remote.toolbar.append(searchShell, remote.create);
+  /**
+   * @template {keyof RepositoryApi} M
+   * @overload
+   * @param {M} method
+   * @param {Parameters<RepositoryApi[M]>[0]} [values]
+   * @returns {Promise<Awaited<ReturnType<RepositoryApi[M]>>['data']>}
+   */
   async function call(method, values) {
     if (typeof api[method] !== 'function') throw Error('当前版本不支持仓库管理');
     const reply = await api[method](values);
@@ -152,7 +174,9 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   function applyLocalStatusBadges() {
     if (!alive) return;
-    elements.list.querySelectorAll('[data-repository]').forEach(row => {
+    /** @type {NodeListOf<HTMLElement>} */
+    const rows = elements.list.querySelectorAll('[data-repository]');
+    rows.forEach(row => {
       const badgeHost = row.querySelector('[data-git-badges]');
       if (!badgeHost) return;
       const summary = localStatuses.get(gitStatusKey(row.dataset.account, row.dataset.repository)) || null;
@@ -437,12 +461,19 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     catch (error) { dialogMessage(error.message, true); }
     finally { if (alive) operationControls(false); }
   }
+  /** @returns {HTMLInputElement | null} */
+  const commitInput = () => body.querySelector('#gitCommitMessage');
+  function uploadPaths(checkedOnly = false) {
+    /** @type {NodeListOf<HTMLInputElement>} */
+    const inputs = body.querySelectorAll(checkedOnly ? '#gitUploadFiles input:checked' : '#gitUploadFiles input');
+    return Array.from(inputs, input => input.value);
+  }
   function captureUploadDraft() {
     if (!body.querySelector('#gitUploadFiles')) return null;
     return {
-      paths: new Set([...body.querySelectorAll('#gitUploadFiles input')].map(input => input.value)),
-      selected: new Set([...body.querySelectorAll('#gitUploadFiles input:checked')].map(input => input.value)),
-      message: body.querySelector('#gitCommitMessage')?.value || '',
+      paths: new Set(uploadPaths()),
+      selected: new Set(uploadPaths(true)),
+      message: commitInput()?.value || '',
     };
   }
   function renderManagement(draft = null) {
@@ -658,6 +689,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
         const commit = node('input'); commit.id = 'gitCommitMessage'; commit.type = 'text'; commit.placeholder = '说明这次修改，留空由 AI 自动填写'; commit.maxLength = 500; commit.value = draft?.message || '';
         label.append(commit); footer.append(label);
       }
+      /** @type {HTMLButtonElement} */
       const upload = body.querySelector('#gitRepoUpload');
       upload.disabled = !canPush || !!status.detached || (!status.files?.length && !status.ahead && !(status.hasCommits && status.hasUpstream === false));
       actions.append(upload); actions.classList.add('git-bottom-actions');
@@ -729,7 +761,9 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     }
   }
   function syncDialogControls() {
-    panel.querySelectorAll('button, input, textarea, select').forEach(element => {
+    /** @type {NodeListOf<HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>} */
+    const fields = panel.querySelectorAll('button, input, textarea, select');
+    fields.forEach(element => {
       if (mutating) {
         if (element.dataset.gitWasDisabled === undefined) element.dataset.gitWasDisabled = String(element.disabled);
         element.disabled = true;
@@ -776,7 +810,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       if (alive && request === dialogSeq) {
         // A rejected push may leave a valid local commit. Read it back so its explicit retry is available.
         if (reviewingUpload && selected) {
-          uploadDraft.message = body.querySelector('#gitCommitMessage')?.value || uploadDraft.message;
+          uploadDraft.message = commitInput()?.value || uploadDraft.message;
           try {
             const refreshed = await call('gitRepositoryStatus', target());
             if (alive && request === dialogSeq) {
@@ -801,8 +835,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   function submitUpload() {
     if (mutating || !selected || !status) return;
-    const files = [...body.querySelectorAll('#gitUploadFiles input:checked')].map(input => input.value);
-    const commit = body.querySelector('#gitCommitMessage');
+    const files = uploadPaths(true);
+    const commit = commitInput();
     let message = commit?.value.trim() || '';
     if (!files.length && !status.ahead && !(status.hasCommits && status.hasUpstream === false)) { dialogMessage('请选择要推送的文件', true); return; }
     const request = dialogSeq, repositoryTarget = target(), cwd = status.localPath;
@@ -840,7 +874,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       try {
         const result = await call('gitRepositoryCreate', { account: requestedAccount, name: name.value.trim(), private: privateInput.checked, description: description.value.trim() });
         if (!alive || request !== dialogSeq || account !== requestedAccount) return;
-        const repo = result.repository || result;
+        const repo = result.repository || ('fullName' in result ? result : null);
         if (!repo?.fullName) throw Error('未返回仓库信息，请刷新仓库列表');
         repositories.unshift(repo); renderRepositories();
         selected = repo; status = result.status || await call('gitRepositoryStatus', { account: requestedAccount, fullName: repo.fullName });

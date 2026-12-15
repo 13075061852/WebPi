@@ -1,9 +1,9 @@
 const STORAGE_KEY = 'halo-sidebar-height-ratio';
 
 export function initSidebarHeight(root = document) {
-  const sidebar = root.querySelector('#sidebar'), handle = root.querySelector('#sideHeightHandle');
+  const sidebar = root.getElementById('sidebar'), handle = root.getElementById('sideHeightHandle');
   if (!sidebar || !handle) return;
-  const nav = root.querySelector('#sideNav'), footer = root.querySelector('#modelCard');
+  const nav = root.getElementById('sideNav'), footer = root.getElementById('modelCard');
   let ratio = .5, drag = null, frame = 0;
   try {
     const saved = localStorage.getItem(STORAGE_KEY);

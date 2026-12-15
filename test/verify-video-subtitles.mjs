@@ -6,6 +6,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { listBuiltinSkills, builtinDeliveryPolicy, filterBuiltinSkills } from '../src/main/builtin-skills.mjs';
 import { videoSubtitlesTool, resolveSubtitleScript } from '../src/main/video-subtitles.mjs';
+import { createArtifactFileInspector } from '../src/main/artifact-files.mjs';
+import { readEditableFile } from '../src/main/text-file-editor.mjs';
+import { artifactPath, replyArtifacts } from '../src/renderer/js/artifacts.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -33,11 +36,21 @@ try {
   const status = await tool.execute('st', { action: 'status' });
   assert.ok(status.details && typeof status.details.ffmpeg === 'string');
   const proj = path.join(subWork, 'project.json');
-  const srt = path.join(subWork, 'out.srt');
+  const srt = path.join(subWork, '测试 字幕.srt');
   fs.writeFileSync(proj, JSON.stringify({ cues: [{ start: 0, end: 2.5, target: '测试原生字幕工具' }] }));
   const made = await tool.execute('mk', { action: 'make_srt', project: proj, output: srt });
   assert.equal(made.details.file, srt);
-  assert.match(fs.readFileSync(srt, 'utf8'), /00:00:00,000 --> 00:00:02,500\n测试原生字幕工具/);
+  const target = srt.replaceAll('\\', '/');
+  assert.deepEqual(made.details.files.map(file => artifactPath(file, subWork)), [target], 'SRT tool output should become a delivery card');
+  const inspect = createArtifactFileInspector();
+  assert.deepEqual(await inspect(target, target, { fileMetadata: true }), { file: target, bytes: fs.statSync(srt).size });
+  assert.match(readEditableFile(subWork, target).content, /00:00:00,000 --> 00:00:02,500\n测试原生字幕工具/);
+  assert.deepEqual(replyArtifacts(`[字幕](<${target}>)\n**${srt}**`, subWork), [target]);
+  assert.deepEqual(replyArtifacts('字幕：**C:\\项目\\字幕 1.SRT**', subWork), ['C:/项目/字幕 1.SRT']);
+  assert.deepEqual(replyArtifacts('字幕：`output/中文.srt`', subWork), [artifactPath('output/中文.srt', subWork)]);
+  assert.deepEqual(replyArtifacts('https://example.org/subtitles.srt', subWork), []);
+  assert.equal(artifactPath('临时字幕.srt.tmp', subWork), null);
+  assert.equal(await inspect(target, path.join(subWork, 'missing.srt'), { fileMetadata: true }), null);
   await assert.rejects(tool.execute('bad', { action: 'render', input: 'a.mp4' }), /必须指定/);
 } finally {
   fs.rmSync(subWork, { recursive: true, force: true });
@@ -70,4 +83,4 @@ try {
   assert.equal(path.dirname(fixture), os.tmpdir());
   fs.rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
 }
-console.log('PASS lightweight subtitle catalog, timeline validation, heavy-helper removal and physical ASAR scripts.');
+console.log('PASS lightweight subtitle catalog, SRT delivery and text preview, timeline validation, heavy-helper removal and physical ASAR scripts.');

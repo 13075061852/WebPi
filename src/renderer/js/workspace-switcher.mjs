@@ -21,14 +21,14 @@ function formatServerSubtitle(server) {
 }
 
 export function buildWorkspaceSwitcherData({
-  state,
+  state = null,
   projectRows = [],
   repoProjects = [],
   serverItems = [],
   serverConversations = [],
   sessions = [],
   normPath = defaultNormPath,
-  sessionNotDeleted = () => true,
+  sessionNotDeleted = (_session) => true,
 } = {}) {
   const safeProjects = Array.isArray(projectRows) ? projectRows : [];
   const safeRepos = Array.isArray(repoProjects) ? repoProjects : [];
@@ -149,7 +149,7 @@ export function buildWorkspaceSwitcherData({
   return { categories, activeCategory, activeTargetKey };
 }
 
-export function resolveSwitcherSelection({ data, category, targetKey } = {}) {
+export function resolveSwitcherSelection({ data = null, category = null, targetKey = null } = {}) {
   const validIds = new Set(['project', 'server', 'repo']);
   const categories = data?.categories || { project: [], server: [], repo: [] };
   const resolvedCategory = validIds.has(category)

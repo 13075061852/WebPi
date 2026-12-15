@@ -1,6 +1,17 @@
-import fs from "node:fs";
-import path from "node:path";
 import crypto from "node:crypto";
+import { isRecord, PrivateJsonFile } from "./private-json.mjs";
+
+/** @param {Record<string, unknown>} data */
+function validSettings(data) {
+  return (data.cwd == null || typeof data.cwd === 'string') &&
+    (data.projects == null || (Array.isArray(data.projects) && data.projects.every(p => typeof p?.cwd === 'string'))) &&
+    (data.servers == null || (Array.isArray(data.servers) && data.servers.every(isRecord))) &&
+    (data.conversationOrder == null || (Array.isArray(data.conversationOrder) && data.conversationOrder.every(v => typeof v === 'string'))) &&
+    (data.conversationNames == null || (isRecord(data.conversationNames) && Object.values(data.conversationNames).every(v => typeof v === 'string'))) &&
+    (data.disabledExtensions == null || Array.isArray(data.disabledExtensions)) &&
+    ['serverSessions', 'serverTargets', 'serverLastSessions', 'turnTimings', 'githubRepositories']
+      .every(key => data[key] == null || isRecord(data[key]));
+}
 
 /**
  * Small JSON app settings store in userData with atomic tmp+rename durability
@@ -12,12 +23,16 @@ import crypto from "node:crypto";
  *   thinkingLevel: string|null,
  *   splashed: boolean,
  *   deviceId?: string,
+ *   conversationOrder?: string[],
+ *   conversationNames?: Record<string,string>,
  *   [key: string]: unknown,
  * }} HaloStoreData
  */
 export class HaloStore {
   /** @type {ReturnType<typeof setTimeout>|null} */
   #saveTimer = null;
+  #pending = false;
+  #storage;
 
   /** @param {string} file */
   constructor(file) {
@@ -25,23 +40,25 @@ export class HaloStore {
     this.file = file;
     /** @type {HaloStoreData} */
     this.data = { cwd: null, modelKey: null, thinkingLevel: null, splashed: false };
-    try {
-      Object.assign(this.data, JSON.parse(fs.readFileSync(file, "utf8")));
-    } catch { /* Fresh or corrupted store starts from defaults. */ }
+    this.#storage = new PrivateJsonFile(file, '应用设置');
+    Object.assign(this.data, this.#storage.read(validSettings));
+  }
+
+  /** @param {(message:string)=>void} listener */
+  onError(listener) {
+    this.#storage.onError(listener);
   }
 
   /** @returns {boolean} */
   save() {
-    clearTimeout(this.#saveTimer);
+    if (this.#saveTimer) clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      // 原子写：先写 tmp 再 rename，崩溃/断电不会留下半截文件
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
+      this.#storage.write(this.data);
+      this.#pending = false;
       return true;
     } catch {
+      this.#pending = true;
       return false;
     }
   }
@@ -55,19 +72,25 @@ export class HaloStore {
 
   /** @returns {boolean} */
   flush() {
-    return this.#saveTimer ? this.save() : true;
+    return this.#saveTimer || this.#pending ? this.save() : true;
   }
 
   /**
    * Persist a top-level setting key.
    * @param {string} k
    * @param {unknown} v
-   * @param {{ defer?: boolean }} [options]
+   * @param {{ defer?: boolean, bestEffort?: boolean }} [options]
    */
-  set(k, v, { defer = false } = {}) {
+  set(k, v, { defer = false, bestEffort = false } = {}) {
+    const existed = Object.hasOwn(this.data, k);
+    const previous = this.data[k];
     this.data[k] = v;
-    if (defer) this.saveSoon();
-    else this.save();
+    if (defer) return this.saveSoon();
+    if (this.save() || bestEffort) return;
+    // A rejected setting must not silently reappear when an unrelated save succeeds.
+    if (existed) this.data[k] = previous;
+    else delete this.data[k];
+    throw Error(this.#storage.lastError || '应用设置保存失败');
   }
 
   /** @returns {string} */

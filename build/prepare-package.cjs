@@ -3,10 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const prepareInstaller = require('./prepare-installer.cjs');
 
-// Physical CLI/worker entrypoints need their whole dependency closure beside
-// them. Pure JavaScript used from app.asar can stay archived to avoid thousands
-// of individual installer writes. Do not turn this into a native-extension-only
-// list: Pi/Wrangler use external processes, workers and dynamic import loaders.
+// Physical CLI/worker entrypoints need their dependency closure beside them.
+// The Wrangler preload resolves its JS-only SDK through the ASAR. Keep both
+// module formats for Pi, native libraries, workers and dynamic import loaders.
 const runtimeRoots = ['@earendil-works/pi-coding-agent', 'wrangler', 'node-pty', '@napi-rs/canvas', 'sharp', 'ssh2'];
 function runtimeUnpackPatterns(project) {
   const packages = new Set();
@@ -28,7 +27,7 @@ function runtimeUnpackPatterns(project) {
     // workerd native binaries (~94 MB) are only used by `wrangler dev`, never by
     // Pi Halo's whoami/login/logout/deploy commands (stubbed in cloudflare-cli.cjs).
     if (/^@cloudflare\/workerd-/.test(manifest.name)) return;
-    names.add(manifest.name);
+    if (manifest.name !== 'cloudflare') names.add(manifest.name);
     const optional = new Set(Object.keys(manifest.optionalDependencies || {}));
     for (const name of new Set([...Object.keys(manifest.dependencies || {}), ...optional, ...Object.keys(manifest.peerDependencies || {})])) {
       const dependency = resolvePackage(name, dir);
@@ -45,10 +44,19 @@ function runtimeUnpackPatterns(project) {
   // The physical source path (for example Pi's nested minimatch 10) can become
   // node_modules/minimatch in the package. Match every installed location of
   // each required package name, including nested versions, after that hoist.
-  return [...names].sort().flatMap(name => [
+  const patterns = [...names].sort().flatMap(name => [
     `node_modules/${name}/**`,
     `node_modules/**/node_modules/${name}/**`,
   ]);
+  return [
+    ...patterns,
+    // Cover a nested SDK if the dependency collector stops hoisting it.
+    '!node_modules/wrangler/node_modules/cloudflare/**',
+    // Node selects dist-cjs for both import and require. Retain the separate
+    // bundler builds inside ASAR. The offline test checks every Node export.
+    '!node_modules/@aws-sdk/*/dist-es/**',
+    '!node_modules/@smithy/*/dist-es/**',
+  ];
 }
 const runtimeAssetUnpackPatterns = ['assets/skills/halo-video-subtitles/**'];
 module.exports = function preparePackage(context) {

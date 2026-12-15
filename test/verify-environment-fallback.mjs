@@ -59,7 +59,7 @@ try {
       return new Response(fakePayload, { headers: { 'content-length': String(size) } });
     };
     await assert.rejects(downloadVerifiedArtifact(kind === 'hash' ? { ...fixtureArtifact, sha256: '0'.repeat(64) } : fixtureArtifact, target, { fetcher }), error => {
-      if (['hash', 'length', 'large'].includes(kind)) assert.equal(error.integrityFailure, true);
+      if (['hash', 'length', 'large', 'untrusted-redirect'].includes(kind)) assert.equal(error.integrityFailure, true);
       return true;
     });
     await assert.rejects(fs.stat(target), { code: 'ENOENT' }); mark();
@@ -77,7 +77,79 @@ try {
   await fs.writeFile(protectedFile, 'keep');
   await assert.rejects(downloadVerifiedArtifact(fixtureArtifact, protectedFile, { fetcher: async () => new Response(fakePayload) }));
   assert.equal(await fs.readFile(protectedFile, 'utf8'), 'keep'); mark();
-  await assert.rejects(downloadVerifiedArtifact(fixtureArtifact, path.join(temporary, 'timeout.exe'), { timeout: 10, fetcher: (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Error('aborted')), { once: true })) }), /超时/); mark();
+  await assert.rejects(downloadVerifiedArtifact(fixtureArtifact, path.join(temporary, 'timeout.exe'), {
+    timeout: 10, signal: new AbortController().signal,
+    fetcher: (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Error('aborted')), { once: true })),
+  }), { timedOut: true, message: /超时/ }); mark();
+
+  for (const stage of ['before', 'fetch', 'stream', 'verified']) {
+    const controller = new AbortController(), target = path.join(temporary, `cancel-${stage}.exe`);
+    let requested = false;
+    if (stage === 'before') controller.abort();
+    await assert.rejects(downloadVerifiedArtifact(fixtureArtifact, target, {
+      signal: controller.signal,
+      fetcher: async (_url, { signal }) => {
+        requested = true;
+        if (stage === 'fetch') {
+          controller.abort();
+          assert.ok(signal.aborted);
+        }
+        return new Response(fakePayload);
+      },
+      onOutput: message => {
+        if (stage === 'stream' || (stage === 'verified' && message.includes('校验通过'))) controller.abort();
+      },
+    }), { cancelled: true, message: /取消/ });
+    assert.equal(requested, stage !== 'before');
+    await assert.rejects(fs.stat(target), { code: 'ENOENT' }); mark();
+  }
+
+  // Platform-independent doubles: no real filesystem writes or subprocesses.
+  const virtualFiles = {
+    mkdir: async () => {}, mkdtemp: async prefix => prefix + 'fixture', rm: async () => {},
+    lstat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false }),
+    stat: async () => ({ isFile: () => true, isDirectory: () => true }),
+  };
+  const virtualOptions = { platform: 'win32', arch: 'arm64', env: fixtureEnv('C:\\Users\\fixture\\AppData\\Local'), files: virtualFiles };
+  for (const id of ['python', 'git', 'node']) {
+    const controller = new AbortController();
+    let executed = false;
+    const result = await installOfficialTool(id, {
+      ...virtualOptions, signal: controller.signal,
+      download: async (_artifact, _destination, { signal }) => { assert.equal(signal, controller.signal); controller.abort(); },
+      run: async () => { executed = true; return { code: 0 }; },
+    });
+    assert.equal(result.cancelled, true);
+    assert.equal(executed, false); mark();
+  }
+  for (const timeOutAt of [1, 2]) {
+    let probes = 0, pathWrites = 0;
+    const result = await installOfficialTool('node', {
+      ...virtualOptions, download: async () => {},
+      run: async (file, args) => {
+        if (file.endsWith('node.exe')) return ++probes === timeOutAt
+          ? { code: -1, timedOut: true, output: 'Authorization: Bearer privateFixture' }
+          : { code: 0, output: `v${PINNED_INSTALLERS.node.version}` };
+        if (decode(args).includes('USER_PATH_UPDATED')) pathWrites++;
+        return { code: 0 };
+      },
+    });
+    assert.equal(result.timedOut, true);
+    assert.doesNotMatch(JSON.stringify(result), /privateFixture/);
+    assert.equal(pathWrites, 0);
+    assert.equal(probes, timeOutAt); mark();
+  }
+  {
+    const controller = new AbortController();
+    let executed = false;
+    const result = await ensureUserPath(['C:\\Tools'], {
+      ...virtualOptions, signal: controller.signal,
+      files: { stat: async () => { controller.abort(); return { isDirectory: () => true }; } },
+      run: async () => { executed = true; return { code: 0 }; },
+    });
+    assert.equal(result.cancelled, true);
+    assert.equal(executed, false); mark();
+  }
 
   for (const metadata of Object.values(PINNED_INSTALLERS)) for (const [arch, artifact] of Object.entries(metadata.artifacts)) {
     assert.ok(['x64', 'arm64'].includes(arch)); assert.match(artifact.sha256, /^[0-9a-f]{64}$/); assert.match(artifact.url, /^https:\/\/(www\.python\.org|nodejs\.org|github\.com)\//);

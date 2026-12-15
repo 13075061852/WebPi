@@ -65,6 +65,7 @@ export function createThemeMotion({ applyTheme }) {
     }
     void run.transition.ready.then(() => {
       if (active !== run) return;
+      /** @type {KeyframeAnimationOptions} */
       const options = { duration: 720, easing: 'linear', fill: 'both' };
       const reveal = root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
         { ...options, pseudoElement: '::view-transition-new(root)' });

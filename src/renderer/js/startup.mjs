@@ -22,13 +22,16 @@ export function initStartupProgress({ api = window.halo, root = document, onRetr
   const detail = root.getElementById('startupDetail');
   const elapsed = root.getElementById('startupElapsed');
   const list = root.getElementById('startupSteps');
-  const retry = root.getElementById('startupRetry');
-  let state, receivedAt = performance.now(), timer;
+  const retry = /** @type {HTMLButtonElement} */ (root.getElementById('startupRetry'));
+  /** @type {StartupProgress | undefined} */
+  let state;
+  let receivedAt = performance.now(), timer;
   function tick() {
     if (!state || state.ready) return;
     const waiting = state.steps.some(step => step.status === 'error') ? 0 : performance.now() - receivedAt;
     elapsed.textContent = `${Math.floor((state.elapsedMs + waiting) / 1000)} 秒`;
   }
+  /** @param {StartupProgress} next */
   function render(next) {
     if (!next?.steps) return;
     if (Number.isFinite(state?.revision) && next.revision < state.revision) return;

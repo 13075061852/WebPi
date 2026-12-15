@@ -1,3 +1,4 @@
+/// <reference path="./ui-globals.d.ts" />
 window.HALO_SOLID_THEMES = {
   "solid-oat": "light",
   "solid-celadon": "light",

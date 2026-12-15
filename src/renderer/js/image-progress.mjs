@@ -25,8 +25,8 @@ export function mountImageProgress(parent, { startedAt = Date.now(), stage = 'pr
   parent.append(card);
   const label = card.querySelector('.image-generation-stage');
   const elapsed = card.querySelector('.image-generation-elapsed');
-  const promptEl = card.querySelector('.image-generation-prompt');
-  const tagsEl = card.querySelector('.image-generation-tags');
+  const promptEl = /** @type {HTMLDivElement} */ (card.querySelector('.image-generation-prompt'));
+  const tagsEl = /** @type {HTMLDivElement} */ (card.querySelector('.image-generation-tags'));
   const stepEls = [...card.querySelectorAll('.image-generation-step')];
   let active = true;
 

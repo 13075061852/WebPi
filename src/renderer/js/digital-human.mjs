@@ -1,12 +1,19 @@
+/// <reference path="./panel-bridge.d.ts" />
 import { createVoiceRecorder } from './voice-recorder.mjs';
 import { VOICE_SAMPLE_GUIDE, encodeVoiceWav, analyzeVoiceSample, estimateSpeechSeconds, planSpeechSegments } from './voice-sample.mjs';
 
-export function initDigitalHuman({ root = document, api = window.halo, open, configure } = {}) {
-  const get = id => root.querySelector(`#${id}`);
+/** @param {{root?:Document, api?:MediaApi, open:()=>void, configure?:()=>void}} options */
+export function initDigitalHuman({ root = document, api = window.halo, open, configure }) {
+  /** @type {MediaLookup} */
+  const get = id => /** @type {MediaElements[typeof id]} */ (root.querySelector(`#${id}`));
   const forms = { profile: get('digitalHumanProfileForm'), draft: get('digitalHumanForm') };
   const doc = forms.draft.ownerDocument;
   const sequences = { profile: 0, draft: 0 }, dirty = { profile: false, draft: false }, timers = {};
-  let state, busy = 0, mutation, selectedPhotos = [], recordingState = 'idle';
+  /** @type {DigitalState} */
+  let state;
+  /** @type {string[]} */
+  let selectedPhotos = [];
+  let busy = 0, mutation, recordingState = 'idle';
   const profile = () => ({ photoId: selectedPhotos[0] || null, photoIds: [...selectedPhotos], voiceId: get('digitalHumanVoice').value || null });
   const draft = () => ({ script: get('digitalHumanScript').value, scene: get('digitalHumanScene').value,
     action: get('digitalHumanAction').value, resolution: get('digitalHumanResolution').value, ratio: get('digitalHumanRatio').value });
@@ -18,7 +25,10 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
     status.classList.toggle('error', error);
   }
   function controls() {
-    for (const form of Object.values(forms)) form.querySelectorAll('textarea, select, button').forEach(control => { control.disabled = busy > 0 || recordingState !== 'idle'; });
+    for (const form of Object.values(forms)) {
+      const fields = /** @type {NodeListOf<HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>} */ (form.querySelectorAll('textarea, select, button'));
+      fields.forEach(control => { control.disabled = busy > 0 || recordingState !== 'idle'; });
+    }
     get('digitalHumanGenerate').disabled = true;
     get('digitalHumanRecordStop').disabled = recordingState !== 'recording';
     get('digitalHumanRecordCancel').disabled = !['recording', 'requesting'].includes(recordingState);
@@ -75,6 +85,7 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
       const item = doc.createElement('li'); item.textContent = text; return item;
     }));
   }
+  /** @param {DigitalState} value */
   function renderProfile(value, values = value.profile) {
     state = value;
     selectedPhotos = [...(values?.photoIds || (values?.photoId ? [values.photoId] : []))];
@@ -89,31 +100,34 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
     get('digitalHumanProfileLoading').hidden = true;
     get('digitalHumanProfileFields').hidden = false;
   }
+  /** @param {DigitalState} value */
   function renderDraft(value, values = value.draft) {
     state = value;
-    for (const [field, id] of [['script', 'digitalHumanScript'], ['scene', 'digitalHumanScene'], ['action', 'digitalHumanAction'], ['resolution', 'digitalHumanResolution'], ['ratio', 'digitalHumanRatio']]) {
+    const fields = /** @type {const} */ ([['script', 'digitalHumanScript'], ['scene', 'digitalHumanScene'], ['action', 'digitalHumanAction'], ['resolution', 'digitalHumanResolution'], ['ratio', 'digitalHumanRatio']]);
+    for (const [field, id] of fields) {
       get(id).value = values?.[field] ?? (field === 'resolution' ? '768P' : field === 'ratio' ? '16:9' : '');
     }
     configuredPreview(); speechPlan();
     get('digitalHumanLoading').hidden = true;
     get('digitalHumanFields').hidden = false;
   }
+  /** @template T @param {PanelReply<T>} reply */
   async function checked(reply) {
     const result = await reply;
     if (!result?.ok) throw Error(result?.error || '操作失败，请重试');
     return result.data;
   }
+  /** @param {'photo' | 'voice'} kind */
   async function importAsset(kind) {
     if (busy) return;
     busy++; controls();
     const request = sequences.profile;
-    let asset;
     try {
       feedback('profile', kind === 'photo' ? '正在导入照片…' : '正在导入录音…');
-      asset = await checked(api.digitalHumanImport(kind));
+      const asset = await checked(api.digitalHumanImport(kind));
       if (!asset) { if (request === sequences.profile) feedback('profile', hint('profile')); return; }
       let quality;
-      if (kind === 'voice') {
+      if ('data' in asset) {
         if (request === sequences.profile) feedback('profile', '正在检查录音…');
         const bytes = Uint8Array.from(atob(asset.data), character => character.charCodeAt(0));
         const context = new AudioContext({ sampleRate: 24000 });
@@ -126,10 +140,10 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
       }
       const result = await checked(api.digitalHumanState());
       if (request !== sequences.profile) return;
-      const values = kind === 'photo' ? { ...profile(), photoIds: [...new Set([...selectedPhotos, ...asset.assets.map(item => item.id)])].slice(0, 9) } : { ...profile(), voiceId: asset.id };
+      const values = 'assets' in asset ? { ...profile(), photoIds: [...new Set([...selectedPhotos, ...asset.assets.map(item => item.id)])].slice(0, 9) } : { ...profile(), voiceId: asset.id };
       dirty.profile = true; renderProfile(result, values);
       if (quality?.warnings.length) get('digitalHumanVoiceQuality').textContent += ` · ${quality.warnings.join('；')}`;
-      if (asset.errors?.length) { feedback('profile', asset.errors.join('；'), true); return; }
+      if ('errors' in asset && asset.errors?.length) { feedback('profile', asset.errors.join('；'), true); return; }
       feedback('profile', quality?.warnings.length ? '请试听录音，确认后保存配置' : '保存配置后用于生成视频');
     } catch (error) {
       if (request === sequences.profile) feedback('profile', error.message || '导入失败，请重试', true);
@@ -155,9 +169,9 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
   async function save(kind) {
     if (busy || recordingState !== 'idle' || !state) return;
     busy++; controls();
-    const request = sequences[kind], values = kind === 'profile' ? profile() : draft();
+    const request = sequences[kind];
     try {
-      const result = await checked(kind === 'profile' ? api.digitalHumanProfileSave(values) : api.digitalHumanDraftSave(values));
+      const result = await checked(kind === 'profile' ? api.digitalHumanProfileSave(profile()) : api.digitalHumanDraftSave(draft()));
       dirty[kind] = false; state = result;
       if (request !== sequences[kind]) return;
       configuredPreview(); feedback(kind, kind === 'profile' ? '配置已保存' : '草稿已保存');
@@ -166,7 +180,9 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
     finally { busy--; controls(); }
   }
   async function load(kind) {
-    const request = ++sequences[kind], values = state && dirty[kind] ? (kind === 'profile' ? profile() : draft()) : null;
+    const request = ++sequences[kind], unsaved = state && dirty[kind];
+    const profileDraft = unsaved && kind === 'profile' ? profile() : null;
+    const videoDraft = unsaved && kind === 'draft' ? draft() : null;
     busy++; controls(); feedback(kind, hint(kind));
     const loading = get(kind === 'profile' ? 'digitalHumanProfileLoading' : 'digitalHumanLoading');
     if (!state) { loading.textContent = '正在读取…'; loading.hidden = false; get(kind === 'profile' ? 'digitalHumanProfileFields' : 'digitalHumanFields').hidden = true; }
@@ -174,21 +190,24 @@ export function initDigitalHuman({ root = document, api = window.halo, open, con
       await mutation;
       const value = await checked(api.digitalHumanState());
       if (request !== sequences[kind]) return;
-      if (kind === 'profile') renderProfile(value, values || value.profile);
-      else renderDraft(value, values || value.draft);
+      if (kind === 'profile') renderProfile(value, profileDraft || value.profile);
+      else renderDraft(value, videoDraft || value.draft);
     } catch (error) {
       if (request === sequences[kind]) { loading.textContent = '读取失败，请重试'; feedback(kind, error.message, true); }
     } finally { busy--; controls(); }
   }
   get('digitalHumanReadingText').textContent = VOICE_SAMPLE_GUIDE.readingText.replace(/\n\n/g, '\n');
-  for (const [id, action] of [['digitalHumanPhotoImport', () => importAsset('photo')], ['digitalHumanVoiceImport', () => importAsset('voice')], ['digitalHumanVoiceDelete', () => remove('voice')]]) {
+  const actions = /** @type {const} */ ([['digitalHumanPhotoImport', () => importAsset('photo')], ['digitalHumanVoiceImport', () => importAsset('voice')], ['digitalHumanVoiceDelete', () => remove('voice')]]);
+  for (const [id, action] of actions) {
     get(id).addEventListener('click', () => mutate(action));
   }
   get('digitalHumanPhotoGallery').addEventListener('click', event => {
     if (busy || recordingState !== 'idle') return;
-    const removeButton = event.target.closest('[data-photo-remove]');
+    if (!(event.target instanceof Element)) return;
+    const removeButton = /** @type {HTMLButtonElement | null} */ (event.target.closest('[data-photo-remove]'));
     if (removeButton) { mutate(() => remove('photo', removeButton.dataset.photoRemove)); return; }
-    const button = event.target.closest('[data-photo-id]'); if (!button) return;
+    const button = /** @type {HTMLButtonElement | null} */ (event.target.closest('[data-photo-id]'));
+    if (!button) return;
     const id = button.dataset.photoId;
     if (selectedPhotos.includes(id)) selectedPhotos = selectedPhotos.filter(value => value !== id);
     else if (selectedPhotos.length < 9) selectedPhotos.push(id);

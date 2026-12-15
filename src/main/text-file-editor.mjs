@@ -40,6 +40,10 @@ export function readEditableFile(root, file) {
 }
 
 // Compare the complete original bytes, including encoding and BOM, before overwriting.
+/**
+ * @param {string} root
+ * @param {{path?:string, content?:string, revision?:string}} [request]
+ */
 export function saveEditableFile(root, { path: file, content, revision: expected } = {}) {
   if (typeof content !== 'string' || typeof expected !== 'string') throw Error('无效的保存请求');
   if (Buffer.byteLength(content, 'utf8') > TEXT_EDIT_LIMIT) throw Error('文件超过 2 MB，请使用外部编辑器');

@@ -19,7 +19,9 @@ export function createPreviewControl({getWindow,getGuests,getSessionId}) {
   return async (sessionId,args,signal) => {
     if (busy) throw Error('预览正在执行操作，请等待上一操作完成');
     busy=true;
-    let contents, held, point, target, win, attached = false, completed = 0;
+    /** @type {import('electron').BrowserWindow | undefined} */
+    let win;
+    let contents, held, point, target, attached = false, completed = 0;
     const send = async event => {
       if (target.guest) return contents.sendInputEvent(event);
       if (!contents.debugger.isAttached()) { contents.debugger.attach("1.3"); attached = true; }
@@ -131,7 +133,8 @@ export function createPreviewControl({getWindow,getGuests,getSessionId}) {
         last={...observation,id:crypto.randomUUID()};
         return {content:[{type:'text',text:JSON.stringify({snapshot:last.id,completed,screenshot:false,width:last.width,height:last.height,note:'动作已完成，本次没有新截图。此 snapshot 仅用于续接已确定的动作；需要视觉判断时调用 observe。'})}],details:{action:args.action,completed,screenshot:false}};
       }
-      const captureRect=Object.fromEntries(Object.entries(target.meta.rect).map(([key,value])=>[key,Math.round(value*target.zoom)]));
+      const pixels = value => Math.round(value * target.zoom);
+      const captureRect = { x:pixels(rect.x), y:pixels(rect.y), width:pixels(rect.width), height:pixels(rect.height) };
       const image=target.guest?await target.guest.capturePage():await win.webContents.capturePage(captureRect);
       await guard();
       const dip=image.getSize();const width=Math.min(1280,dip.width),height=Math.round(dip.height*width/dip.width);

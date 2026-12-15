@@ -207,6 +207,9 @@ export function registerWorkspaceIpc({
   handle('halo:pty-list', () => terminalMemory.list(bridge.cwd || process.cwd()));
   handle('halo:pty-view', data => terminalMemory.view(data));
   handle('halo:pty-command', data => terminalMemory.command(data));
+  handle('halo:pty-history-status', () => terminalMemory.status());
+  handle('halo:pty-history-recording', enabled => terminalMemory.setRecording(enabled));
+  handle('halo:pty-history-clear', confirmed => terminalMemory.clearHistory(confirmed));
   handle("halo:pty-write", (data) => terminals.write(data));
   handle("halo:pty-resize", (data) => terminals.resize(data));
   handle("halo:pty-ack", (data) => terminals.ack(data));

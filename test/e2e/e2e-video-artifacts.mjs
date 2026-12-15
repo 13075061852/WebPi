@@ -193,6 +193,8 @@ try {
       ['table','| 操作 | 说明 |\\n| --- | --- |\\n| [播放视频]('+link+') | 参数 |'],
       ['nested-list','- [播放视频]('+link+')\\n  - 参数说明。'],
       ['audio','▶ [试听录音](voice.wav)'],
+      ['subtitle','[中文字幕](output/captions.srt)'],
+      ['subtitle-note','[字幕需复核第 3 秒的人名](output/captions.srt)'],
       ['image-action','已生成火麒麟图片：\\n\\n[点击查看火麒麟](output/fire-qilin.png)'],
       ['image-inline','已生成火麒麟图片。\\n\\n![火麒麟](output/fire-qilin.png)'],
       ['svg-download','已完成 SVG 2D 动画。\\n下载/查看 [pelican-bike.svg](output/pelican-bike.svg)'],
@@ -200,7 +202,7 @@ try {
       ['doc-bare-path','年度报告已生成。\\n文件路径：output/report.pdf'],
       ['doc-angle-pdf','[下载《能力手册》客户版 PDF](<' + cwd + '/output/report.pdf>)']
     ];
-    const allDelivered=[file,cwd+'/voice.wav',cwd+'/output/fire-qilin.png',cwd+'/output/pelican-bike.svg',cwd+'/output/report.pdf'];
+    const allDelivered=[file,cwd+'/voice.wav',cwd+'/output/captions.srt',cwd+'/output/fire-qilin.png',cwd+'/output/pelican-bike.svg',cwd+'/output/report.pdf'];
     const results=[];
     for(const [id,text] of tests) {
       const md=document.createElement('div');md.className='md';md.innerHTML=mdRender(text,cwd+'/__chat__.md');document.body.append(md);
@@ -217,9 +219,10 @@ try {
     return results;
   })()`);
   const cases = Object.fromEntries(filtering.map(result => [result.id, result]));
-  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio', 'image-action', 'svg-download', 'doc-angle-pdf']) {
+  for (const id of ['single-line', 'paragraph', 'list', 'empty-list', 'filename', 'multiple-lines', 'audio', 'subtitle', 'image-action', 'svg-download', 'doc-angle-pdf']) {
     assert.equal(cases[id].links, 0, `${id}: the card owns the delivery action`);
   }
+  assert.equal(cases['subtitle-note'].links, 1, 'Keep review notes attached to subtitle links');
   assert.equal(cases['image-action'].text, '已生成火麒麟图片：', 'Image action link hidden while keeping lead-in');
   assert.equal(cases['image-inline'].imgs, 0, 'Duplicate inline image hidden once card exists');
   assert.equal(cases['image-inline'].text, '已生成火麒麟图片。');
@@ -312,6 +315,33 @@ try {
   const preview = await evaluate('({src:document.querySelector(".pv-video").getAttribute("src"),controls:document.querySelector(".pv-video").controls})');
   assert.ok(decodeURIComponent(preview.src).includes(path.basename(delivery)), `Click must open the final file: ${JSON.stringify(preview)}`);
   assert.equal(preview.controls, true);
+
+  // A make_srt response is a complete delivery even with no link in the reply.
+  // Only workspace files are eligible and the preview must preserve literal SRT markup.
+  const subtitle = path.join(workspace, '中文字幕 01.srt');
+  const captions = '1\n00:00:00,000 --> 00:00:00,500\n<i>你好，世界。</i>\n';
+  const outside = path.join(fixture, 'outside.srt');
+  const folder = path.join(workspace, 'folder.srt');
+  fs.writeFileSync(subtitle, captions);
+  fs.writeFileSync(outside, captions);
+  fs.mkdirSync(folder);
+  const candidates = [subtitle, outside, folder, path.join(workspace, 'missing.srt')];
+  const srtFiles = await evaluate(`window.halo.artifactFiles(${JSON.stringify(candidates)}, {fileMetadata:true})`);
+  assert.deepEqual(srtFiles.data, [{ file: subtitle, bytes: Buffer.byteLength(captions) }]);
+  const made = { ok: true, action: 'make_srt', file: subtitle, files: [subtitle] };
+  await restore([
+    { role: 'user', content: '导出中文字幕' },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'captions', name: 'video_subtitles', arguments: { action: 'make_srt', output: subtitle } }] },
+    { role: 'toolResult', toolCallId: 'captions', toolName: 'video_subtitles', content: [{ type: 'text', text: JSON.stringify(made) }], details: made },
+    { role: 'assistant', content: [{ type: 'text', text: '字幕已导出。' }], stopReason: 'stop' },
+  ], 'history-srt-only');
+  await waitFor(() => evaluate("document.querySelector('.turn-artifacts .artifact-text .artifact-kind')?.textContent === 'SRT'"),
+    'A standalone SRT was missing its delivery card');
+  assert.equal(await evaluate("document.querySelectorAll('.turn-artifacts .artifact-card').length"), 1);
+  assert.equal(await evaluate("document.querySelector('.artifact-text').getAttribute('aria-label')"), '预览字幕文件：' + path.basename(subtitle));
+  await evaluate("document.querySelector('.turn-artifacts .artifact-text').click()");
+  await waitFor(() => evaluate(`document.querySelector('#pvBody .file-editor-input')?.value === ${JSON.stringify(captions)}`),
+    'Clicking the SRT card must open subtitles as plain text');
 
   // Angle-bracket local links inside chat prose must resolve cleanly and open
   // preview when present, or show an actionable error toast when moved/deleted.

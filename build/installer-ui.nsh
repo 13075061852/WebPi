@@ -16,59 +16,119 @@ Var PiHaloStyleDirectory
 Var PiHaloLaunchPending
 Var PiHaloProgressBar
 Var PiHaloProgressValue
+Var PiHaloMarquee
 Var PiHaloExtractCallback
 Var PiHaloExtractCompleted
 Var PiHaloExtractTotal
 Var PiHaloExtractPosition
+Var PiHaloNextByte
 
 ; The stock control (1004) is shared by NSIS instruction counting and Nsis7z.
-; Keep it hidden and give the user a separate, monotonic overall progress bar.
+; Keep it hidden. Before Nsis7z reports real bytes the visible bar indicates
+; activity only. Remember stage positions without setting a marquee's position.
 !macro PiHaloProgress VALUE
   ${IfNot} ${Silent}
   ${AndIf} ${VALUE} > $PiHaloProgressValue
   ${AndIf} ${VALUE} <= 1000
     StrCpy $PiHaloProgressValue ${VALUE}
-    SendMessage $PiHaloProgressBar 0x0402 $PiHaloProgressValue 0
+    ${If} $PiHaloMarquee == 0
+    ${OrIf} $PiHaloProgressValue >= 850
+      ; Writing the extracted files also ends indeterminate mode if the
+      ; extractor could not supply a byte total.
+      Call PiHaloShowPosition
+    ${EndIf}
   ${EndIf}
 !macroend
 
 !macro PiHaloCreateProgress PAGE X Y W H
   StrCpy $PiHaloProgressValue 0
-  System::Call 'user32::CreateWindowExW(i 0,w "msctls_progress32",w "",i 0x50000001,i ${X},i ${Y},i ${W},i ${H},p ${PAGE},p 0,p 0,p 0)p.s'
+  ; WS_CHILD | WS_VISIBLE | PBS_SMOOTH | PBS_MARQUEE. The native control
+  ; animates on the UI thread, even while the installer worker is busy.
+  System::Call 'user32::CreateWindowExW(i 0,w "msctls_progress32",w "",i 0x50000009,i ${X},i ${Y},i ${W},i ${H},p ${PAGE},p 0,p 0,p 0)p.s'
   Pop $PiHaloProgressBar
   System::Call 'uxtheme::SetWindowTheme(p $PiHaloProgressBar,w "",w "")'
-  SendMessage $PiHaloProgressBar 0x0406 0 1000
-  SendMessage $PiHaloProgressBar 0x0409 0 0x00262120
-  SendMessage $PiHaloProgressBar 0x2001 0 0x00EDEBE8
+  SendMessage $PiHaloProgressBar ${PBM_SETBARCOLOR} 0 0x00262120
+  SendMessage $PiHaloProgressBar ${PBM_SETBKCOLOR} 0 0x00EDEBE8
+  StrCpy $PiHaloMarquee 1
+  SendMessage $PiHaloProgressBar ${PBM_SETMARQUEE} 1 40 $PiHaloExtractPosition
+  ${If} $PiHaloExtractPosition == 0
+    ; Preserve the original stage-based fallback on older common controls.
+    Call PiHaloShowPosition
+  ${EndIf}
 !macroend
 
 !macro PiHaloProgressFunctions
+Function PiHaloShowPosition
+  ${If} $PiHaloMarquee == 1
+    SendMessage $PiHaloProgressBar ${PBM_SETMARQUEE} 0 0
+    ; Clear only PBS_MARQUEE before restoring the real 0..1000 range.
+    ${NSD_GetStyle} $PiHaloProgressBar $PiHaloMarquee
+    IntOp $PiHaloMarquee $PiHaloMarquee & 0xFFFFFFF7
+    System::Call 'user32::SetWindowLongW(p $PiHaloProgressBar,i ${GWL_STYLE},i $PiHaloMarquee)'
+    StrCpy $PiHaloMarquee 0
+    SendMessage $PiHaloProgressBar ${PBM_SETRANGE32} 0 1000
+  ${EndIf}
+  SendMessage $PiHaloProgressBar ${PBM_SETPOS} $PiHaloProgressValue 0
+FunctionEnd
+
 Function PiHaloExtractProgress
   ; The plugin pushes completed then total byte counts. Consume both even in
   ; silent mode, without changing its caller's registers or return stack.
   Pop $PiHaloExtractCompleted
   Pop $PiHaloExtractTotal
-  ${IfNot} ${Silent}
-    ; Some plugin versions initially report an unknown (-1) total. Ignore it,
-    ; zero totals and overflowed counters rather than jumping to completion.
-    System::Int64Op $PiHaloExtractTotal > 0
-    Pop $PiHaloExtractPosition
-    ${If} $PiHaloExtractPosition == 1
-      System::Int64Op $PiHaloExtractCompleted < 0
-      Pop $PiHaloExtractPosition
-      ${If} $PiHaloExtractPosition == 0
-        System::Int64Op $PiHaloExtractCompleted > $PiHaloExtractTotal
-        Pop $PiHaloExtractPosition
-        ${If} $PiHaloExtractPosition == 0
-          System::Int64Op $PiHaloExtractCompleted * 700
-          Pop $PiHaloExtractPosition
-          System::Int64Op $PiHaloExtractPosition / $PiHaloExtractTotal
-          Pop $PiHaloExtractPosition
-          IntOp $PiHaloExtractPosition $PiHaloExtractPosition + 150
-          !insertmacro PiHaloProgress $PiHaloExtractPosition
-        ${EndIf}
+  ${If} ${Silent}
+  ${OrIf} $PiHaloProgressValue >= 850
+    Return
+  ${EndIf}
+
+  ; Nsis7z can report several callbacks per file. For counters with at
+  ; most nine digits, use native NSIS integers to rule out unchanged ticks.
+  ; floor(total / 700) * nextTick is a lower bound, so this can only cause
+  ; extra recalculations, never skip a visible change. Always accept the
+  ; first positive byte to end the marquee, including progress below 1 tick.
+  StrLen $PiHaloExtractPosition $PiHaloExtractTotal
+  StrLen $PiHaloNextByte $PiHaloExtractCompleted
+  ${If} $PiHaloExtractPosition < 10
+  ${AndIf} $PiHaloNextByte < 10
+    ${If} $PiHaloExtractCompleted <= 0
+    ${OrIf} $PiHaloExtractCompleted > $PiHaloExtractTotal
+      Return
+    ${EndIf}
+    ${If} $PiHaloMarquee == 0
+    ${AndIf} $PiHaloProgressValue >= 150
+      IntOp $PiHaloNextByte $PiHaloProgressValue - 149
+      IntOp $PiHaloExtractPosition $PiHaloExtractTotal / 700
+      IntOp $PiHaloNextByte $PiHaloNextByte * $PiHaloExtractPosition
+      ${If} $PiHaloExtractCompleted < $PiHaloNextByte
+        Return
       ${EndIf}
     ${EndIf}
+  ${Else}
+    ; Do not truncate large counters or allow unknown totals to wrap.
+    System::Int64Op $PiHaloExtractTotal > 0
+    Pop $PiHaloExtractPosition
+    ${If} $PiHaloExtractPosition != 1
+      Return
+    ${EndIf}
+    System::Int64Op $PiHaloExtractCompleted > 0
+    Pop $PiHaloExtractPosition
+    ${If} $PiHaloExtractPosition != 1
+      Return
+    ${EndIf}
+    System::Int64Op $PiHaloExtractCompleted > $PiHaloExtractTotal
+    Pop $PiHaloExtractPosition
+    ${If} $PiHaloExtractPosition != 0
+      Return
+    ${EndIf}
+  ${EndIf}
+  System::Int64Op $PiHaloExtractCompleted * 700
+  Pop $PiHaloExtractPosition
+  System::Int64Op $PiHaloExtractPosition / $PiHaloExtractTotal
+  Pop $PiHaloExtractPosition
+  IntOp $PiHaloExtractPosition $PiHaloExtractPosition + 150
+  !insertmacro PiHaloProgress $PiHaloExtractPosition
+  ${If} $PiHaloMarquee == 1
+    Call PiHaloShowPosition
   ${EndIf}
 FunctionEnd
 !macroend
@@ -229,14 +289,17 @@ Function PiHaloInstFilesShow
   IntOp $4 24 * $PiHaloDpi
   IntOp $4 $4 / 96
   IntOp $3 $3 + $4
-  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w "正在安装…",i 0x50000101,i r1,i r3,i r2,i r4,p $PiHaloPage,p 0,p 0,p 0)p.s'
+  System::Call 'user32::CreateWindowExW(i 0,w "STATIC",w "正在准备安装…",i 0x50000101,i r1,i r3,i r2,i r4,p $PiHaloPage,p 0,p 0,p 0)p.s'
   Pop $PiHaloStatus
   SendMessage $PiHaloStatus ${WM_SETFONT} $PiHaloTextFont 1
   SetCtlColors $PiHaloStatus "777982" "FFFFFF"
 FunctionEnd
 
 Function PiHaloInstFilesLeave
-  ; Every page keeps the same window dimensions and white surface.
+  ; An early abort can leave this page visible without a byte callback.
+  ${If} $PiHaloMarquee == 1
+    Call PiHaloShowPosition
+  ${EndIf}
 FunctionEnd
 
 Function PiHaloFinishShow

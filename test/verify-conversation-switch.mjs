@@ -33,6 +33,7 @@ for (const cwd of ['C:/one', 'C:/two']) {
   await task;
   assert.equal(h.calls.filter(c => c === 'history').length, 1);
   assert.equal(h.calls.includes('tree'), cwd === 'C:/two');
+  assert.equal(h.calls.filter(c => c === 'resources').length, 1, 'A same-project conversation may have a different skill snapshot');
   assert.equal(h.calls.includes('reset'), cwd === 'C:/two');
   assert.equal(h.S.state.sessionFile, 'target');
   assert.equal(h.S.switchingSession, false);
@@ -68,7 +69,7 @@ function newHarness() {
       setAttribute: key => busy.add(key), removeAttribute: key => busy.delete(key) },
     window: { halo: { newSession: () => new Promise(resolve => pending.push(resolve)) } },
     clearChat() { messages.replaceChildren(); }, applyState: state => { S.state = state; },
-    loadQuota() {}, toast() {}, loadSessions: async () => {},
+    loadQuota() {}, toast() {}, loadSessions: async () => {}, loadResources: () => { S.resourcesLoaded = true; },
     finishSessionSwitch() { S.switchingSession = false; busy.delete("aria-busy"); },
   });
   vm.runInContext(source.slice(source.indexOf('async function newSession('), source.indexOf('function finishSessionSwitch()')), context);
@@ -88,6 +89,7 @@ for (const success of [true, false]) {
   assert.equal(h.S.newSessionPending, false);
   assert.equal(h.busy.has('aria-busy'), false);
   assert.equal(h.messages.childNodes.length, success ? 0 : 1);
+  assert.equal(!!h.S.resourcesLoaded, success, 'Only successful session changes refresh the available skills');
   if (!success) assert.equal(h.messages.childNodes[0], h.old);
 }
 console.log('PASS new conversation: immediate empty view, supersede restore, duplicate suppression and failure rollback');

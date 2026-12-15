@@ -4,6 +4,10 @@ import { resolvePiCli } from './pi-runtime.mjs';
 
 // Electron already contains Node. Run our bundled Pi CLI with that runtime,
 // without depending on a global pi.cmd, a system Node install, or a shell.
+/**
+ * @param {string[]} args
+ * @param {{cwd?: string, timeout?: number, cliPath?: string, executable?: string, env?: NodeJS.ProcessEnv}} [options]
+ */
 export function spawnPi(args, {
   cwd,
   timeout = 180000,

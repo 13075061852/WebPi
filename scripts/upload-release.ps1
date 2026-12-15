@@ -37,14 +37,75 @@ function Test-VerifiedAsset($Remote, $Local) {
     $Remote.size -eq $Local.size -and $Remote.digest -ieq "sha256:$($Local.sha256)")
 }
 
+function Get-RemoteTagCommit {
+  $ref = Read-GitHubJson -Arguments @('api', "repos/$repository/git/ref/tags/$tag")
+  if ($ref.ref -cne "refs/tags/$tag") { throw 'Unexpected remote tag reference' }
+  $object = $ref.object
+  # Lightweight tags point straight at the commit. Peel annotated tags too.
+  for ($depth = 0; $depth -lt 8; $depth++) {
+    if ($object.sha -cnotmatch '^[0-9a-f]{40}$') { break }
+    if ($object.type -ceq 'commit') { return $object.sha }
+    if ($object.type -cne 'tag') { break }
+    $annotation = Read-GitHubJson -Arguments @('api', "repos/$repository/git/tags/$($object.sha)")
+    if ($annotation.sha -cne $object.sha) { throw 'Unexpected annotated tag identity' }
+    $object = $annotation.object
+  }
+  throw 'Remote tag does not resolve to a commit'
+}
+
+function Assert-CloudUpload {
+  # Only release.yml's manual upload job receives windows-verified-installer
+  # without release-local.json. Confirm the invocation against GitHub, not
+  # just an environment flag. Build already compares shipped inputs to the tag.
+  if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+      $env:GITHUB_JOB -cne 'upload' -or $env:GITHUB_WORKFLOW_REF -cnotlike "$repository/.github/workflows/release.yml@refs/*" -or
+      $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or $env:GITHUB_RUN_ATTEMPT -notmatch '^[1-9][0-9]*$' -or
+      $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or -not $env:GITHUB_EVENT_PATH) {
+    throw 'Missing release-local.json; run release:local before uploading'
+  }
+  $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($event.inputs.tag -cne $tag -or $event.repository.full_name -cne $repository) { throw 'Unexpected release dispatch' }
+  $run = Read-GitHubJson -Arguments @('api', "repos/$repository/actions/runs/$env:GITHUB_RUN_ID")
+  if ($run.repository.full_name -cne $repository -or $run.path -cne '.github/workflows/release.yml' -or
+      $run.event -cne 'workflow_dispatch' -or $run.head_sha -cne $env:GITHUB_SHA -or
+      [string]$run.id -cne $env:GITHUB_RUN_ID -or [string]$run.run_attempt -cne $env:GITHUB_RUN_ATTEMPT -or
+      $run.status -cne 'in_progress') { throw 'Cannot verify the current release workflow run' }
+}
+
+function Get-PreparedCommit {
+  $path = 'test/results/release-local.json'
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+    Assert-CloudUpload
+    return
+  }
+  $prepared = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
+  if ($prepared.passed -isnot [bool] -or -not $prepared.passed -or
+      $prepared.commit -cnotmatch '^[0-9a-f]{40}$' -or $prepared.version -cne $report.version -or
+      $prepared.ci.headSha -cne $prepared.commit -or $prepared.ci.status -cne 'completed' -or
+      $prepared.ci.conclusion -cne 'success') { throw 'Missing or failed release-local preparation or CI for this commit' }
+  $verified = $prepared.artifacts
+  if ($verified.version -cne $report.version -or @($verified.assets).Count -ne 3 -or
+      @(Compare-Object -ReferenceObject $names -DifferenceObject @($verified.assets) -CaseSensitive).Count -ne 0) {
+    throw 'Prepared release-local artifact list differs from release-artifacts.json'
+  }
+  foreach ($key in @('executable', 'blockmap', 'latest')) {
+    if ($verified.$key.file -cne $report.$key.file -or $verified.$key.sha256 -ine $report.$key.sha256) {
+      throw "Prepared release-local artifact mismatch: $key"
+    }
+  }
+  return $prepared.commit
+}
+
 $tag = $env:RELEASE_TAG
 $repository = $env:GITHUB_REPOSITORY
 if ($repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw 'GITHUB_REPOSITORY must be owner/repository' }
-$report = Get-Content -LiteralPath 'test/results/release-artifacts.json' -Raw | ConvertFrom-Json
-if ($tag -ne "v$($report.version)") { throw 'Verified source version differs from the release tag' }
+$report = Get-Content -LiteralPath 'test/results/release-artifacts.json' -Encoding UTF8 -Raw | ConvertFrom-Json
+if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $tag -cne "v$($report.version)") { throw 'Verified source version differs from the release tag' }
 $items = @($report.executable, $report.blockmap, $report.latest)
 $names = @($items | ForEach-Object { $_.file })
-if (@($report.assets).Count -ne 3 -or @($names | Select-Object -Unique).Count -ne 3 -or
+$installer = "Pi-Halo-Setup-$($report.version).exe"
+if ($names[0] -cne $installer -or $names[1] -cne "$installer.blockmap" -or $names[2] -cne 'latest.yml' -or
+    @($report.assets).Count -ne 3 -or @($names | Select-Object -Unique).Count -ne 3 -or
     @(Compare-Object -ReferenceObject $names -DifferenceObject @($report.assets) -CaseSensitive).Count -ne 0) {
   throw 'Expected exactly the verified EXE, blockmap, and latest.yml'
 }
@@ -57,6 +118,14 @@ $localAssets = foreach ($item in $items) {
     throw "Artifact hash mismatch: $file"
   }
   [PSCustomObject]@{ name = $item.file; file = $file; sha256 = $item.sha256; size = $local.Length }
+}
+
+if ($env:HALO_EXPECTED_SIGNER_SUBJECT) {
+  & (Join-Path $PSScriptRoot 'verify-windows-signatures.ps1') -Paths @($localAssets[0].file) -ExpectedSubject $env:HALO_EXPECTED_SIGNER_SUBJECT
+}
+$preparedCommit = Get-PreparedCommit
+if ($preparedCommit -and (Get-RemoteTagCommit) -cne $preparedCommit) {
+  throw 'Remote tag commit differs from release-local.json; do not move the tag'
 }
 
 # Read every release page so an existing published tag is never mistaken for a new draft.
@@ -121,5 +190,8 @@ foreach ($local in $localAssets) {
   if (-not (Test-VerifiedAsset (Find-Asset $snapshot $local.name) $local)) {
     throw "Final remote asset verification failed: $($local.name)"
   }
+}
+if ($preparedCommit -and (Get-RemoteTagCommit) -cne $preparedCommit) {
+  throw 'Remote tag commit changed during upload; do not publish this draft'
 }
 Write-Output "Verified all three assets in draft $tag (uploaded: $uploadedCount; reused: $skippedCount)"

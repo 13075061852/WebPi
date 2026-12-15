@@ -17,6 +17,13 @@ assert.equal(state.publicState().contextEstimated, false);
 state.session = null;
 assert.equal(state.publicState().contextTokens, 0);
 
+const burst = new OutputRate();
+for (let n = 0; n < 100000; n++) burst.delta('中', 1000);
+assert.equal(burst.samples.length, 1, 'A burst in one millisecond needs only one bucket');
+assert.equal(burst.live(1500), '约 200000.0 token/s');
+burst.delta('中', 4001);
+assert.equal(burst.samples.length, 1, 'Expired buckets should be released');
+assert.equal(burst.live(4001), '约 0.3 token/s');
 const rate = new OutputRate();
 rate.delta('a'.repeat(40), 1000);
 rate.delta('a'.repeat(40), 2000);

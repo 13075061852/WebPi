@@ -6,12 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
+import { installerArchiveTool } from './installer-archive.mjs';
 import { createHash } from 'node:crypto';
 import { parse } from 'yaml';
 
 const root = path.resolve(import.meta.dirname, '..');
-const require = createRequire(import.meta.url);
 const argv = process.argv.slice(2);
 const option = name => { const index = argv.indexOf(name); return index < 0 ? undefined : argv[index + 1]; };
 const from = option('--from'), to = option('--to'), installerArg = option('--installer');
@@ -35,10 +34,10 @@ const reportPath = path.resolve(option('--report') || path.join(root, 'test/resu
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-public-update-probe-'));
 const payloadDir = path.join(dir, 'previous-app');
 const run = promisify(execFile), sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const sevenZip = path.join(path.dirname(require.resolve('electron-winstaller/package.json')), 'vendor', '7z.exe');
 let child, processLog = '';
 const started = Date.now();
 try {
+  const sevenZip = installerArchiveTool(dir);
   const extract = args => run(sevenZip, ['x', '-y', '-bso0', '-bsp0', ...args], { windowsHide: true, timeout: 180000, maxBuffer: 2 * 1024 * 1024 });
   await extract([installer, '-o' + dir, '$PLUGINSDIR\\app-64.7z']);
   await extract([path.join(dir, '$PLUGINSDIR/app-64.7z'), '-o' + payloadDir]);

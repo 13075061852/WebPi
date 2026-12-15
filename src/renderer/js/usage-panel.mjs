@@ -1,3 +1,4 @@
+/// <reference path="./panel-bridge.d.ts" />
 /* ============================================================
    Pi Halo — 用量统计面板与明细弹窗
    ============================================================ */
@@ -18,6 +19,7 @@ export function fmtUsageCost(usage) {
 export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory, api = window.halo }) {
   let videoUsage = null;
   let usageDetailRequest = 0;
+  let usageRequest = 0;
 
   async function openVideoUsage() {
     videoUsage ||= initVideoHistory({ body: $('#videoUsageBody'), api, open: () => openModal('videoUsageModal') });
@@ -63,9 +65,11 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
 
     const dayMap = new Map((d.daily || []).map((x) => [x.date, x]));
     const days = [];
+    // The main process groups usage by local calendar day, including DST changes.
+    const today = new Date(Date.now());
     for (let i = range - 1; i >= 0; i--) {
-      const dt = new Date(Date.now() - i * 86400000);
-      const key = dt.toISOString().slice(0, 10);
+      const dt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
       days.push({ key, label: `${dt.getMonth() + 1}/${dt.getDate()}`, ...(dayMap.get(key) || { calls: 0, tokens: 0, cost: 0, totalTokens: 0 }) });
     }
     const maxDay = Math.max(...days.map((x) => x.totalTokens || 0), 1);
@@ -118,21 +122,24 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
   async function loadUsage(force = false) {
     const box = $("#usageContent");
     if (!box) return;
-    const cached = S.usageCache.has(S.usageDays);
-    if (cached && !force) { renderUsage(S.usageCache.get(S.usageDays)); return; }
+    const request = ++usageRequest, days = S.usageDays;
+    const cached = S.usageCache.has(days);
+    box.classList.remove("refreshing");
+    if (cached && !force) { renderUsage(S.usageCache.get(days)); return; }
     if (!cached) {
       box.innerHTML = `<div class="set-soon">正在扫描会话记录…</div>`;
     } else {
       box.classList.add("refreshing");
     }
-    const r = await api.usageSummary(S.usageDays).catch(() => null);
+    const r = await api.usageSummary(days).catch(() => null);
+    if (request !== usageRequest || days !== S.usageDays) return;
     box.classList.remove("refreshing");
     if (!r?.ok) {
-      if (cached) { toast(`用量刷新失败：${r?.error || "未知错误"}`, "err"); renderUsage(S.usageCache.get(S.usageDays)); }
+      if (cached) { toast(`用量刷新失败：${r?.error || "未知错误"}`, "err"); renderUsage(S.usageCache.get(days)); }
       else box.innerHTML = `<div class="set-soon">统计失败：${esc(r?.error || "未知错误")}</div>`;
       return;
     }
-    S.usageCache.set(S.usageDays, r.data);
+    S.usageCache.set(days, r.data);
     renderUsage(r.data);
   }
 

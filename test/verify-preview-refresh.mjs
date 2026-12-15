@@ -12,7 +12,8 @@ const context = vm.createContext({
   document: {querySelector:()=>({getURL:()=>context.currentURL || 'http://127.0.0.1:5173/path', reloadIgnoringCache(){reloads++;}})},
   setPreview: (...args)=>files.push(args),
 });
-vm.runInContext(source.slice(source.indexOf('function refreshCompletedPreview('), source.indexOf('const portKey =')), context);
+const start = source.indexOf('function refreshCompletedPreview(');
+vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
 const dispatch = (type, serverId='hk', sessionId='background')=>context.refreshCompletedPreview({event:{type},serverId,sessionId});
 dispatch('agent_end'); dispatch('tool_execution_end'); dispatch('agent_settled','us');
 assert.equal(reloads,0);

@@ -28,7 +28,7 @@ export function inferPkgTypes(p) {
   return types;
 }
 
-export function registerPackageIpc({ handle, app, bridge, store, limits }) {
+export function registerPackageIpc({ handle, app, bridge, store, limits, reloadPackages }) {
   const piHome = () => path.join(app.getPath("home"), ".pi", "agent");
   const readPiSettings = () => {
     try { return JSON.parse(fs.readFileSync(path.join(piHome(), "settings.json"), "utf8")); } catch { return {}; }
@@ -43,8 +43,11 @@ export function registerPackageIpc({ handle, app, bridge, store, limits }) {
     timeout: limits.PKG_TIMEOUT,
   });
 
-  handle("halo:pkg-builtin", () => listBuiltinSkills(store.data));
-  handle("halo:pkg-builtin-toggle", ({ name, enabled }) => setBuiltinSkillEnabled(store, name, enabled));
+  const withPending = items => items.map(item => ({
+    ...item, pending: bridge?.builtinSkillPending?.(item.name, item.enabled),
+  }));
+  handle("halo:pkg-builtin", () => withPending(listBuiltinSkills(store.data)));
+  handle("halo:pkg-builtin-toggle", ({ name, enabled }) => withPending(setBuiltinSkillEnabled(store, name, enabled)));
   handle("halo:pkg-search", async ({ query = "", from = 0, size = 20, type = "" } = {}) => {
     const t = ["extension", "skill", "theme", "prompt"].includes(String(type)) ? String(type) : "";
     const category = "keywords:pi-package" + (t ? "," + t : "");
@@ -64,7 +67,7 @@ export function registerPackageIpc({ handle, app, bridge, store, limits }) {
         types: p.types?.length ? p.types : inferPkgTypes(p),
       };
     });
-    return { total: j.total || items.length, items };
+    return { total: j.total || items.length, items, source: 'source' in j && j.source === 'npm' ? 'npm' : 'pi' };
   });
 
   /* 已安装列表 + 版本检测（本地 version vs registry latest → 待更新标记） */
@@ -154,8 +157,5 @@ export function registerPackageIpc({ handle, app, bridge, store, limits }) {
     writePiSettings(st);
     return true;
   });
-  handle("halo:pkg-reload", async () => {
-    await bridge.start(bridge.cwd);
-    return true;
-  });
+  handle("halo:pkg-reload", reloadPackages);
 }

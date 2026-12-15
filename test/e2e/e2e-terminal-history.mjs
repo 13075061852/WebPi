@@ -1,6 +1,6 @@
 // Run with Electron. Isolated local ConPTY + shipped renderer/xterm; no app
 // profile, accounts, network requests or inference are involved.
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +26,11 @@ app.whenReady().then(async () => {
   const exceptions = [], raw = [];
   win.webContents.on('console-message', event => { if (event.level === 'error') { exceptions.push(event.message); console.error(event.message); } });
   const publish = (channel, data) => { if (data.data) raw.push(data.data); if (!win.isDestroyed()) win.webContents.send(channel, data); };
-  let memory = new TerminalMemory(path.join(directory, 'memory'));
+  const codec = {
+    seal: text => safeStorage.encryptString(text).toString('base64'),
+    unseal: data => safeStorage.decryptString(Buffer.from(data, 'base64')),
+  };
+  let memory = new TerminalMemory(path.join(directory, 'memory'), codec);
   let pool = new TerminalPool(publish, memory);
   for (const [name, action] of Object.entries({
     ptyStart: data => pool.start({ ...data, cwd: directory }), ptyWrite: data => pool.write(data),
@@ -100,7 +104,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(shot, (await win.webContents.capturePage()).toPNG());
     console.log(`PASS split reset/scrollback erase, alternate screen, 6000 lines, hide/reopen; ${shot}`);
     await pool.dispose();
-    memory = new TerminalMemory(path.join(directory, 'memory'));
+    memory = new TerminalMemory(path.join(directory, 'memory'), codec);
     pool = new TerminalPool(publish, memory);
     await win.reload();
     await until("typeof initTerminals==='function'", 'reloaded renderer');

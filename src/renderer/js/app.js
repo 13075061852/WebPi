@@ -4,7 +4,9 @@ import { createThemeMotion } from './theme-motion.mjs';
 import { fileIconFor } from './file-icons.mjs';
 import { formatFileSize } from './file-size.mjs';
 import { createSessionPreviewState } from './session-preview-state.mjs';
+import { createComposerDrafts } from './composer-drafts.mjs';
 import { syncConversationSelection } from './conversation-selection.mjs';
+import { mountConversationList } from './conversation-list.mjs';
 import { createConversationMotion } from './conversation-motion.mjs';
 import { resolvePreviewPath } from './preview-path.mjs';
 import { mountPDFPreview } from './pdf-preview.mjs';
@@ -38,13 +40,16 @@ import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
 import { mountVideoProgress } from './video-progress.mjs';
 import { starterPrompts } from './starter-prompts.mjs';
-import { portKey as serverPortKey, createServerUI } from './server-ui.mjs';
+import { createServerUI } from './server-ui.mjs';
 import { formatQuotaShort, createQuotaUI } from './quota-ui.mjs';
 import { FOLDER_IC, createFileTree } from './file-tree.mjs';
 import { createAuthModal } from './auth-modal.mjs';
+import { createPackagePanel, createPackageState } from './package-panel.mjs';
 import { createSettingsModels } from './settings-models.mjs';
+import { createBuiltinPanel } from './builtin-panel.mjs';
+import { matchesSkillQuery } from '../../shared/builtin-skill-info.mjs';
 import { createUsagePanel } from './usage-panel.mjs';
-import { WORKSPACE_CATEGORIES, buildWorkspaceSwitcherData, resolveSwitcherSelection } from './workspace-switcher.mjs';
+import { createWorkspaceMenu } from './workspace-menu.mjs';
 import { collectConversationImages } from './image-gallery.mjs';
 /* ============================================================
    Pi Halo — app orchestration (v2, hardened)
@@ -54,8 +59,10 @@ import { collectConversationImages } from './image-gallery.mjs';
    - assistant message carries stopReason / errorMessage
    - agent_end carries willRetry; retry loop ends with agent_settled
    ============================================================ */
-const $ = (s, el = document) => el.querySelector(s);
-const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+/** @template {string} K @param {K} s @param {ParentNode} [el] */
+const $ = (s, el = document) => /** @type {AppElements[K]} */ (el.querySelector(s));
+/** @template {string} K @param {K} s @param {ParentNode} [el] */
+const $$ = (s, el = document) => /** @type {AppElements[K][]} */ ([...el.querySelectorAll(s)]);
 initTooltips();
 const fileEditor = createFileEditor({ api: window.halo, body: $('#pvBody'), status: $('#fileEditStatus'),
   notify: (...args) => toast(...args) });
@@ -80,7 +87,7 @@ const IMG_DOWNSCALE = { maxBytes: 400 * 1024, maxEdge: 1600, quality: 0.85 }; //
 // 预览帧触摸脚本回报滚动位置（仅接受当前活动预览 iframe 的消息）
 window.addEventListener("message", (e) => {
   const frame = document.querySelector("#pvBody iframe");
-  if (!frame || e.source !== frame.contentWindow) return;
+  if (!(frame instanceof HTMLIFrameElement) || e.source !== frame.contentWindow) return;
   const d = e.data;
   if (!d || typeof d !== "object") return;
   if (d.__haloScroll) window.__haloTouchState = d.__haloScroll;
@@ -105,7 +112,6 @@ const S = {
   thinking: null,
   toolCards: new Map(),       // toolCallId -> {card, outEl, descEl, path, startedAt, toolName}
   queued: { steering: [], followUp: [], steeringAttachments: [], followUpAttachments: [] },
-  pkgQuery: "", pkgType: "all", pkgPage: 1, pkgItems: [], pkgTotal: 0, pkgLoaded: false, pkgInstalledList: [],
   previewMode: "render", // 预览模式：render（渲染页面）| source（源代码）
   sessions: [],
   renderQueued: false,
@@ -123,6 +129,10 @@ const S = {
   sessionSwitchSeq: 0,        // 丢弃快速切换产生的过期恢复结果
   switchingSession: false,   // 切换期间由历史快照接管，避免旧会话事件串入新视图
 };
+const composerDrafts = createComposerDrafts({
+  input: $("#input"), state: S,
+  render() { renderAttachments(); autoGrow(); },
+});
 
 /* ---------- theme: 黑 / 白 ---------- */
 function applyTheme(t, { persist = true } = {}) {
@@ -192,7 +202,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!S.state?.ready || reply.data?.ready) applyState(reply.data);
   }).catch(reportWorkspaceFailure);
   // 对齐分割线：sidebar 登录区顶线与预览区下方设备切换条顶线在同一水平线
-  const devicesBar = document.querySelector(".pv-devices"), modelCard = $("#modelCard");
+  const devicesBar = $(".pv-devices"), modelCard = $("#modelCard");
   if (devicesBar && modelCard && window.ResizeObserver) {
     const syncFoot = () => { modelCard.style.minHeight = devicesBar.offsetHeight + "px"; };
     new ResizeObserver(syncFoot).observe(devicesBar);
@@ -232,19 +242,6 @@ function restoreInitialWorkspace() {
   return initialWorkspacePromise;
 }
 
-async function refreshAll() {
-  const st = await window.halo.getState();
-  applyState(st?.data || st);
-  loadProjects();
-  await Promise.all([loadSessions(), loadResources()]);
-  // 等核心 ready 后再恢复工作区（bridge 未就绪时 openSession 会被忽略）
-  if ((st?.data || st)?.ready) {
-    await restoreWorkspace();
-    // 无论是否走了恢复分支，都按当前 cwd 强刷一次文件树（冷启动时没人加载过它）
-    await loadTree(true);
-  } else S.pendingRestore = true;
-}
-
 /* ============================================================
    state application
    ============================================================ */
@@ -280,8 +277,9 @@ window.__haloOpenWebsite = async (sessionId, value) => {
   return { opened: S.state?.sessionId === sessionId && previewService?.kind === 'website' && previewService.url === websiteURL(value) };
 };
 document.addEventListener('click', event => {
+  if (!(event.target instanceof Element)) return;
   const link = event.target.closest('.md a[href], .md-view a[href]');
-  if (!link) return;
+  if (!(link instanceof HTMLAnchorElement)) return;
   const href = link.getAttribute('href') || '';
   if (href.startsWith('halo-preview://local/')) {
     event.preventDefault();
@@ -314,21 +312,21 @@ function currentPreviewContext() {
   if (!previewService) return null;
   const context = {...previewService, device:currentPreviewDevice()};
   try {
-    const guest = document.querySelector('#pvBody webview');
+    const guest = /** @type {AppWebview} */ (document.querySelector('#pvBody webview'));
     if (guest) {context.url=guest.getURL(); context.title=guest.getTitle(); context.guestId=guest.getWebContentsId();}
   } catch { /* Navigation may still be loading. */ }
   return context;
 }
 // Host-owned bridge: preview pages cannot provide targets or execute host code.
 window.__haloPreviewTarget = () => {
-  const element = document.querySelector('#pvBody webview, #pvBody iframe');
+  const element = /** @type {AppWebview | HTMLIFrameElement} */ (document.querySelector('#pvBody webview, #pvBody iframe'));
   if (!element) return null;
   const r = element.getBoundingClientRect();
   const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
   const visible = r.width > 5 && r.height > 5 && r.x >= 0 && r.y >= 0
     && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1 && top === element;
   let guestId = null, url = element.src;
-  if (element.tagName === 'WEBVIEW') {
+  if (!(element instanceof HTMLIFrameElement)) {
     try { guestId = element.getWebContentsId(); url = element.getURL(); } catch { return null; }
   }
   return {sessionId:S.state?.sessionId, visible, guestId, url,
@@ -349,7 +347,7 @@ function refreshCompletedPreview({event, sessionId, serverId}) {
   if (previewService) {
     const remoteServer = serverId && serverId === previewService.serverId;
     if (!remoteServer || S.switchingSession) return;
-    const guest = document.querySelector('#pvBody webview');
+    const guest = /** @type {AppWebview} */ (document.querySelector('#pvBody webview'));
     if (!guest) return;
     try {
       guest.reloadIgnoringCache();
@@ -361,7 +359,6 @@ function refreshCompletedPreview({event, sessionId, serverId}) {
     void setPreview(S.previewFile, true, { reveal: false });
   }
 }
-const portKey = serverPortKey;
 const {
   updatePortSelection,
   refreshServers,
@@ -370,13 +367,12 @@ const {
   closeServerMenus,
   initServerUI,
 } = createServerUI({
-  portKey,
   $, $$, S, esc, toast, openModal, closeModal, fileEditor,
   normPath: (p) => normPath(p),
   previewUsesTouch: (...args) => previewUsesTouch(...args),
   sessionNotDeleted: (session) => sessionNotDeleted(session),
   ensurePreviewWidth, setPreviewCollapsed, addConversationFold, applyState,
-  restoreHistory, loadSessions, removeWorkspaceItem, setConversationWaiting,
+  restoreHistory, loadSessions, loadResources, removeWorkspaceItem, setConversationWaiting,
   clearChat, loadQuota, finishSessionSwitch, openSession, requestDeleteSession,
   conversationActions, syncSessionDeleteControls,
   onServersRefreshed: (conversations = [], items = []) => {
@@ -414,46 +410,27 @@ function resolveWorkspaceInfo(st = S.state) {
   return { name: st.projectName || folder, folder, kind: "project" };
 }
 
-const WS_CATEGORY_ICONS = {
-  project: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
-  server: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>',
-  repo: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="6" r="2"/><path d="M6 7v10M18 8v2a5 5 0 0 1-5 5H6"/></svg>',
-};
-
-const WS_EMPTY_LABELS = {
-  project: "暂无项目",
-  server: "暂无服务器",
-  repo: "暂无本地仓库",
-};
-
-let chatSessionMenuCloseTimer = null;
-let chatMenuState = { category: null, targetKey: null };
-
-function positionChatSessionMenu() {
-  const menu = $("#chatSessionMenu");
-  if (!menu || menu.hidden) return;
-  menu.style.left = "";
-  const rect = menu.getBoundingClientRect();
-  const overflow = rect.right - (window.innerWidth - 12);
-  if (overflow > 0) {
-    menu.style.left = `${-Math.min(overflow, Math.max(0, rect.left - 12))}px`;
-  }
-}
-
-function closeChatSessionMenu(immediate = false) {
-  clearTimeout(chatSessionMenuCloseTimer);
-  const hide = () => {
-    const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
-    if (menu) {
-      menu.hidden = true;
-      menu.style.left = "";
-    }
-    btn?.setAttribute("aria-expanded", "false");
-    wrap?.classList.remove("is-open");
-  };
-  if (immediate) hide();
-  else chatSessionMenuCloseTimer = setTimeout(hide, 160);
-}
+const { renderChatSessionMenu, closeChatSessionMenu } = createWorkspaceMenu({
+  $, startNewInTarget, enterTargetWorkspace, refreshServers,
+  getContext: () => ({
+    state: S.state, sessions: S.sessions, projectRows, repoProjects, serverItems,
+    serverConversations, normPath, sessionNotDeleted,
+  }),
+  refreshRepositories: () => gitRepositoriesUI?.loadLocal?.(),
+  refresh() {
+    void refreshServers();
+    void gitRepositoriesUI?.loadLocal?.();
+    // loadSessions already requests the project index.
+    if (S.state?.serverId) void loadProjects();
+    else void loadSessions();
+  },
+  async onSelect(target, session) {
+    if (target.category === 'server') browsingServerId = target.id;
+    await openSession(session.file);
+    if (target.category === 'server') void refreshServers();
+    else void loadProjects();
+  },
+});
 
 async function startNewInTarget(target) {
   closeChatSessionMenu(true);
@@ -501,269 +478,6 @@ async function enterTargetWorkspace(target) {
   }
 }
 
-function renderChatSessionMenu() {
-  const menu = $("#chatSessionMenu");
-  if (!menu) return;
-  const st = S.state;
-  const data = buildWorkspaceSwitcherData({
-    state: st,
-    projectRows,
-    repoProjects,
-    serverItems,
-    serverConversations,
-    sessions: S.sessions || [],
-    normPath,
-    sessionNotDeleted,
-  });
-  const { category, items, selectedTarget, sessions } = resolveSwitcherSelection({
-    data,
-    category: chatMenuState.category,
-    targetKey: chatMenuState.targetKey,
-  });
-  chatMenuState = { category, targetKey: selectedTarget?.key || null };
-
-  const curFile = normPath(st?.sessionFile || "");
-  menu.replaceChildren();
-
-  // 第一层：分类切换（项目 / 服务器 / 仓库）
-  const tabs = document.createElement("div");
-  tabs.className = "chat-ws-tabs";
-  tabs.setAttribute("role", "tablist");
-  tabs.setAttribute("aria-label", "工作区分类");
-  for (const cat of WORKSPACE_CATEGORIES) {
-    const count = data.categories[cat.id]?.length || 0;
-    const tab = document.createElement("button");
-    tab.type = "button";
-    tab.className = "chat-ws-tab" + (cat.id === category ? " is-active" : "");
-    tab.setAttribute("role", "tab");
-    tab.setAttribute("aria-selected", String(cat.id === category));
-    tab.dataset.category = cat.id;
-    tab.innerHTML = WS_CATEGORY_ICONS[cat.id] || "";
-    const labelEl = document.createElement("span");
-    labelEl.textContent = cat.label;
-    tab.append(labelEl);
-    if (count > 0) {
-      const countEl = document.createElement("span");
-      countEl.className = "chat-ws-tab-count";
-      countEl.textContent = String(count);
-      tab.append(countEl);
-    }
-    tab.addEventListener("click", () => {
-      chatMenuState = { category: cat.id, targetKey: null };
-      renderChatSessionMenu();
-      if (cat.id === "repo" && !repoProjects.length) void gitRepositoriesUI?.loadLocal?.();
-      if (cat.id === "server" && !serverItems.length) void refreshServers();
-    });
-    tabs.append(tab);
-  }
-  menu.append(tabs);
-
-  // 第二层 + 第三层分栏
-  const columns = document.createElement("div");
-  columns.className = "chat-ws-columns";
-
-  // 第二层：当前分类下的工作区列表
-  const targetsCol = document.createElement("div");
-  targetsCol.className = "chat-ws-targets";
-  targetsCol.setAttribute("role", "listbox");
-  targetsCol.setAttribute("aria-label", "选择工作区");
-  if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "chat-ws-targets-empty";
-    empty.textContent = WS_EMPTY_LABELS[category] || "暂无内容";
-    targetsCol.append(empty);
-  } else {
-    for (const item of items) {
-      const selected = selectedTarget?.key === item.key;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "chat-ws-target"
-        + (selected ? " is-selected" : "")
-        + (item.active ? " is-current" : "")
-        + (item.missing ? " is-missing" : "");
-      btn.setAttribute("role", "option");
-      btn.setAttribute("aria-selected", String(selected));
-      btn.dataset.targetKey = item.key;
-      btn.title = `${item.subtitle || item.name}\n双击直接进入此工作区`;
-
-      const iconWrap = document.createElement("span");
-      iconWrap.className = "chat-ws-target-icon";
-      iconWrap.setAttribute("aria-hidden", "true");
-      if (item.category === "server") {
-        const dot = document.createElement("i");
-        dot.className = "chat-ws-server-dot" + (item.connected ? " is-online" : "");
-        iconWrap.append(dot);
-      } else {
-        iconWrap.innerHTML = WS_CATEGORY_ICONS[item.category] || "";
-      }
-
-      const nameEl = document.createElement("span");
-      nameEl.className = "chat-ws-target-name";
-      nameEl.textContent = item.name;
-      btn.append(iconWrap, nameEl);
-
-      if (item.active) {
-        const curDot = document.createElement("i");
-        curDot.className = "chat-ws-target-current";
-        curDot.title = "当前工作区";
-        curDot.setAttribute("aria-hidden", "true");
-        btn.append(curDot);
-      }
-
-      if (item.missing || item.sessions.length > 0) {
-        const badge = document.createElement("span");
-        badge.className = "chat-ws-target-count";
-        badge.textContent = item.missing ? "缺失" : String(item.sessions.length);
-        btn.append(badge);
-      }
-
-      const arrow = document.createElement("span");
-      arrow.className = "chat-ws-target-arrow";
-      arrow.setAttribute("aria-hidden", "true");
-      arrow.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m6 4 4 4-4 4"/></svg>';
-      btn.append(arrow);
-
-      btn.addEventListener("click", () => {
-        chatMenuState.targetKey = item.key;
-        renderChatSessionMenu();
-      });
-      btn.addEventListener("dblclick", () => void enterTargetWorkspace(item));
-      targetsCol.append(btn);
-    }
-  }
-  columns.append(targetsCol);
-
-  // 第三层：所选工作区下的对话/文件列表
-  const sessionsCol = document.createElement("div");
-  sessionsCol.className = "chat-ws-sessions";
-
-  const head = document.createElement("div");
-  head.className = "chat-session-menu-head";
-  const pathText = document.createElement("span");
-  pathText.className = "chat-session-menu-path";
-  pathText.textContent = selectedTarget ? selectedTarget.subtitle : (WS_EMPTY_LABELS[category] || "");
-  pathText.title = pathText.textContent;
-  head.append(pathText);
-
-  const actions = document.createElement("span");
-  actions.className = "chat-session-menu-actions";
-  if (selectedTarget) {
-    const count = document.createElement("span");
-    count.className = "chat-session-menu-count";
-    count.textContent = `${sessions.length} 条`;
-    actions.append(count);
-
-    if (!selectedTarget.missing) {
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "chat-session-new-btn";
-      addBtn.title = `在「${selectedTarget.name}」新建对话`;
-      addBtn.setAttribute("aria-label", addBtn.title);
-      addBtn.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg>';
-      addBtn.addEventListener("click", () => void startNewInTarget(selectedTarget));
-      actions.append(addBtn);
-    }
-  }
-  head.append(actions);
-  sessionsCol.append(head);
-
-  if (!selectedTarget) {
-    const empty = document.createElement("div");
-    empty.className = "chat-session-empty";
-    empty.textContent = category === "server"
-      ? "可在左侧「服务器」中添加并连接主机"
-      : category === "repo"
-        ? "可在左侧「仓库」中克隆或新建本地仓库"
-        : "可在左侧「项目」中点击「＋ 添加」导入文件夹";
-    sessionsCol.append(empty);
-  } else if (!sessions.length) {
-    const empty = document.createElement("div");
-    empty.className = "chat-session-empty";
-    if (selectedTarget.missing) {
-      empty.textContent = "原目录不存在，可能已被移动或删除";
-    } else {
-      const label = document.createElement("span");
-      label.textContent = "暂无对话";
-      const startBtn = document.createElement("button");
-      startBtn.type = "button";
-      startBtn.className = "mini-btn";
-      startBtn.textContent = selectedTarget.category === "server" && !selectedTarget.connected
-        ? "连接并进入"
-        : "新建对话";
-      startBtn.addEventListener("click", () => void startNewInTarget(selectedTarget));
-      empty.append(label, startBtn);
-    }
-    sessionsCol.append(empty);
-  } else {
-    const list = document.createElement("div");
-    list.className = "chat-session-menu-list";
-    for (const session of sessions) {
-      const active = curFile && normPath(session.file) === curFile;
-      const item = document.createElement("button");
-      item.type = "button";
-      item.role = "menuitem";
-      item.className = "chat-session-item" + (active ? " is-active" : "");
-      item.dataset.conversationFile = session.file || "";
-      const label = session.name || "新会话";
-      item.title = session.running ? `${label} · 正在执行` : label;
-
-      const status = document.createElement("span");
-      status.className = "chat-session-item-status";
-      status.setAttribute("aria-hidden", "true");
-      if (session.running) {
-        const spin = document.createElement("i");
-        spin.className = "conversation-spinner";
-        status.append(spin);
-      } else if (active) {
-        status.innerHTML = '<svg viewBox="0 0 16 16" class="ic"><path d="m3.5 8.5 3 3 6-6.5"/></svg>';
-      }
-
-      const text = document.createElement("span");
-      text.className = "chat-session-item-name";
-      text.textContent = label;
-      item.append(status, text);
-
-      item.addEventListener("click", async () => {
-        closeChatSessionMenu(true);
-        if (active) return;
-        if (selectedTarget.category === "server") {
-          browsingServerId = selectedTarget.id;
-          await openSession(session.file);
-          void refreshServers();
-        } else {
-          await openSession(session.file);
-          void loadProjects();
-        }
-      });
-      list.append(item);
-    }
-    sessionsCol.append(list);
-  }
-
-  columns.append(sessionsCol);
-  menu.append(columns);
-  if (!menu.hidden) positionChatSessionMenu();
-}
-
-let lastChatMenuRefresh = 0;
-function openChatSessionMenu() {
-  clearTimeout(chatSessionMenuCloseTimer);
-  const menu = $("#chatSessionMenu"), btn = $("#chatWorkspace"), wrap = $("#chatWorkspaceWrap");
-  const wasHidden = !menu || menu.hidden;
-  if (wasHidden) chatMenuState = { category: null, targetKey: null };
-  if (menu) menu.hidden = false;
-  btn?.setAttribute("aria-expanded", "true");
-  wrap?.classList.add("is-open");
-  renderChatSessionMenu();
-  if (Date.now() - lastChatMenuRefresh > 2000) {
-    lastChatMenuRefresh = Date.now();
-    void loadProjects();
-    void refreshServers();
-    void gitRepositoriesUI?.loadLocal?.();
-    if (!S.state?.serverId) void loadSessions();
-  }
-}
-
 function syncWorkspaceLabel(st = S.state) {
   const { name, kind } = resolveWorkspaceInfo(st);
   if (!name) return;
@@ -791,6 +505,7 @@ function syncWorkspaceLabel(st = S.state) {
 function applyState(st) {
   document.documentElement.dataset.projectCwd = st?.cwd || "";
   if (!st) return;
+  composerDrafts.activate(st);
   const previewState = sessionPreviewState.activate(st);
   if (previewState) resetPreview();
   S.state = st;
@@ -809,8 +524,9 @@ function applyState(st) {
   if (st.ready) saveWorkspace();
   syncWorkspaceLabel(st);
   const m = st.model;
-  $("#modelChipName").textContent = m ? m.name : "模型";
-  $("#btnModel").title = m ? m.name : "选择模型";
+  const modelName = m?.name && m.name !== "unknown" ? m.name : "";
+  $("#modelChipName").textContent = modelName || (st.ready ? "配置模型" : "模型");
+  $("#btnModel").title = modelName || "选择模型或添加账户";
 
   const tl = st.thinkingLevel || "off";
 
@@ -818,7 +534,7 @@ function applyState(st) {
 
   renderStats(st.usage);
   for (const label of $$('.turn-cost')) {
-    const cost = label.closest('.turn')?.__turnCost;
+    const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
     if (cost) { const value = cost.format(st.billingFx, S.models); label.textContent = value.text; label.title = value.title; }
   }
 
@@ -919,13 +635,13 @@ function setStreamingUI(v) {
 function wirePi() {
   // lightweight diagnostics: real-link event tracing (visible via CDP)
   window.__piDebug = { count: 0, types: [], ignored: 0 };
-  window.halo.onPiEvent(({ sessionId, serverId, cwd, event, seq }) => {
+  window.halo.onPiEvent(({ sessionId, serverId, event, seq }) => {
     try {
       window.__piDebug.count++;
       window.__piDebug.types.push(event?.type);
       if (window.__piDebug.types.length > 200) window.__piDebug.types.shift();
     } catch {}
-    refreshCompletedPreview({event, sessionId, serverId, cwd});
+    refreshCompletedPreview({event, sessionId, serverId});
     handlePiEvent(event, sessionId, seq);
   });
   // debug/test hook: inject synthetic events without the main process
@@ -1077,7 +793,7 @@ async function refreshState() {
  * 按时间顺序连排向下。 */
 function ensureTurn() {
   if (S.turn) return S.turn;
-  const wrap = document.createElement("div");
+  const wrap = /** @type {AppTurn} */ (document.createElement("div"));
   wrap.className = "turn";
   wrap.__texts = []; // 本轮各段原始文本
   wrap.__startedAt = Date.now();
@@ -1291,6 +1007,7 @@ async function showTurnArtifacts(turn) {
     button.onclick=async()=>{
       try { await setPreview(file,true); saveWorkspace(); } catch(error){toast(error.message,'err');}
     };
+    /** @type {HTMLElement} */
     let entry = button;
     {
       const image = /\.(png|jpe?g|webp|gif|bmp)$/i.test(file);
@@ -2055,15 +1772,22 @@ function renderQueue() {
     const edit = button.classList.contains('queue-edit');
     const kind = button.dataset.kind;
     try {
-      const result = await window.halo.removeQueued({ sessionId, kind, index: Number(button.dataset.index), queue: queues[kind], revision, edit });
-      if (!result?.ok) throw new Error(result?.error || '无法撤回等待消息');
-      if (edit && result.data?.queuedDraft) {
-        const draft = result.data.queuedDraft, input = $('#input');
-        input.value = [input.value, draft.text].filter(Boolean).join('\n');
-        S.images.push(...draft.images);
-        renderAttachments(); autoGrow(); input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      }
+      if (kind !== 'steering' && kind !== 'followUp') throw Error('队列类型无效');
+      if (S.switchingSession || S.state?.sessionId !== sessionId) throw Error('会话正在切换，请稍后再试');
+      const remove = async owner => {
+        const result = await window.halo.removeQueued({ sessionId, kind, index: Number(button.dataset.index), queue: queues[kind], revision, edit });
+        if (!result?.ok) throw new Error(result?.error || '无法撤回等待消息');
+        const draft = result.data?.queuedDraft;
+        if (!owner || !draft) return;
+        composerDrafts.edit(owner, target => {
+          target.text = [target.text, draft.text].filter(Boolean).join('\n');
+          target.images.push(...draft.images);
+          target.start = target.end = target.text.length;
+        });
+        if (composerDrafts.visible(owner)) $('#input').focus();
+      };
+      if (edit) await composerDrafts.prepare(remove);
+      else await remove();
     } catch (error) {
       toast(error.message || '无法撤回等待消息', 'err');
       actions.forEach(action => { action.disabled = false; });
@@ -2074,6 +1798,7 @@ function renderQueue() {
 /* ============================================================
    user input / sending
    ============================================================ */
+/** @param {AppImage} i @returns {AppPiImage} */
 const toPiImage = (i) => ({
   // pi SDK 的规范图片形状是扁平的 {type, mimeType, data}（与 CLI 附件一致）。
   // 千万不能用 {source:{mediaType,data}} 嵌套形状 —— 适配器读 item.mimeType 会拿到 undefined。
@@ -2126,7 +1851,10 @@ function updateCommandSuggestions(query) {
   const commands = [...builtins, ...(S.resources.commands || []), ...(S.resources.prompts || []), ...(S.resources.skills || []).map(s => ({...s,name:'skill:' + s.name}))];
   const unique = new Map();
   for (const c of commands) if (c.name && !unique.has(c.name)) unique.set(c.name,c);
-  mentionItems = [...unique.values()].filter(c => c.name.toLowerCase().includes(query.toLowerCase())).map(c => ({...c,command:true}));
+  mentionItems = [...unique.values()].filter(c =>
+    c.name.toLowerCase().includes(query.toLowerCase()) ||
+    (c.name.startsWith('skill:') && matchesSkillQuery({ name: c.name.slice(6), description: c.description }, query))
+  ).map(c => ({...c,command:true}));
   mentionIndex = 0;
   $('.mention-heading').textContent = '系统与插件指令';
   const options = $('#mentionOptions'); options.replaceChildren();
@@ -2189,7 +1917,7 @@ async function compactConversation(instructions) {
   const status = document.createElement('pre'); status.textContent = '正在生成上下文摘要，请稍候…';
   note.append(status); $('#messages').append(note); scrollDown();
   try {
-    const reply = await window.halo.compact(instructions);
+    const reply = await window.halo.compact(instructions, sessionId);
     if (!reply?.ok || reply.data?.ok === false) throw Error(reply?.error || reply.data?.error || '压缩失败');
     const result = reply.data || {};
     status.textContent = '上下文压缩完成' + (Number.isFinite(result.tokensBefore) && Number.isFinite(result.estimatedTokensAfter)
@@ -2218,6 +1946,7 @@ async function compactConversation(instructions) {
 async function send() {
   const input = $("#input");
   const text = input.value.trim();
+  if (composerDrafts.current().preparing) return toast("正在准备消息，请稍候再发送", "");
   if (!text && S.images.length === 0 && S.files.length === 0) return;
   if (S.switchingSession) return toast("正在切换会话，请稍候再发送", "");
   const queued = S.streaming || compactingSessions.has(S.state?.sessionId) || S.state?.isCompacting;
@@ -2242,36 +1971,25 @@ async function send() {
 
   // Accepted user messages are rendered only by message_start, including queued
   // messages. Do not deduplicate by text: identical consecutive prompts are valid.
-  const focus = { seq: S.sessionSwitchSeq, sessionId: S.state.sessionId, cwd: S.state.cwd };
-  const sentImages = S.images.slice();
-  const sentFiles = S.files.slice();
-  const messageText = [text, ...sentFiles.map(file => `@"${file.path.replace(/\\/g, "/")}"`)].filter(Boolean).join("\n");
-  S.images = [];
-  S.files = [];
-  renderAttachments();
-  input.value = "";
-  autoGrow();
-  const clearedRevision = S.composerRevision;
+  const focus = { seq: S.sessionSwitchSeq, sessionId: S.state.sessionId, serverId: S.state.serverId, cwd: S.state.cwd };
+  if (!focus.sessionId) return toast("会话尚未就绪，请稍候再发送", "err");
+  const sent = composerDrafts.take();
+  const sentImages = sent.images;
 
   try {
+    const messageText = [text, ...sent.files.map(file => `@"${file.path.replace(/\\/g, "/")}"`)].filter(Boolean).join("\n");
     const result = queued
       ? await window.halo.followUp(messageText,
-        sentImages.length ? { images: sentImages.map(toPiImage), names: sentImages.map((image) => image.name) } : undefined)
-      : await window.halo.prompt(messageText, { preview: currentPreviewContext(), ...(sentImages.length ? { images: sentImages.map(toPiImage) } : {}) });
+        sentImages.length ? { images: sentImages.map(toPiImage), names: sentImages.map((image) => image.name) } : undefined, focus.sessionId)
+      : await window.halo.prompt(messageText, { preview: currentPreviewContext(), ...(sentImages.length ? { images: sentImages.map(toPiImage) } : {}) }, focus.sessionId);
     if (result?.ok === false) throw new Error(result.error || "指令执行失败");
   } catch (e) {
     toast(`发送失败：${e?.message || e}`, "err");
-    // Restore only the untouched draft in the original view. State events remain
-    // authoritative for running tasks, including a task started in another view.
-    if (!S.switchingSession && focus.seq === S.sessionSwitchSeq && focus.sessionId === S.state?.sessionId &&
-        focus.cwd === S.state?.cwd && clearedRevision === S.composerRevision && !input.value && !S.images.length && !S.files.length) {
-      input.value = text;
-      S.images = sentImages;
-      S.files = sentFiles;
-      renderAttachments();
-      autoGrow();
-    }
-  }
+    // The old draft still owns the input until a switch actually takes effect.
+    // A failed switch must keep a rejection received while waiting for IPC.
+    sent.rollback((S.switchingSession || focus.seq === S.sessionSwitchSeq) && focus.serverId === S.state?.serverId &&
+      focus.sessionId === S.state?.sessionId && focus.cwd === S.state?.cwd);
+  } finally { sent.finish(); }
 }
 
 const pendingAttachmentSizes = new Map();
@@ -2336,7 +2054,10 @@ function renderUserMsg(text, images) {
 }
 
 function abort() {
-  window.halo.abort();
+  if (S.switchingSession || !S.state?.sessionId) return;
+  window.halo.abort(S.state.sessionId).then(result => {
+    if (!result?.ok) toast(result?.error || "中止失败", "err");
+  }).catch(error => toast(error.message || "中止失败", "err"));
   S.retrying = null;
   toast("已请求中止");
 }
@@ -2348,7 +2069,7 @@ async function restoreHistory(viewOverride) {
   // An explicit new-conversation action owns the empty view until it settles.
   if (S.newSessionPending) return;
   const switchSeq = S.sessionSwitchSeq;
-  const r = viewOverride ? { ok: true, data: viewOverride } : await window.halo.snapshotView();
+  const r = viewOverride ? { ok: true, data: viewOverride, error: undefined } : await window.halo.snapshotView();
   if (switchSeq !== S.sessionSwitchSeq) return;
   if (!r?.ok) throw new Error(r?.error || "无法恢复会话");
   const view = r.data;
@@ -2387,7 +2108,7 @@ async function restoreHistory(viewOverride) {
       if (rec) {
         const text = (m.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
         if (!m.isError) collectArtifactResult(S.turn, rec.toolName, text,
-          m.timestamp && rec.startedAt ? new Date(m.timestamp) - rec.startedAt : undefined, m.details);
+          m.timestamp && rec.startedAt ? timestamp - rec.startedAt : undefined, m.details);
         rec.out.dataset.has = "1";
         const diff = m.details?.diff || m.details?.patch;
         if (!m.isError && FILE_TOOLS.has(rec.toolName)) applyToolDiffStat(rec.card, diff, rec.toolName, rec.args);
@@ -2403,7 +2124,7 @@ async function restoreHistory(viewOverride) {
         rec.card.classList.remove("running");
         rec.card.classList.add(m.isError ? "error" : "done");
         if (m.timestamp && rec.startedAt) {
-          const secs = (new Date(m.timestamp) - rec.startedAt) / 1000;
+          const secs = (timestamp - rec.startedAt) / 1000;
           if (secs >= 0.5) rec.elapsedEl.textContent = (secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs));
         }
       }
@@ -2580,7 +2301,7 @@ async function loadSessions() {
     return;
   }
   list.innerHTML = "";
-  for (const s of S.sessions) {
+  mountConversationList(list, S.sessions, { scope: "sessions:" + normPath(cwd || ""), active: cur, render(s) {
     const item = document.createElement("div");
     item.className = "session-item";
     // 右侧正在显示的会话在左侧高亮标记，避免分不清当前处于哪个对话
@@ -2607,8 +2328,8 @@ async function loadSessions() {
     });
     item.append(main, del);
     syncSessionDeleteControls(s, item, del);
-    list.appendChild(item);
-  }
+    return item;
+  } });
 }
 
 // Keep confirmation/pending state by file, since background updates rebuild rows.
@@ -2623,7 +2344,8 @@ function syncSessionDeleteControls(session, item, del) {
   del.title = state?.pending ? "正在删除会话" : state ? "再次点击确认删除" : "删除会话";
 }
 function syncSessionDeleteRows(file) {
-  for (const button of document.querySelectorAll('[data-conversation-file]')) {
+  const buttons = /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-conversation-file]'));
+  for (const button of buttons) {
     if (normPath(button.dataset.conversationFile) !== normPath(file)) continue;
     const row = button.closest('.server-conversation-row, .session-item');
     if (!row) continue;
@@ -2661,6 +2383,7 @@ async function requestDeleteSession(s, item, del) {
     // Remove immediately, before restoring another conversation. Retain a
     // tombstone so older list replies cannot resurrect a deleted row.
     sessionDeletions.set(key, { deleted: true });
+    composerDrafts.forgetSession(s.file);
     S.sessions = S.sessions.filter(sessionNotDeleted);
     syncSessionDeleteRows(s.file);
     toast("会话已删除", "ok");
@@ -2684,7 +2407,7 @@ const normPath = (p) => String(p || "").replace(/\\/g, "/").replace(/\/$/, "").t
 
 /* ---- 工作区记忆：关闭时记住项目 + 当前会话，下次启动恢复到关闭时状态 ---- */
 function saveWorkspace() {
-  workspaceMemory.remember(S.state, document.querySelector('.nav-item.active')?.dataset.tab);
+  workspaceMemory.remember(S.state, document.querySelector('.nav-item.active')?.getAttribute('data-tab'));
 }
 async function restoreWorkspace() {
   const saved = workspaceMemory.initial();
@@ -2714,7 +2437,10 @@ async function restoreWorkspace() {
     }
   }
   await restoreHistory();
-  if (['chat', 'skills', 'git'].includes(saved.tab)) document.querySelector(`.nav-item[data-tab="${saved.tab}"]`)?.click();
+  if (['chat', 'skills', 'git'].includes(saved.tab)) {
+    const tab = /** @type {HTMLElement} */ (document.querySelector(`.nav-item[data-tab="${saved.tab}"]`));
+    tab?.click();
+  }
   workspaceMemory.finish();
   saveWorkspace();
 }
@@ -2741,7 +2467,7 @@ async function openSession(file) {
     await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
     // Sidebar/file refreshes must not keep conversation actions locked.
-    void Promise.all([loadSessions(), ...(projectChanged ? [loadTree(true), loadResources()] : [])]).catch(() => {});
+    void Promise.all([loadSessions(), loadResources(), ...(projectChanged ? [loadTree(true)] : [])]).catch(() => {});
   } catch (e) {
     if (seq === S.sessionSwitchSeq) toast(`打开失败：${e?.message || e}`, "err");
   } finally {
@@ -2775,7 +2501,7 @@ async function newSession(projectCwd) {
     if (r?.data) applyState(r.data);
     void loadQuota(S.state?.model?.provider, true);
     toast("新会话已开启", "ok");
-    void Promise.all([loadSessions(), ...(projectChanged ? [loadTree(true), loadResources()] : [])]).catch(() => {});
+    void Promise.all([loadSessions(), loadResources(), ...(projectChanged ? [loadTree(true)] : [])]).catch(() => {});
   } catch (e) {
     if (seq === S.sessionSwitchSeq) {
       messages.replaceChildren(...previousMessages);
@@ -2814,20 +2540,25 @@ function clearChat(preserveMessages = false) {
   setStreamingUI(false);
 }
 
+let resourceRequest = 0;
 async function loadResources() {
+  const request = ++resourceRequest;
+  const sessionId = S.state?.sessionId;
   const r = await window.halo.listResources();
+  if (request !== resourceRequest || sessionId !== S.state?.sessionId) return;
   S.resources = r?.data || { skills: [], prompts: [], extensions: [] };
+  if (!$("#mentionMenu").hidden && $("#input").value.startsWith('/')) updateMentions();
 }
 
 /* ---- models ---- */
 let modelsRefreshing = false;
 async function loadModels() {
-  const [r, dr] = await Promise.all([window.halo.listModels(), window.halo.defaultModelGet().catch(() => ({}))]);
+  const [r, dr] = await Promise.all([window.halo.listModels(), window.halo.defaultModelGet().catch(() => null)]);
   S.models = (r?.data || []).filter((m) => !m.error);
   S.defaultModel = dr?.data || "";
   renderModelList($("#modelSearch")?.value || "");
   for (const label of $$('.turn-cost')) {
-    const cost = label.closest('.turn')?.__turnCost;
+    const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
     if (cost) { const value = cost.format(S.state?.billingFx, S.models); label.textContent = value.text; label.title = value.title; }
   }
 }
@@ -2901,8 +2632,12 @@ function renderModelList(q) {
   const models = S.models.filter((m) =>
     !q || (m.name + m.id + m.provider).toLowerCase().includes(q.toLowerCase()));
   if (!models.length) {
-    list.innerHTML = `<div class="model-empty">${S.models.length ? "没有匹配的模型" :
-      "尚未发现可用模型<br>请先通过 pi 完成登录：<br><code style='font-family:var(--mono)'>~/.pi/agent/auth.json</code> 或环境变量 API Key</div>"}`;
+    list.innerHTML = S.models.length ? '<div class="model-empty">没有匹配的模型</div>' :
+      '<div class="model-empty">尚未发现可用模型。登录账户或添加 API Key 后即可选择模型。<p><button type="button" class="mini-btn accent">配置模型账户</button></p></div>';
+    list.querySelector("button")?.addEventListener("click", () => {
+      closeModal($("#modelModal"));
+      openAuthModal();
+    });
     return;
   }
   const groups = new Map();
@@ -2931,6 +2666,7 @@ function renderModelList(q) {
         </span>`;
       b.querySelector(".mi-def").addEventListener("click", async (e) => {
         e.stopPropagation();
+        if (!(e.currentTarget instanceof HTMLButtonElement)) return;
         const key = e.currentTarget.dataset.key; // await 前同步取值（await 后 currentTarget 为 null）
         const r = await window.halo.defaultModelSet(key);
         if (r?.ok) {
@@ -2960,6 +2696,24 @@ async function openFileExternally(file) {
   } catch (error) { toast("外部打开失败：" + (error?.message || error), "err"); }
 }
 
+function handleEscape(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
+  if (document.querySelector('select:open, .image-viewer[open]')) return;
+  const modal = $('.modal.show');
+  if (modal?.id === 'gitRepositoryDialog') return; // Native cancel keeps running operations visible.
+  const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+  if (modal) { consume(); closeModal(modal); return; }
+  if ($('.modal:not([hidden])')) return; // A closing animation still owns the keyboard.
+  if (!$('#chatSessionMenu').hidden) {
+    consume(); closeChatSessionMenu(true); $('#chatWorkspace').focus(); return;
+  }
+  if (!$('#previewAddressForm').hidden) {
+    consume(); closePreviewAddress(); $('#btnBrowser').focus(); return;
+  }
+  if (document.body.classList.contains('sb-drawer-open') || event.target?.closest?.('#termHost, #wsTree input')) return;
+  if (S.streaming && !S.switchingSession) { consume(); abort(); }
+}
+
 function wireUI() {
   const starterIcons = [...document.querySelectorAll('[data-starter-id] .starter-icon')].map(icon => icon.innerHTML);
   $('.welcome-prompts').innerHTML = starterPrompts.map((entry, index) => `<div class="starter-entry" data-starter-id="${esc(entry.id)}">
@@ -2969,10 +2723,10 @@ function wireUI() {
     </button>
     ${entry.sourceURL ? `<a class="starter-source" href="${esc(entry.sourceURL)}" title="${esc(entry.evidence || '')}" aria-label="查看${esc(entry.title)}的来源和验证范围">来源<span aria-hidden="true"> ↗</span></a>` : ''}
   </div>`).join('');
-  document.querySelectorAll('.starter-source').forEach(link => link.addEventListener('click', event => {
+  $$('.starter-source').forEach(link => link.addEventListener('click', event => {
     event.preventDefault(); void window.halo.openExternal(link.href);
   }));
-  document.querySelectorAll('[data-starter]').forEach(button => {
+  $$('[data-starter]').forEach(button => {
     button.addEventListener('click', () => {
       const input = $("#input");
       input.value = button.dataset.starter;
@@ -3021,55 +2775,41 @@ function wireUI() {
     if (b.dataset.pane === "proxy") void proxySettings?.refresh();
     if (b.dataset.pane === "video") void videoSettings?.refresh();
     if (b.dataset.pane === 'digital-human') void getDigitalHuman().openProfile();
-    if (b.dataset.pane === 'pkgs') { S.pkgLoaded = true; if (S.pkgType !== 'builtin') loadInstalled(); syncPkgTab(); }
+    if (b.dataset.pane === 'pkgs') packagePanel.open();
     if (b.dataset.pane === "login") void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   }));
   $("#usageRange").addEventListener("click", (e) => {
+    if (!(e.target instanceof Element)) return;
     const b = e.target.closest("[data-d]");
-    if (!b) return;
+    if (!(b instanceof HTMLElement)) return;
     $$("#usageRange .ptab").forEach((x) => x.classList.toggle("active", x === b));
     S.usageDays = Number(b.dataset.d) || 30;
     loadUsage(); // 有缓存立即渲染，无缓存才出占位符
   });
-  $("#pkgSearchInput").addEventListener("input", debounce(() => {
-    S.pkgQuery = $("#pkgSearchInput").value.trim();
-    if (S.pkgType === 'builtin') renderBuiltin();
-    else if (S.pkgType === "installed") renderInstalled(); // 已安装列表本地过滤
-    else loadMarket(1); // 搜索重回第一页
-  }, 350));
-  $("#pkgTabs").addEventListener("click", (e) => {
-    const b = e.target.closest(".ptab");
-    if (!b) return;
-    S.pkgType = b.dataset.t;
-    $$("#pkgTabs .ptab").forEach((x) => x.classList.toggle("active", x === b));
-    syncPkgTab();
-  });
-  $("#pkgPrev").addEventListener("click", () => loadMarket(Math.max(1, (S.pkgPage || 1) - 1)));
-  $("#pkgNext").addEventListener("click", () => loadMarket((S.pkgPage || 1) + 1));
-  $("#pkgUpdateAll").addEventListener("click", updateAllPkgs);
-  $("#pkgApply").addEventListener("click", applyPkgChanges);
-  $("#pkgInstalled").addEventListener("click", onInstalledClick);
-  $("#pkgMarket").addEventListener("click", onMarketClick);
-  $('#pkgBuiltin').addEventListener('click', onBuiltinClick);
+  packagePanel.wire();
   $("#authSearch").addEventListener("input", () => renderAuthRows());
   $("#authFilters").addEventListener("click", (e) => {
+    if (!(e.target instanceof Element)) return;
     const b = e.target.closest("[data-af]");
-    if (!b) return;
+    if (!(b instanceof HTMLElement)) return;
     setAuthFilter(b.dataset.af);
     document.querySelectorAll("#authFilters .af-chip").forEach((x) => x.classList.toggle("active", x === b));
     renderAuthRows();
   });
   $("#authList").addEventListener("click", onAuthListClick);
   $("#authList").addEventListener("dblclick", (e) => {
+    if (!(e.target instanceof Element)) return;
     const chip = e.target.closest("[data-acc-chip]");
     if (chip) beginAccountRename(chip);
   });
   $("#authList").addEventListener("keydown", (e) => {
+    if (!(e.target instanceof HTMLInputElement)) return;
     if (e.key === "Enter" && e.target.matches("[data-auth-prompt-input]")) window.halo.authRespond(e.target.value.trim());
     if (e.key === "Enter" && e.target.matches("[data-auth-input]")) saveApiKey(e.target.dataset.authInput);
   });
 
-  $("#modelSearch").addEventListener("input", (e) => renderModelList(e.target.value));
+  const modelSearch = $("#modelSearch");
+  modelSearch.addEventListener("input", () => renderModelList(modelSearch.value));
   $("#modelRefresh")?.addEventListener("click", () => void refreshModelsList({ force: true, silent: false }));
   $("#defModelRefresh")?.addEventListener("click", async () => {
     const btn = $("#defModelRefresh");
@@ -3099,6 +2839,7 @@ function wireUI() {
   };
   syncDigitalHumanEntry();
   $('#digitalHumanEntryToggle')?.addEventListener('change', event => {
+    if (!(event.currentTarget instanceof HTMLInputElement)) return;
     const visible = !!event.currentTarget.checked;
     try { localStorage.setItem(DIGITAL_HUMAN_VISIBLE_KEY, visible ? '1' : '0'); } catch {}
     syncDigitalHumanEntry(visible);
@@ -3111,31 +2852,11 @@ function wireUI() {
 
   // chat header
   $("#messages")?.addEventListener("click", (e) => {
-    const img = e.target?.closest?.(".md img");
-    if (!img || !img.src || img.closest("a[href]")) return;
+    if (!(e.target instanceof Element)) return;
+    const img = e.target.closest(".md img");
+    if (!(img instanceof HTMLImageElement) || !img.src || img.closest("a[href]")) return;
     openConversationImagePreview(img);
   });
-  const wsWrap = $("#chatWorkspaceWrap"), wsBtn = $("#chatWorkspace"), wsMenu = $("#chatSessionMenu");
-  if (wsWrap && wsBtn && wsMenu) {
-    wsWrap.addEventListener("pointerenter", openChatSessionMenu);
-    wsWrap.addEventListener("pointerleave", () => closeChatSessionMenu(false));
-    wsBtn.addEventListener("click", () => {
-      if (wsMenu.hidden) openChatSessionMenu();
-      else closeChatSessionMenu(true);
-    });
-    document.addEventListener("pointerdown", event => {
-      if (!wsWrap.contains(event.target)) closeChatSessionMenu(true);
-    });
-    document.addEventListener("keydown", event => {
-      if (event.key === "Escape" && !wsMenu.hidden) {
-        closeChatSessionMenu(true);
-        wsBtn.focus();
-      }
-    });
-    window.addEventListener("resize", () => {
-      if (!wsMenu.hidden) positionChatSessionMenu();
-    });
-  }
   $("#btnChatNewSession")?.addEventListener("click", async () => {
     closeChatSessionMenu(true);
     if (S.state?.serverId) {
@@ -3194,7 +2915,7 @@ function wireUI() {
   input.addEventListener("input", updateMentions);
   input.addEventListener("click", updateMentions);
   input.addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) updateMentions(); });
-  document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".input-shell")) closeMentions(); });
+  document.addEventListener("pointerdown", (e) => { if (!(e.target instanceof Element && e.target.closest(".input-shell"))) closeMentions(); });
   let mentionContext = "";
   document.addEventListener("projectstatechange", () => {
     const context = (S.state?.cwd || "") + "|" + (S.state?.sessionId || "");
@@ -3216,15 +2937,7 @@ function wireUI() {
     m.addEventListener("click", (e) => { if (e.target === m) closeModal(m); });
     $$("[data-close]", m).forEach((b) => b.addEventListener("click", () => closeModal(m)));
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (document.querySelector("select:open")) return;
-    if (document.querySelector(".image-viewer[open]")) return;
-    const open = $(".modal.show");
-    if (open?.id === 'gitRepositoryDialog') return; // Its cancel handler keeps running Git operations visible.
-    if (open) { closeModal(open); return; }
-    if (S.streaming) abort();
-  });
+  document.addEventListener("keydown", handleEscape);
 
   // think chip button
   $("#btnThink").addEventListener("click", () => { renderThinkList(); openModal("thinkModal"); });
@@ -3276,18 +2989,20 @@ function wireUI() {
     if (projectDropBusy) return toast('正在添加项目，请稍候', 'err');
     // Read DataTransfer before the first await; browsers clear it after dispatch.
     const dropped = Array.from(e.dataTransfer.files);
-    const entries = (await Promise.all(dropped.map(async file => ({ file,
-      info: (await window.halo.droppedFileInfo(file).catch(() => null))?.data || null })))).filter(entry => entry.info);
-    if (!entries.length) return toast('无法读取拖入的文件或文件夹', 'err');
-    const dirs = [...new Set(entries.filter(entry => entry.info.directory).map(entry => entry.info.path))];
-    for (const { file, info } of entries) {
-      if (info.directory) continue;
-      if (file.type.startsWith('image/')) addImageFile(file);
-      else addFileAttachment({ path: info.path, name: file.name, size: file.size });
-    }
-    if (!dirs.length) return;
     projectDropBusy = true;
     try {
+      const dirs = await composerDrafts.prepare(async owner => {
+        const entries = (await Promise.all(dropped.map(async file => ({ file,
+          info: (await window.halo.droppedFileInfo(file).catch(() => null))?.data || null })))).filter(entry => entry.info);
+        if (!entries.length) throw Error('无法读取拖入的文件或文件夹');
+        for (const { file, info } of entries) {
+          if (info.directory) continue;
+          if (file.type.startsWith('image/')) await addImageFile(file, owner);
+          else addFileAttachment({ path: info.path, name: file.name, size: file.size }, owner);
+        }
+        if (!composerDrafts.visible(owner) || S.switchingSession) return [];
+        return [...new Set(entries.filter(entry => entry.info.directory).map(entry => entry.info.path))];
+      });
       for (const dir of dirs) await switchProjectViaAdd(dir);
     } catch (error) {
       toast('添加失败：' + error.message, 'err');
@@ -3305,9 +3020,10 @@ function wireUI() {
   fileTree.tabIndex = 0;
   fileTree.addEventListener("keydown", e => {
     if (e.key !== "Delete" || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (!(e.target instanceof Element)) return;
     if (e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     const button = fileTree.querySelector(".trow.selected .trow-del");
-    if (!button || button.disabled) return;
+    if (!(button instanceof HTMLButtonElement) || button.disabled) return;
     e.preventDefault(); e.stopPropagation();
     const confirmed = button.classList.contains("confirm");
     button.click();
@@ -3323,10 +3039,12 @@ function wireUI() {
     e.preventDefault(); e.stopPropagation();
     clearFileDrop();
     fileTree.classList.add("file-drop-active");
-    e.target.closest(".trow.dir")?.classList.add("file-drop-target");
+    if (e.target instanceof Element) e.target.closest(".trow.dir")?.classList.add("file-drop-target");
     e.dataTransfer.dropEffect = importingFiles ? "none" : "copy";
   });
-  fileTree.addEventListener("dragleave", e => { if (!fileTree.contains(e.relatedTarget)) clearFileDrop(); });
+  fileTree.addEventListener("dragleave", e => {
+    if (!(e.relatedTarget instanceof Node) || !fileTree.contains(e.relatedTarget)) clearFileDrop();
+  });
   document.addEventListener("dragend", clearFileDrop);
   window.addEventListener("blur", clearFileDrop);
   fileTree.addEventListener("drop", async e => {
@@ -3335,7 +3053,8 @@ function wireUI() {
     if (importingFiles) return toast("文件正在导入", "");
     const root = S.treeData?.root;
     if (!root) return toast("请先打开项目", "err");
-    const target = e.target.closest(".trow.dir")?.title || root;
+    const folder = e.target instanceof Element && e.target.closest(".trow.dir");
+    const target = (folder instanceof HTMLElement && folder.title) || root;
     const files = Array.from(e.dataTransfer.files);
     if (!files.length) return;
     const seq = S.sessionSwitchSeq;
@@ -3418,9 +3137,6 @@ function wireCenter() {
   });
   $('#previewAddressClose').addEventListener('click', () => { closeAddress(); $('#btnBrowser').focus(); });
   address.addEventListener('input', () => address.setCustomValidity(''));
-  address.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { closeAddress(); $('#btnBrowser').focus(); }
-  });
   addressForm.addEventListener('submit', event => {
     event.preventDefault();
     const url = websiteAddress(address.value);
@@ -3616,6 +3332,7 @@ function mountDocumentResult(body, data, loadPage, request) {
   }
 }
 
+/** @param {string} p @param {boolean} [force] @param {{ reveal?: boolean, attachment?: boolean }} [options] */
 async function setPreview(p, force, { reveal = true, attachment } = {}) {
   const DOC_PREVIEW_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt']);
   const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
@@ -3669,7 +3386,7 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
       const tag = data.mediaType.startsWith('image/') ? 'img' : data.mediaType.startsWith('audio/') ? 'audio' : 'video';
       const media = document.createElement(tag);
       media.setAttribute('aria-label', '附件预览');
-      if (tag === 'img') {
+      if (media instanceof HTMLImageElement) {
         media.className = data.mediaType === 'image/svg+xml' ? 'pv-img pv-svg' : 'pv-img';
         media.alt = baseName;
         media.onerror = () => { if (request === portPreviewRequest) body.innerHTML = '<div class="fv-note">图片附件无法解析或已失效。</div>'; };
@@ -3746,7 +3463,7 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
   } else if (isCsv) {
     body.innerHTML = '<div class="fv-note">正在加载表格…</div>';
     const draft = fileEditor.draftContent(p);
-    const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, truncated: false } };
+    const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, truncated: false }, error: undefined };
     if (request !== portPreviewRequest) return;
     body.innerHTML = r?.data
       ? renderDelimitedTable(r.data.content, { ext, truncated: r.data.truncated })
@@ -3754,7 +3471,7 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
   } else if (isMarkdown) {
     body.innerHTML = `<div class="md-view">加载中…</div>`;
     const draft = fileEditor.draftContent(p);
-    const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, path: p } };
+    const r = draft === undefined ? await window.halo.readFile(p) : { data: { content: draft, path: p }, error: undefined };
     if (request !== portPreviewRequest) return;
     body.innerHTML = r?.data
       ? `<div class="md-view">${mdRender(r.data.content, r.data.path || p)}</div>`
@@ -3837,73 +3554,74 @@ const normImageMime = (m) => (m === "image/jpg" ? "image/jpeg" : m);
 
 async function attachFiles() {
   try {
-    const seq = S.sessionSwitchSeq;
-    const r = await window.halo.pickAttachments();
-    if (seq !== S.sessionSwitchSeq) return;
-    if (r?.ok === false) throw new Error(r.error);
-    const d = r?.data || { files: [], skipped: [] };
-    for (const item of d.files || []) {
-      if (item.kind === "file") addFileAttachment(item);
-      else await attachPrepared({ ...item, mediaType: normImageMime(item.mediaType) || sniffImageMime(item.data) || "image/png" });
-    }
-    if (d.skipped?.length) toast(`无法添加：${d.skipped.join("、")}（图片上限 25MB）`, "err");
+    await composerDrafts.prepare(async owner => {
+      const r = await window.halo.pickAttachments();
+      if (r?.ok === false) throw new Error(r.error);
+      const d = r?.data || { files: [], skipped: [] };
+      for (const item of d.files || []) {
+        if (item.kind === "file") addFileAttachment(item, owner);
+        else await attachPrepared({ ...item, mediaType: normImageMime(item.mediaType) || sniffImageMime(item.data) || "image/png" }, owner);
+      }
+      if (d.skipped?.length) toast(`无法添加：${d.skipped.join("、")}（图片上限 25MB）`, "err");
+    });
   } catch (error) { toast(`添加失败：${error.message}`, "err"); }
 }
 
 async function attachNativeFiles(files) {
-  const seq = S.sessionSwitchSeq;
-  for (const file of files) {
-    if (seq !== S.sessionSwitchSeq) return;
-    if (file.type.startsWith("image/")) { addImageFile(file); continue; }
-    try {
-      const result = await window.halo.droppedFileInfo(file);
-      if (seq !== S.sessionSwitchSeq) return;
-      const info = result?.data;
-      if (!info?.path || info.directory) {
-        toast(info?.directory ? "请将文件夹拖到项目栏" : `无法读取文件：${file.name}`, "err");
-        continue;
-      }
-      addFileAttachment({ name: file.name, path: info.path, size: file.size });
-    } catch { toast(`无法添加文件：${file.name}`, "err"); }
-  }
+  await composerDrafts.prepare(async owner => {
+    for (const file of files) {
+      try {
+        if (file.type.startsWith("image/")) { await addImageFile(file, owner); continue; }
+        const info = (await window.halo.droppedFileInfo(file))?.data;
+        if (!info?.path || info.directory) {
+          toast(info?.directory ? "请将文件夹拖到项目栏" : `无法读取文件：${file.name}`, "err");
+          continue;
+        }
+        addFileAttachment({ name: file.name, path: info.path, size: file.size }, owner);
+      } catch { toast(`无法添加文件：${file.name}`, "err"); }
+    }
+  });
 }
 
-function addFileAttachment(file) {
+function addFileAttachment(file, owner = composerDrafts.current()) {
   if (!file.path) return;
   const key = value => value.replace(/\\/g, "/");
-  if (S.files.some(existing => key(existing.path) === key(file.path))) return;
-  S.files.push({ name: file.name, path: file.path, size: file.size });
-  renderAttachments();
+  composerDrafts.edit(owner, draft => {
+    if (draft.files.some(existing => key(existing.path) === key(file.path))) return false;
+    draft.files.push({ name: file.name, path: file.path, size: file.size });
+  });
 }
 
-function addImageFile(file) {
-  const reader = new FileReader();
-  reader.onload = () => {
-    const url = String(reader.result);
+function addImageFile(file, owner) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onabort = reader.onerror = () => reject(Error('无法读取图片'));
+    reader.readAsDataURL(file);
+  }).then(url => {
     const data = url.split(",")[1] || "";
     const fromUrl = (url.match(/^data:([^;,]+)/) || [])[1] || "";
     const mediaType = normImageMime(fromUrl || file.type || sniffImageMime(data));
     if (!mediaType.startsWith("image/")) return toast(`不支持的图片：${trunc(file.name, 24)}`, "err");
-    attachPrepared({ name: file.name, mediaType, data });
-  };
-  reader.readAsDataURL(file);
+    return attachPrepared({ name: file.name, mediaType, data }, owner);
+  });
 }
 
 /* 入队前准备：超大图自动压缩（限制最大边长 + 转 JPEG），避免多图历史撑爆请求体 */
-async function attachPrepared(img) {
+async function attachPrepared(img, owner) {
   const enqueue = prepared => {
     // Check at insertion time as compression of two rapid pastes can overlap.
     // Names are deliberately ignored: clipboard images commonly share image.png.
-    if (S.images.some(existing => existing.data === prepared.data)) {
-      toast("已跳过重复图片", "");
-      return false;
-    }
-    S.images.push(prepared);
-    renderAttachments();
-    return true;
+    return composerDrafts.edit(owner, draft => {
+      if (draft.images.some(existing => existing.data === prepared.data)) {
+        if (composerDrafts.visible(owner)) toast("已跳过重复图片", "");
+        return false;
+      }
+      draft.images.push(prepared);
+    });
   };
-  if (S.images.some(existing => existing.data === img.data)) {
-    toast("已跳过重复图片", "");
+  if (owner.images.some(existing => existing.data === img.data)) {
+    if (composerDrafts.visible(owner)) toast("已跳过重复图片", "");
     return;
   }
   try {
@@ -3911,7 +3629,7 @@ async function attachPrepared(img) {
     if (bytes > IMG_DOWNSCALE.maxBytes) {
       const small = await downscaleImage(img.data, img.mediaType, IMG_DOWNSCALE.maxEdge, IMG_DOWNSCALE.quality);
       if (small && small.data.length < img.data.length) {
-        if (enqueue({ name: img.name.replace(/\.png$/i, ".jpg"), mediaType: small.mediaType, data: small.data })) toast("大图已自动压缩", "ok");
+        if (enqueue({ name: img.name.replace(/\.png$/i, ".jpg"), mediaType: small.mediaType, data: small.data }) && composerDrafts.visible(owner)) toast("大图已自动压缩", "ok");
         return;
       }
     }
@@ -3975,6 +3693,7 @@ function openImagePreview(src, name = "截图", gallery = [{ src, name }], initi
   const closeImagePreview = () => modalMotion.close(dialog);
   $("header button", dialog).addEventListener("click", closeImagePreview);
   dialog.addEventListener("click", (e) => {
+    if (!(e.target instanceof Element)) return;
     if (e.target === dialog || e.target.classList.contains("image-viewer-stage") || e.target.classList.contains("image-viewer-body")) {
       closeImagePreview();
     }
@@ -4147,6 +3866,7 @@ async function loadProjects() {
   syncWorkspaceLabel();
 }
 let draggedProjectCwd = null;
+/** @param {HTMLElement} box @param {AppProject[]} list @param {ProjectActions} [actions] */
 function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpenFolder, onRemove } = {}) {
   box.replaceChildren();
   if (!list.length) {
@@ -4278,7 +3998,8 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       } catch (error) { toast(error?.message || '新建对话失败', 'err'); }
     });
     if (!p.sessions?.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
-    for (const session of (p.sessions || []).filter(sessionNotDeleted)) {
+    else mountConversationList(children, p.sessions.filter(sessionNotDeleted), {
+      scope: "project:" + normPath(p.cwd), active: S.state?.sessionFile, render(session) {
       const row = document.createElement("div"); row.className = "project-conversation server-conversation-row";
       const button = document.createElement("button"); button.className = "project-conversation-name server-conversation";
       button.dataset.conversationFile = session.file || "";
@@ -4295,8 +4016,9 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 6h16M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 6l.8 13a2 2 0 0 0 2 1.8h6.4a2 2 0 0 0 2-1.8L18 6M10 10.5v6M14 10.5v6"/></svg>';
       remove.addEventListener("click", () => requestDeleteSession(session, row, remove));
       row.append(button, conversationActions(session, remove));
-      syncSessionDeleteControls(session, row, remove); children.appendChild(row);
-    }
+      syncSessionDeleteControls(session, row, remove);
+      return row;
+    } });
     box.appendChild(group);
   }
 }
@@ -4328,12 +4050,11 @@ async function switchProject(cwd) {
   const seq = ++S.sessionSwitchSeq;
   S.switchingSession = true;
   setConversationWaiting(true);
-  clearChat();
   try {
     const r = await window.halo.projectSwitch(cwd);
     if (seq !== S.sessionSwitchSeq) return;
     if (!r?.ok) throw new Error(r?.error || "切换失败");
-    applyProjectReset();
+    applyProjectReset(true);
     if (r.data) applyState(r.data);
     await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
@@ -4468,7 +4189,6 @@ const {
 /* ============================================================
    settings · 插件与技能（pi 包生态：搜索 / 安装 / 卸载 / 启用停用）
    ============================================================ */
-const PKG_TYPE_CN = { extension: "扩展", skill: "技能", theme: "主题", prompt: "提示词", package: "综合包" };
 const relTime = (iso) => {
   if (!iso) return "";
   const d = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -4481,10 +4201,11 @@ const relTime = (iso) => {
 function syncWallpaperTransparency() {
   const cover = parseFloat(document.documentElement.style.getPropertyValue('--wallpaper-cover'));
   const value = Math.round(100 * (1 - (Number.isFinite(cover) ? cover : .65)));
-  $('#wallpaperTransparency').value = value;
+  $('#wallpaperTransparency').value = String(value);
   $('#wallpaperTransparencyValue').value = value + '%';
 }
 $('#wallpaperTransparency').addEventListener('input', (event) => {
+  if (!(event.target instanceof HTMLInputElement)) return;
   const value = Number(event.target.value);
   document.documentElement.style.setProperty('--wallpaper-cover', String(1 - value / 100));
   try { localStorage.setItem('halo-wallpaper-transparency', String(value)); } catch {}
@@ -4528,336 +4249,25 @@ function openSettings(pane) {
   if ($("#setPane-video").classList.contains("active")) void videoSettings?.refresh();
   if ($('#setPane-digital-human').classList.contains('active')) void getDigitalHuman().openProfile();
   if ($("#setPane-login").classList.contains("active")) void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
-  if ($('#setPane-pkgs').classList.contains('active')) {
-    S.pkgLoaded = true;
-    if (S.pkgType !== 'builtin') loadInstalled(); // 内置列表不访问市场
-    syncPkgTab();    // 市场数据按需加载
-  }
+  if ($('#setPane-pkgs').classList.contains('active')) packagePanel.open();
 }
 /** 内置 / 已安装 / 市场分区共用搜索框。 */
-function syncPkgTab() {
-  const inst = S.pkgType === "installed";
-  const builtin = S.pkgType === 'builtin';
-  const mSec = $("#pkgMarketSec"), iSec = $("#pkgInstalledSec");
-  if (!mSec || !iSec) return;
-  $('#pkgBuiltinSec').hidden = !builtin;
-  mSec.hidden = inst || builtin;
-  iSec.hidden = !inst;
-  const pager = $("#pkgPager");
-  if (pager) pager.hidden = inst || builtin; // 翻页器只在市场 tab 显示
-  if (builtin) void loadBuiltin();
-  else if (!inst) loadMarket(1);
-  else renderInstalled(); // 用当前搜索词过滤已装列表
-}
-const {
-  renderBuiltin, onBuiltinClick, loadBuiltin, loadDefaultModels,
-} = createSettingsModels({ $, S, esc, fmtTokens, toast, showPending });
+const packageState = createPackageState();
+const { loadDefaultModels } = createSettingsModels({ $, esc, fmtTokens, toast });
+const { renderBuiltin, onBuiltinClick, loadBuiltin } = createBuiltinPanel({
+  $, state: packageState, esc, toast, showPending: (name, skills) => packagePanel.showPending(name, skills),
+});
+const packagePanel = createPackagePanel({
+  $: /** @type {Parameters<typeof createPackagePanel>[0]['$']} */ ($),
+  state: packageState, api: window.halo, esc, trunc, relTime, toast, debounce,
+  renderBuiltin, onBuiltinClick, loadBuiltin, isStreaming: () => S.streaming,
+  async onReload() { await loadResources(); },
+});
 
 /* ---- 用量统计 ---- */
 const {
   openVideoUsage, closeVideoUsage, openUsageDetails, loadUsage,
 } = createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory });
-async function loadInstalled() {
-  const box = $("#pkgInstalled");
-  box.innerHTML = `<div class="pkg-empty">读取中…</div>`;
-  const r = await window.halo.pkgInstalled();
-  const list = r?.data || [];
-  S.pkgInstalledList = list;
-  const upd = list.filter((p) => p.update).length;
-  const updBtn = $("#pkgUpdateAll");
-  updBtn.hidden = !upd;
-  updBtn.textContent = `一键更新 (${upd})`;
-  updBtn.disabled = false;
-  renderInstalled();
-}
-/** 渲染已安装列表（按搜索词本地过滤，data-i 保留原始索引供操作定位） */
-function packageIntroUrl(p) {
-  const npmName = p.name || (p.kind === "npm" ? p.raw.replace(/^npm:/, "").replace(/@[^/]+$/, "") : "");
-  for (const raw of [p.homepage, p.repo, npmName ? "https://www.npmjs.com/package/" + npmName : ""]) {
-    try {
-      const url = new URL(String(raw || "").replace(/^git\+/, "").replace(/^git:\/\//, "https://").replace(/\.git$/, ""));
-      if (["https:", "http:"].includes(url.protocol)) return url.href;
-    } catch {}
-  }
-  return "";
-}
-function introButton(p) {
-  const url = packageIntroUrl(p);
-  return url ? '<button class="mini-btn pkg-intro" data-pkg-url="'+esc(url)+'" title="打开插件介绍">查看介绍 ↗</button>' : '<span class="pkg-kind">未提供介绍链接</span>';
-}
-function openPackageIntro(e) {
-  const button = e.target.closest("[data-pkg-url]");
-  if (!button) return false;
-  window.halo.openExternal(button.dataset.pkgUrl).catch(() => toast("无法打开介绍链接", "err"));
-  return true;
-}
-
-function renderInstalled() {
-  const box = $("#pkgInstalled");
-  if (!box) return;
-  const list = S.pkgInstalledList || [];
-  if (!list.length) {
-    box.innerHTML = `<div class="pkg-empty">尚未安装任何包，可在“插件与技能”的市场中安装</div>`;
-    return;
-  }
-  const q = (S.pkgQuery || "").toLowerCase();
-  const rows = list.map((p, i) => ({ p, i })).filter(({ p }) => !q || (p.raw || "").replace(/^npm:/, "").toLowerCase().includes(q));
-  if (!rows.length) {
-    box.innerHTML = `<div class="pkg-empty">没有匹配“${esc(S.pkgQuery)}”的已安装包</div>`;
-    return;
-  }
-  box.innerHTML = rows.map(({ p, i }) => {
-    const name = esc(p.raw.replace(/^npm:/, ""));
-    const ver = p.update ? `<span class="pkg-ver upd" title="${esc(p.version)} → ${esc(p.latest)}">${esc(p.version)} → ${esc(p.latest)}</span>` : p.version ? `<span>v${esc(p.version)}</span>` : "";
-    const badges = (p.types?.length ? p.types : ['package']).map(t => `<span class="pkg-type t-${esc(t)}">${PKG_TYPE_CN[t] || esc(t)}</span>`).join('');
-    return `<div class="pkg-row${p.disabled ? " off" : ""}" data-i="${i}">
-      <div class="pkg-main">
-        <div class="pkg-c-head"><span class="pkg-name">${name}</span>${badges}
-          ${p.disabled ? `<span class="pkg-off-badge">已停用</span>` : ""}</div>
-        <div class="pkg-desc">${esc(trunc(p.desc || "暂未提供简短说明，可打开介绍页面查看功能与用法。", 120))}</div>
-        <div class="pkg-meta">${ver}${p.date ? `<span>${relTime(p.date)}</span>` : ''}${p.author ? `<span>@${esc(p.author)}</span>` : ''}${introButton(p)}</div>
-      </div>
-      <div class="pkg-ops">
-        <button class="ext-switch${p.disabled ? "" : " on"}" data-act="toggle" title="${p.disabled ? "启用" : "停用"}"></button>
-        ${p.update ? `<button class="mini-btn accent" data-act="update">更新</button>` : ""}
-        <button class="mini-btn danger" data-act="remove">卸载</button>
-      </div>
-    </div>`;
-  }).join("");
-}
-async function updateAllPkgs() {
-  const btn = $("#pkgUpdateAll");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "更新中…";
-  try {
-    const r = await window.halo.pkgUpdateAll();
-    const d = r?.data || {};
-    if (d.total) {
-      showPending();
-      if (d.failed?.length) toast(`已更新 ${d.updated.length} 个，${d.failed.length} 个失败`, "err");
-      else toast(`已更新 ${d.updated.length} 个包（新会话生效）`, "ok");
-    } else {
-      toast("所有包均已是最新", "ok");
-    }
-  } catch (e) {
-    toast(`一键更新失败：${e?.message || e}`, "err");
-  }
-  await loadInstalled();
-  if (S.pkgLoaded) loadMarket(1);
-}
-const PAGE_SIZE = 20;
-let marketRequest = 0;
-const marketPages = new Map(), marketPending = new Map();
-const marketKey = (query, type, page) => JSON.stringify([query || '', type, page]);
-function cachedMarketPage(key) {
-  const entry = marketPages.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.at > 300000) { marketPages.delete(key); return null; }
-  marketPages.delete(key); marketPages.set(key, entry);
-  return entry.result;
-}
-async function fetchMarketPage(query, type, page) {
-  const key = marketKey(query, type, page), cached = cachedMarketPage(key);
-  if (cached) return cached;
-  if (marketPending.has(key)) return marketPending.get(key);
-  const promise = (async () => {
-    try {
-      const result = await window.halo.pkgSearch({ query: query || '', from: (page - 1) * PAGE_SIZE, size: PAGE_SIZE,
-        type: ['extension', 'skill', 'theme', 'prompt'].includes(type) ? type : '' });
-      if (result?.ok) {
-        marketPages.set(key, { result, at: Date.now() });
-        while (marketPages.size > 60) marketPages.delete(marketPages.keys().next().value);
-      }
-      return result;
-    } catch (error) { return { ok: false, error: error?.message || '网络请求失败' }; }
-  })();
-  marketPending.set(key, promise);
-  try { return await promise; } finally { marketPending.delete(key); }
-}
-async function preloadMarketPages(query, type, page, total, request) {
-  const last = Math.min(page + 5, Math.ceil(total / PAGE_SIZE));
-  for (let next = page + 1; next <= last; next++) {
-    if (request !== marketRequest || query !== S.pkgQuery || type !== S.pkgType) return;
-    // One background request at a time; foreground navigation shares in-flight work.
-    const result = await fetchMarketPage(query, type, next);
-    if (!result?.ok) return; // Keep background failures quiet and retry on navigation.
-  }
-}
-async function loadMarket(page) {
-  if (['builtin', 'installed'].includes(S.pkgType)) return;
-  if (page) S.pkgPage = page;
-  S.pkgPage = S.pkgPage || 1;
-  const request = ++marketRequest, query = S.pkgQuery, type = S.pkgType, currentPage = S.pkgPage;
-  const box = $("#pkgMarket");
-  const cached = cachedMarketPage(marketKey(query, type, currentPage));
-  if (!cached) {
-    box.innerHTML = `<div class="pkg-loading" role="status"><span class="pkg-loading-spinner" aria-hidden="true"></span><span>加载中</span></div>`;
-    S.pkgItems = [];
-    S.pkgTotal = 0;
-    renderPager();
-  }
-  const r = cached || await fetchMarketPage(query, type, currentPage);
-  if (request !== marketRequest || query !== S.pkgQuery || type !== S.pkgType) return;
-  if (!r?.ok) {
-    box.innerHTML = `<div class="pkg-empty">加载失败：${esc(r?.error || "")}</div>`;
-    renderPager();
-    return;
-  }
-  const items = r.data?.items || [];
-  S.pkgItems = items;
-  S.pkgTotal = r.data?.total || 0;
-  const installedNorm = new Set((S.pkgInstalledList || []).map((p) => normPkgSource(p.raw)));
-  const list = items.filter((p) => !installedNorm.has(normPkgSource("npm:" + p.name)));
-  if (!list.length) {
-    box.innerHTML = `<div class="pkg-empty">${items.length ? "本页的包都已安装，可翻下一页" : "当前分类下没有匹配的搜索结果"}</div>`;
-  } else {
-    box.innerHTML = list.map((p) => {
-      const badges = (p.types || []).map((t) => `<span class="pkg-type t-${t}">${PKG_TYPE_CN[t] || t}</span>`).join("");
-      const repo = introButton(p);
-      return `<div class="pkg-card">
-      <div class="pkg-c-head">
-        <span class="pkg-name">${esc(p.name.replace(/^npm:/, ""))}</span>
-        ${badges}
-      </div>
-      <div class="pkg-desc">${esc(trunc(p.desc || "（无描述）", 120))}</div>
-      <div class="pkg-meta">
-        <span>v${esc(p.version || "?")}</span>
-        <span>${relTime(p.date)}</span>
-        ${p.author ? `<span>@${esc(p.author)}</span>` : ""}
-        ${repo}
-      </div>
-      <div class="pkg-ops"><button class="mini-btn accent" data-act="install" data-name="${esc(p.name)}">安装</button></div>
-    </div>`;
-    }).join("");
-  }
-  renderPager();
-  void preloadMarketPages(query, type, currentPage, S.pkgTotal, request);
-}
-/** 翻页器：页码指示 + 上一/下一页按钮状态 */
-function renderPager() {
-  const total = S.pkgTotal || 0;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const cur = Math.min(S.pkgPage || 1, pages);
-  const info = $("#pkgPageInfo");
-  if (info) info.textContent = total ? `第 ${cur} / ${pages} 页 · 共 ${total} 个` : "";
-  const prev = $("#pkgPrev"), next = $("#pkgNext");
-  if (prev) prev.disabled = cur <= 1;
-  if (next) next.disabled = !total || cur >= pages;
-}
-const normPkgSource = (s) => {
-  let v = String(s || "").trim();
-  if (v.startsWith("npm:")) {
-    v = v.replace(/(npm:[^@]+)@[\w.+-]+$/, "$1");
-  }
-  return v.toLowerCase();
-};
-function showPending() { $("#pkgPendingBar").hidden = false; }
-async function onInstalledClick(e) {
-  if (openPackageIntro(e)) return;
-  const btn = e.target.closest("[data-act]");
-  if (!btn) return;
-  const row = btn.closest(".pkg-row");
-  const p = S.pkgInstalledList?.[+row.dataset.i];
-  if (!p) return;
-  const act = btn.dataset.act;
-  if (act === "toggle") {
-    btn.disabled = true;
-    // on 参数 = 目标启用态：当前停用中 → on=true 启用；当前启用中 → on=false 停用
-    const r = await window.halo.pkgToggle(p.raw, p.disabled);
-    if (r?.ok) {
-      p.disabled = !p.disabled;
-      showPending();
-      // 就地更新该行，不重载列表（避免闪烁）
-      row.classList.toggle("off", p.disabled);
-      btn.classList.toggle("on", !p.disabled);
-      btn.title = p.disabled ? "启用" : "停用";
-      const main = row.querySelector(".pkg-main");
-      let badge = main.querySelector(".pkg-off-badge");
-      if (p.disabled && !badge) {
-        badge = document.createElement("span");
-        badge.className = "pkg-off-badge";
-        badge.textContent = "已停用";
-        (main.querySelector('.pkg-c-head') || main).appendChild(badge);
-      } else if (!p.disabled && badge) badge.remove();
-      toast(p.disabled ? "已停用（新会话生效）" : "已启用（新会话生效）", "ok");
-    } else {
-      toast(`操作失败：${r?.error || ""}`, "err");
-    }
-    btn.disabled = false;
-  } else if (act === "remove") {
-    if (!row.classList.contains("confirm")) {
-      row.classList.add("confirm");
-      btn.textContent = "确认卸载？";
-      setTimeout(() => { row.classList.remove("confirm"); btn.textContent = "卸载"; }, 2600);
-      return;
-    }
-    btn.disabled = true;
-    btn.textContent = "卸载中…";
-    const r = await window.halo.pkgRemove(p.raw);
-    if (r?.ok) {
-      toast("已卸载（新会话生效）", "ok");
-      showPending();
-      // 就地移除该行，不重载列表
-      const idx = S.pkgInstalledList.indexOf(p);
-      if (idx >= 0) S.pkgInstalledList.splice(idx, 1);
-      row.remove();
-      [...$("#pkgInstalled").querySelectorAll(".pkg-row")].forEach((el, i) => { el.dataset.i = i; });
-      const list = S.pkgInstalledList;
-      if (!list.length) $("#pkgInstalled").innerHTML = `<div class="pkg-empty">尚未安装任何包</div>`;
-      if (S.pkgLoaded) loadMarket(1);
-    } else {
-      btn.disabled = false;
-      btn.textContent = "卸载";
-      toast(`卸载失败：${r?.error || r?.output || ""}`, "err");
-    }
-  } else if (act === "update") {
-    btn.disabled = true;
-    btn.textContent = "更新中…";
-    const r = await window.halo.pkgUpdate(p.raw);
-    btn.disabled = false;
-    btn.textContent = "更新";
-    toast(r?.ok ? "已是最新 / 更新完成" : `更新失败：${r?.error || r?.output || ""}`, r?.ok ? "ok" : "err");
-    if (r?.ok) showPending();
-  }
-}
-async function onMarketClick(e) {
-  if (openPackageIntro(e)) return;
-  const btn = e.target.closest('[data-act="install"]');
-  if (!btn) return;
-  const name = btn.dataset.name;
-  const source = "npm:" + name;
-  btn.disabled = true;
-  btn.textContent = "安装中…";
-  const r = await window.halo.pkgInstall(source);
-  if (r?.ok) {
-    toast(`已安装 ${name}（新会话生效）`, "ok");
-    showPending();
-    await loadInstalled();
-    loadMarket(1);
-  } else {
-    btn.disabled = false;
-    btn.textContent = "安装";
-    toast(`安装失败：${r?.error || r?.output || ""}`, "err");
-  }
-}
-async function applyPkgChanges() {
-  const btn = $("#pkgApply");
-  if (S.streaming) return toast("任务进行中，无法重载", "err");
-  btn.disabled = true;
-  btn.textContent = "重载中…";
-  const r = await window.halo.pkgReload();
-  btn.disabled = false;
-  btn.textContent = "立即重载";
-  if (r?.ok) {
-    $("#pkgPendingBar").hidden = true;
-    clearChat();
-    await refreshAll();
-    toast("插件配置已生效，已开启新会话", "ok");
-  } else {
-    toast(`重载失败：${r?.error || ""}`, "err");
-  }
-}
 
 /* ============================================================
    tiny rich text (safe markdown-lite)
@@ -4889,4 +4299,4 @@ $$('[data-theme-tab]').forEach((button, index, tabs) => {
   });
 });
 const selectedThemeCard = $('[data-theme-choice="' + (document.documentElement.dataset.palette || document.documentElement.dataset.wallpaper || document.documentElement.dataset.theme) + '"]');
-selectThemeCategory(selectedThemeCard?.closest('[data-theme-panel]')?.dataset.themePanel || 'solid');
+selectThemeCategory(selectedThemeCard?.closest('[data-theme-panel]')?.getAttribute('data-theme-panel') || 'solid');

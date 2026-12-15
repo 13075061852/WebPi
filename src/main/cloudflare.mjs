@@ -10,6 +10,11 @@ export function wranglerPath() {
   const unpacked = entry.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
   return fs.existsSync(unpacked) ? unpacked : entry;
 }
+/**
+ * @param {string[]} args
+ * @param {{cwd?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal, timeout?: number}} [options]
+ * @returns {Promise<{ok: boolean, output: string, errors: string}>}
+ */
 export function runWrangler(args, { cwd, env = {}, signal, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
     const launcher = fileURLToPath(new URL('./cloudflare-cli.cjs', import.meta.url));
@@ -29,6 +34,7 @@ export function runWrangler(args, { cwd, env = {}, signal, timeout = 30000 } = {
   });
 }
 export class CloudflareService {
+  /** @param {{run?: typeof runWrangler, cwd?: string}} [options] */
   constructor({ run = runWrangler, cwd } = {}) { this.run = run; this.cwd = cwd; this.busy = false; this.deploying = new Set(); }
   async status() {
     const result = await this.run(['whoami', '--json'], { cwd: this.cwd });

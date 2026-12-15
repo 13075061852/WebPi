@@ -1,5 +1,9 @@
 // Bound both socket and response-body waits. A failed registry check must leave
 // installed package metadata available, including when the user is offline.
+/**
+ * @param {Array<{source:string, version?:string, latest?:string, update?:boolean, author?:string, desc?:string, homepage?:string, repo?:string, types?:string[]}>} packages
+ * @param {{request?: typeof fetch, concurrency?: number, timeoutMs?: number, inferTypes?: (metadata: object) => string[]}} [options]
+ */
 export async function checkPackageUpdates(packages, { request = fetch, concurrency = 4, timeoutMs = 6000, inferTypes = () => [] } = {}) {
   let next = 0;
   async function worker() {

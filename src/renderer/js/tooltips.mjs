@@ -51,7 +51,7 @@ export function initTooltips(doc = document) {
   };
   doc.addEventListener('pointerover', event => { if (event.pointerType !== 'touch') show(event.target); });
   doc.addEventListener('pointerout', event => { if (owner && !owner.contains(event.relatedTarget)) hide(); });
-  doc.addEventListener('focusin', event => { if (event.target.matches(':focus-visible')) show(event.target); });
+  doc.addEventListener('focusin', event => { if (event.target instanceof win.Element && event.target.matches(':focus-visible')) show(event.target); });
   doc.addEventListener('focusout', hide);
   doc.addEventListener('pointerdown', hide, true);
   doc.addEventListener('keydown', event => { if (event.key === 'Escape') hide(); }, true);
@@ -64,7 +64,7 @@ export function initTooltips(doc = document) {
     if (records.some(record => record.type === 'attributes' && record.attributeName !== 'title' && record.target.contains(owner)) && !owner.checkVisibility()) { hide(); return; }
     for (const record of records) {
       const element = record.target;
-      if (record.type !== 'attributes' || !titles.has(element) || !element.hasAttribute('title')) continue;
+      if (record.type !== 'attributes' || !(element instanceof win.Element) || !titles.has(element) || !element.hasAttribute('title')) continue;
       const title = element.getAttribute('title');
       titles.set(element, title);
       element.removeAttribute('title');

@@ -48,6 +48,10 @@ async function readAsset(file) {
 }
 
 export class DigitalHuman {
+  /**
+   * @param {string} directory
+   * @param {{readImage?: (buffer:Buffer) => {width:number, height:number} | Promise<{width:number, height:number}>}} [options]
+   */
   constructor(directory, { readImage } = {}) {
     this.directory = path.resolve(directory);
     this.assetsDirectory = path.join(this.directory, 'assets');
@@ -184,7 +188,7 @@ export class DigitalHuman {
   draftSave(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('无效的数字人草稿');
     const data = this.read(), draft = { ...data.draft };
-    for (const [key, limit] of [['script', 5000], ['scene', 1500], ['action', 1500]]) {
+    for (const [key, limit] of Object.entries({script: 5000, scene: 1500, action: 1500})) {
       if (input[key] === undefined) continue;
       if (typeof input[key] !== 'string' || [...input[key]].length > limit || input[key].includes('\0')) throw Error(`草稿${key === 'script' ? '台词' : key === 'scene' ? '场景' : '动作'}过长或无效`);
       draft[key] = input[key];

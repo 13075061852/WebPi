@@ -1,8 +1,10 @@
+import { recentCommands } from '../../shared/terminal-retention.mjs';
+
 // CMD marks each prompt with OSC 9;9 (cwd). Read the command that CMD actually
 // echoed, so editing/completion and pasted input are recorded without guessing
 // keystrokes or collecting input sent to a running child program.
-export function createTerminalCommandHistory(term, { commands = [], remember, write, replaying = false, migrate = false }) {
-  const history = commands.filter(command => typeof command === 'string' && command.trim());
+export function createTerminalCommandHistory(term, { commands = [], remember, write, replaying = false, migrate = false, recording = true }) {
+  let history = recording ? recentCommands(commands) : [];
   const directories = new Set();
   // ConPTY keeps physical wrapped rows during resize. Newly exposed cells are
   // empty padding, not typed spaces; translateToString(false) invents spaces
@@ -16,8 +18,9 @@ export function createTerminalCommandHistory(term, { commands = [], remember, wr
   let awaitingInitialPrompt = true;
   let submittedCommand = '';
   const add = command => {
+    if (!recording) return;
     command = command.trim();
-    if (command && command !== history.at(-1)) { history.push(command); remember(command); }
+    if (command && command !== history.at(-1)) { history = recentCommands([...history, command]); remember(command); }
   };
   function line() {
     const buffer = term.buffer.normal;
@@ -59,7 +62,7 @@ export function createTerminalCommandHistory(term, { commands = [], remember, wr
     if (awaitingInitialPrompt || (!ready && pendingPrompt)) { queuedInput += data; return false; }
     if (ready && !replaying) {
       line();
-      if (/[\r\n]/.test(data)) { submittedCommand = line().text.trim(); submitted = true; ready = false; }
+      if (/[\r\n]/.test(data)) { submittedCommand = recording ? line().text.trim() : ''; submitted = recording; ready = false; }
       else if (data.includes('\x03')) { ready = false; submitted = false; }
     }
     return true;
@@ -89,9 +92,17 @@ export function createTerminalCommandHistory(term, { commands = [], remember, wr
       if (command.text !== target) { replace(target); return; }
       if (queuedInput) { const data = queuedInput; queuedInput = ''; input(data); write(data); }
     }
-    // Capture long-running commands once their echoed input has been submitted,
-    // without waiting for another prompt (which may not arrive before shutdown).
-    if (submitted && marker && buffer.baseY + buffer.cursorY > command.end) commit();
+    // A resize can cause ConPTY to send the next prompt's OSC while the old
+    // command still occupies the cursor row. Preserve the submitted echo, but
+    // do not mistake that stale row for the new prompt and drop the command.
+    if (submitted && marker) {
+      if (buffer.baseY + buffer.cursorY > command.end) commit();
+      else if (pendingPrompt && submittedCommand) {
+        const stale = command.text.trim() === submittedCommand;
+        commit();
+        if (stale) return;
+      }
+    }
     // ConPTY can forward OSC before flushing its screen diff. Anchor only after
     // the printable prompt is painted, rather than at the OSC's stream offset.
     if (pendingPrompt) {
@@ -119,6 +130,12 @@ export function createTerminalCommandHistory(term, { commands = [], remember, wr
   });
   return {
     input,
+    setRecording(enabled, forget = false) {
+      recording = enabled;
+      if (!enabled || forget) {
+        history = []; index = 0; draft = ''; submitted = false; submittedCommand = ''; migrate = false;
+      }
+    },
     key(event) {
       if (event.type !== 'keydown' || !ready || replaying || term.buffer.active.type !== 'normal'
           || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !['ArrowUp', 'ArrowDown'].includes(event.key) || !history.length) return true;
@@ -137,7 +154,7 @@ export function createTerminalCommandHistory(term, { commands = [], remember, wr
           for (const cwd of directories) if (text.startsWith(cwd + '>')) { prompts.push(text.slice(cwd.length + 1).trim()); break; }
         }
         // The last prompt may contain an unsubmitted draft.
-        prompts.slice(0, -1).filter(Boolean).forEach(add);
+        recentCommands(prompts.slice(0, -1)).forEach(add);
       }
       replaying = false; pendingPrompt = false; clear();
     },

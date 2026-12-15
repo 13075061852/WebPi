@@ -1,35 +1,36 @@
 ---
 name: halo-video-subtitles
-description: 轻量地为已有视频配中文字幕、翻译SRT并导出硬字幕MP4。优先已有字幕和可确认免费的识别服务，否则用约60MB本地量化模型；不自动安装Python、大模型或付费服务。支持中断续接与校对。
+description: 给已有视频配中文字幕、翻译或校对 SRT、导出硬字幕 MP4。优先复用现有字幕，缺少时间轴时可使用轻量本地识别。支持分段续接和抽帧验收。
 ---
 
 # 视频中文字幕
 
-默认简体中文、底部白字黑边、保留原声与分辨率，交付硬字幕 MP4 与 SRT。当前用户选择硬字幕，不为加速擅改软字幕。使用当前对话模型翻译校对；不另装翻译插件、不索取额外翻译 API Key。
+- 处理已有素材用 `video_subtitles`。默认交付简体中文硬字幕 MP4 和 SRT。只要求翻译 SRT 时保留时间轴，仅交付字幕。
+- 先找现有字幕和确认过的文稿。有可靠时间轴就跳过识别，缺少原片或台词听不清时不编造内容。
+- 使用当前对话模型翻译校对，重点复核专名、数字、否定、比较关系和低置信度片段。
+- 保留原片、原声和分辨率。单线程串行处理，中断后优先复用已完成的转录、校对稿和字幕。
 
-## 先选最轻的可用路径
+## 获取带时间轴的原文
 
-1. 用户确认的文稿/现成 SRT 优先；有内嵌文本字幕先提取复用。画面位图字幕不是文本轨；抽帧后再判断。文件不存在时请重传，不编造转录。
-2. 无字幕时，只有**已有可用账号、用户确认免费计划、额度足够且同意音频上传**才使用现成在线识别工具。不自动启用付费后备、试用后扣费或创建新账号。
-3. 无可确认免费的在线能力时，用本地 `whisper.cpp` CPU + `base Q5_1`（多语言模型约 59.7 MB、CPU 程序约 10 MB，不需要 Python/venv/CUDA）。新机仅在确实需要识别时运行 `scripts/setup-local.ps1 -FFmpeg <已有FFmpeg路径>`；Windows x64 之外使用对应平台已有 `whisper-cli`。
-4. 小模型不保证达到大模型准确率。回听专名、数字、否定和低置信度片段，用画面/上下文建立小词库再校对；疑难片段如实汇报，由用户决定是否升级模型。
+下表每行对应一次工具调用，首列为 `action`。只处理 SRT 可直接进入校对步骤。
 
-免费额度、模型来源和限制见 [references/runtime.md](references/runtime.md)。所有操作保持原片，默认单线程低负载，不并行编码。
+| 操作 | 参数与检查 |
+| --- | --- |
+| `status` | 查看运行时、FFmpeg 和模型配置。路径存在与否、程序能否运行还需核实。 |
+| `inspect` | `input` 传原片，必要时用 `ffmpeg` 指定已有程序。检查片长、尺寸、音轨、字幕轨数量和 HDR。探测到字幕轨时另查类型，优先提取文本轨，位图字幕需看画面。 |
+| `transcribe` | 无可靠时间轴且有语音时，本地识别用 `input` 和新建的 `output` 项目 JSON。已知源语言才传 `language`。分段用秒数 `start`、`duration`，返回时间已含偏移，合并时检查边界重复和遗漏。 |
 
-## 使用内置 `video_subtitles` 工具
+在线识别仅限用户同意上传音频、已配置可用服务且确认免费额度足够时使用。否则优先本地 whisper.cpp CPU 与多语言 base Q5_1 模型（约 60 MB）。仅在确需识别且缺少运行时时，Windows x64 可按 [运行说明](references/runtime.md) 用 `scripts/setup-local.ps1 -FFmpeg <已有路径>` 准备，其他平台复用已配置的对应程序。不自动安装 Python、大模型或启用付费后备。
 
-优先直接调用内置 `video_subtitles` 工具（自动处理安装版 `app.asar.unpacked` 与含空格/中文路径，无需手工拼接 `node subtitle.cjs`）：
+## 校对、导出与验收
 
-1. `video_subtitles({ action: "status" })` — 检查 FFmpeg、whisper-cli 与模型就绪状态。
-2. `video_subtitles({ action: "inspect", input: VIDEO })` — 检查视频时长、分辨率、音轨、内嵌字幕轨和 HDR。
-3. `video_subtitles({ action: "transcribe", input: VIDEO, output: "WORK/project.json", language: "en" })` — 生成含时间戳与置信度的原文 JSON（语言未知时省略 `language`；已有 SRT 跳过）。
-4. 由当前智能体通读原文、结合词库逐句校对并写入 `target`（通常 1–2 行、每行约 16–24 个汉字，保留比较关系、语气和专名，听不清处标注待复核）：
-   `{"cues":[{"id":1,"start":0,"end":3,"source":"Corrected source.","target":"校对后的中文字幕。"}]}`
-5. `video_subtitles({ action: "make_srt", project: "WORK/project.json", output: "WORK/中文字幕.srt" })` — 校验时间轴与重叠并生成 SRT。
-6. `video_subtitles({ action: "render", input: VIDEO, srt: "WORK/中文字幕.srt", output: "output/中文字幕.mp4" })` — 烧录硬字幕并验证音视频完整解码（成功后底部交付卡片自动呈现成品）。
-7. `video_subtitles({ action: "frames", input: "output/中文字幕.mp4", reference: VIDEO, dir: "WORK/检查", at: "1,42,90" })` — 在实际有字幕的时刻抽帧（覆盖开头、密集段、专名与结尾，不超过片长），再用 `read` 视觉核对字体、裁切与遮挡。
+1. 在本任务独立临时目录保存项目 JSON、日志和抽帧。把已有 SRT 整理为 `cues`，或读取转录 JSON 并逐条填写 `target`。时间以秒计，起止递增、不重叠、不超片长。每条 1–2 行，每行约 16–24 个汉字，不能含空行、花括号、反斜杠或 `-->`。
 
-## 验收与目录规范
+   ```json
+   {"cues":[{"id":1,"start":0,"end":3,"source":"Not yet.","target":"还没有。"}]}
+   ```
 
-- 自动检查仅证明媒体完整，不证明翻译正确；必须实际读取抽帧并结合原声核对同步与含义。HDR 需明确兼容方案，不直接压为默认 8bit。
-- 中间文件与日志放独立 `WORK` 临时目录，最终目录只保留约定成品 MP4 与 SRT；中断优先复用已有文稿/字幕，不删除原片与已有成品。
+2. `make_srt` 传 `project` 校对稿路径和 `output` 新 SRT 路径。核对首尾、时间码和文字。已有合格的 UTF-8 SRT 可直接烧录。
+3. 需要硬字幕才调用 `render`，传 `input` 原片、`srt` 字幕和 `output` 新 MP4 路径。默认底部白字黑边，不擅改软字幕。HDR 源需另定兼容方案。工具拒绝覆盖已有文件，成功时已校验片长、尺寸、音轨并完整解码。
+4. `frames` 传 `input` 成片、`reference` 原片、`dir` 新目录和 `at` 逗号分隔的秒数。选择片长内有字幕的开头、密集段与结尾，用 `read` 查看返回的 `images`，检查缺字、裁切和遮挡。结合原声检查同步与含义，无法回听或仍有疑点时明确说明。
+5. 只将验收后的约定成品交付到目标目录。移动或重命名后在文末附最终文件链接，不重复展示原路径。
