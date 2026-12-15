@@ -48,8 +48,20 @@ export async function launchElectronApp({ fixture, profile, env }) {
     await waitUntil(async () => (await evaluate('window.halo?.startupState().then(r=>r.data)'))?.ready, 'Startup incomplete');
     const close = async () => {
       if (errors.length) throw Error(JSON.stringify(errors));
-      await evaluate('setTimeout(()=>window.halo.close(),30);true'); await waitUntil(() => exited, 'Application did not quit normally'); await stop();
+      // Release the debugger before the native window and renderer go away.
+      // A detached page alone is not a successful shutdown. Require a clean
+      // process exit before reopening this profile.
+      await evaluate('setTimeout(()=>window.halo.close(),30);true');
+      ws.close();
+      try {
+        await waitUntil(() => exited, 'Application did not quit normally');
+        if (child.exitCode !== 0) throw Error('Unexpected Electron exit: ' + (child.signalCode || child.exitCode));
+      } catch (error) {
+        console.error('Isolated Electron process log:', output.slice(-2000));
+        throw error;
+      }
+      await stop();
     };
-    return { send, evaluate, close, stop };
+    return { send, evaluate, close, stop, connected: () => ws.readyState === WebSocket.OPEN };
   } catch (error) { await stop(); throw error; }
 }

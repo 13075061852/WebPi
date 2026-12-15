@@ -10,7 +10,7 @@ import { launchElectronApp, waitUntil } from '../helpers/electron-app.mjs';
 
 const rounds = Number(process.env.HALO_ENDURANCE_ROUNDS || 4);
 assert.ok(Number.isInteger(rounds) && rounds > 0 && rounds <= 200);
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(),'halo-endurance-'));
+const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'halo-endurance-')));
 const dir = name => { const p=path.join(fixture,name); fs.mkdirSync(p); return p; };
 const profile=dir('profile'), agent=dir('agent');
 const workspaces=Array.from({length:8}, (_,i)=>dir('Work-'+i));

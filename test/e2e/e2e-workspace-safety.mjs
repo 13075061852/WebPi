@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { launchElectronApp, waitUntil } from '../helpers/electron-app.mjs';
 
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-workspace-safety-'));
+const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'halo-workspace-safety-')));
 const dir = name => { const folder = path.join(fixture, name); fs.mkdirSync(folder); return folder; };
 const a = dir('Project-A'), b = dir('Project-B'), missing = dir('Unavailable');
 const profile = dir('profile'), agent = dir('agent');
@@ -128,6 +128,7 @@ try {
   assert.equal(await ui("[...document.querySelectorAll('#chatSessionMenu .chat-session-item')].indexOf(document.activeElement)"),40);
   await press('Escape',27,'#chatWorkspace');
   await app.send('Emulation.setDeviceMetricsOverride', {width:560,height:540,deviceScaleFactor:1,mobile:false});
+  await until("innerWidth===560 && document.body.classList.contains('sb-auto-collapsed') && !document.documentElement.classList.contains('layout-motion')", 'Compact layout did not settle');
   await press('Enter',13,'.chat-ws-tab.is-active');
   await until("(()=>{const r=document.querySelector('#chatSessionMenu').getBoundingClientRect();return r.left>=8 && r.right<=innerWidth-8 && r.bottom<=innerHeight-8})()", 'Menu overflows compact viewport');
   await shot('compact-workspace');
@@ -247,7 +248,7 @@ try {
   console.log('PASS model setup entry, failed switch, cross-project draft isolation and recovery, history paging/search/rename, Escape ownership and incremental Markdown');
 } catch (error) {
   console.error('Fixture:',fixture);
-  await shot('failure').catch(()=>{});
+  if (app.connected()) await shot('failure').catch(()=>{});
   await app.stop();
   throw error;
 }
