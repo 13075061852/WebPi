@@ -4,7 +4,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { launchElectronApp, waitUntil } from '../helpers/electron-app.mjs';
 
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-workspace-memory-'));
+// A Windows runner can expose TEMP through an 8.3 alias. Seed session files
+// with the same long directory path returned by Git's repository discovery.
+const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'halo-workspace-memory-')));
 for (const name of ['profile', 'project-a', 'project-b', 'agent', 'roaming', 'local', 'gh']) fs.mkdirSync(path.join(fixture, name));
 const profile = path.join(fixture, 'profile'), a = path.join(fixture, 'project-a'), b = path.join(fixture, 'project-b');
 const system = process.env.SystemRoot || 'C:/Windows';
