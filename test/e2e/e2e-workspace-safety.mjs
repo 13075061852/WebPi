@@ -131,7 +131,10 @@ try {
   await press('Enter',13,'.chat-ws-tab.is-active');
   await until("(()=>{const r=document.querySelector('#chatSessionMenu').getBoundingClientRect();return r.left>=8 && r.right<=innerWidth-8 && r.bottom<=innerHeight-8})()", 'Menu overflows compact viewport');
   await shot('compact-workspace');
-  await app.send('Emulation.clearDeviceMetricsOverride');
+  // A hosted Windows desktop can be narrower than the preview breakpoint.
+  // Test Escape with a visible desktop pane, independently of monitor capacity.
+  await app.send('Emulation.setDeviceMetricsOverride', {width:1280,height:800,deviceScaleFactor:1,mobile:false});
+  await until("innerWidth===1280 && !document.body.classList.contains('preview-auto-collapsed')", 'Desktop layout not restored');
   await until("!!document.querySelector('#chatSessionMenu .conversation-search')", 'No title search');
   await ui(`const search=document.querySelector('.conversation-search');search.focus();search.value='alpha';search.dispatchEvent(new Event('input'));true`);
   assert.equal(await ui("document.querySelectorAll('.chat-session-item').length"), 1);
@@ -144,8 +147,9 @@ try {
   assert.deepEqual(await ui(draft), original);
   await shot('restored-A');
 
+  await until("!document.documentElement.classList.contains('layout-motion')", 'Workspace layout did not settle');
   await ui("if(document.body.classList.contains('preview-collapsed')) document.querySelector('#btnPreviewToggle').click()");
-  await until("!document.body.classList.contains('preview-collapsed')", 'Preview not visible');
+  await until("!document.body.classList.contains('preview-collapsed') && !document.querySelector('#center').inert && document.querySelector('#btnBrowser').checkVisibility()", 'Preview not visible');
   for (const [button,target,layer] of [['#btnBrowser','#previewAddress','#previewAddressForm'], ['#chatWorkspace','#chatWorkspace','#chatSessionMenu']]) {
     await ui(`window.__haloDispatch({type:'agent_start'});document.querySelector('#toasts').replaceChildren();document.querySelector('${button}').click()`);
     await until(`!document.querySelector('${layer}').hidden`, 'Layer did not open ' + layer);
@@ -157,6 +161,7 @@ try {
     assert.equal(await ui(aborted), true, 'Standalone Escape must still abort');
     await ui("window.__haloDispatch({type:'agent_end',messages:[],willRetry:false});window.__haloDispatch({type:'agent_settled'})");
   }
+  await app.send('Emulation.clearDeviceMetricsOverride');
   const metrics = await ui(`(()=>{
     const inner = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
     function bench(n) {
