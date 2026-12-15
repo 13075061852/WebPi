@@ -3,7 +3,7 @@
    Pi Halo — 远程 SSH 服务器列表、延迟探测与端口预览界面
    ============================================================ */
 
-import { mountConversationList } from './conversation-list.mjs';
+import { mountConversationList, mountRunningIndicator } from './conversation-list.mjs';
 
 export const portKey = (id, item) => JSON.stringify([id, item.protocol, item.address, item.port]);
 
@@ -351,6 +351,7 @@ export function createServerUI({
       });
       $(".server-group-new", group).addEventListener("click", () => void startNewServerSession(server.id));
       const rows = conversations.filter(c => c.serverId === server.id);
+      mountRunningIndicator(toggle, rows);
       if (!rows.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
       else mountConversationList(children, rows, { scope: 'server:' + server.id, active: S.state?.sessionFile, render(conversation) {
         const button = document.createElement("button");

@@ -91,8 +91,26 @@ try {
   assert.equal(waiting.size,8);
   await project(blank);
   assert.equal(await ui("document.querySelector('#input').value"),'未落盘的草稿');
-  for (const finish of [...waiting.values()].reverse()) finish();
+  const running = () => ui(`[...document.querySelectorAll('#projList .project-toggle .folder-running')]
+    .filter(n=>n.checkVisibility()).map(n=>n.parentElement.querySelector('span').textContent).sort()`);
+  const firstGroup = `[...document.querySelectorAll('#projList .project-group')].find(g=>g.querySelector('.project-toggle span').textContent==='Work-0')`;
+  await waitUntil(async ()=>(await running()).length===8,'Background folder indicators missing');
+  assert.deepEqual(await running(),workspaces.map(folder=>path.basename(folder)));
+  await ui(`(()=>{const fold=${firstGroup}.querySelector('.conversation-fold'); if(fold.getAttribute('aria-expanded')==='true')fold.click()})()`);
+  const folded = () => ui(`${firstGroup}.querySelector('.project-conversations').hidden`);
+  await waitUntil(folded,'Folder did not fold');
+  assert.ok((await running()).includes('Work-0'));
+  const shot=await app.send('Page.captureScreenshot',{format:'png',clip:{x:0,y:44,width:246,height:270,scale:1}});
+  fs.writeFileSync(path.join(fixture,'running-folders.png'),Buffer.from(shot.result.data,'base64'));
+  waiting.get('WORKSPACE_7')();
+  await waitUntil(async ()=>(await running()).length===7,'Completed project retained indicator');
+  assert.deepEqual(await running(),workspaces.slice(0,7).map(folder=>path.basename(folder)));
+  assert.equal(await folded(),true);
+  for (const finish of [...waiting.values()].slice(0,7).reverse()) finish();
   await waitUntil(()=>ui("window.halo.projectsList().then(r=>r.data.filter(p=>p.sessions?.some(s=>!s.running)).length===8)"),'Background tasks did not complete');
+  await waitUntil(async ()=>(await running()).length===0,'Stale running folder badges');
+  assert.equal(await folded(),true);
+  console.log('PASS running folder indicators survive folding and clear independently');
   const metrics=[];
   for (let round=0;round<rounds;round++) {
     for (let i=0;i<8;i++) await check(i);

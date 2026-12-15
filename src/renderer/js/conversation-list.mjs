@@ -8,6 +8,26 @@ const composing = new WeakMap();
 const boundSearch = new WeakSet();
 const rowSelector = 'button[data-conversation-file]:not(:disabled), button.conversation-more';
 
+/** Mount on a newly rendered folder header, independently of folding and paging.
+ * @param {HTMLElement} toggle
+ * @param {Array<{running?: boolean}>} rows
+ */
+export function mountRunningIndicator(toggle, rows) {
+  const count = rows.reduce((total, row) => total + (row.running ? 1 : 0), 0);
+  if (!count) return;
+  const indicator = document.createElement('i');
+  indicator.className = 'folder-running';
+  indicator.setAttribute('role', 'img');
+  const description = count + ' 个对话正在运行';
+  indicator.setAttribute('aria-label', description);
+  toggle.title += ' · ' + description;
+  const spinner = document.createElement('i');
+  spinner.className = 'conversation-spinner';
+  indicator.append(spinner);
+  if (count > 1) indicator.append(String(count));
+  toggle.append(indicator);
+}
+
 /** @param {KeyboardEvent} event */
 export function editingComposition(event) {
   return event.isComposing || event.keyCode === 229 || composing.has(event.target);

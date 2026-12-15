@@ -243,6 +243,41 @@ try {
   assert.equal(await ui("document.querySelector('#input').value"), '/skill:halo-project-debug ');
   assert.equal(await session(),retainedSession);
   console.log('PASS real skill changes, retained history/draft, examples and Chinese command discovery');
+  const bottom = "(()=>{const m=document.querySelector('#messages');return m.scrollHeight-m.clientHeight-m.scrollTop<=2})()";
+  const jump = "document.querySelector('#chatJump')";
+  async function clickJump(name) {
+    const point = await ui(`(()=>{const r=${jump}.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+    const clip = { x: point.x-145, y: point.y-53, width: 290, height: 104, scale: 1 };
+    const snap = await app.send('Page.captureScreenshot', { format: 'png', clip });
+    fs.writeFileSync(path.join(fixture, name + '.png'), Buffer.from(snap.result.data, 'base64'));
+    for (const type of ['mousePressed','mouseReleased']) {
+      await app.send('Input.dispatchMouseEvent', { type, ...point, button:'left', clickCount:1 });
+    }
+  }
+  const stream = (line, count) => ui(`window.__haloDispatch({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:${JSON.stringify((line+'\n\n').repeat(count))}}})`);
+  const readEarlier = async () => {
+    await ui("document.querySelector('#messages').scrollBy({top:-80,behavior:'instant'})");
+    await until(`!(${bottom}) && ${jump}.checkVisibility()`, 'Return control missing');
+    return ui("document.querySelector('#messages').scrollTop");
+  };
+  await ui("window.__haloDispatch({type:'agent_start'});window.__haloDispatch({type:'message_start',message:{role:'assistant'}})");
+  await stream('正在整理项目中的文件和对话记录。', 45);
+  await until(`document.querySelector('#messages').scrollTop>500 && ${bottom} && ${jump}.checkVisibility() && ${jump}.textContent.includes('正在输出')`, 'Streaming did not follow a large reply');
+  const reading = await readEarlier();
+  await stream('新增内容', 8);
+  await until("document.querySelector('#messages').textContent.includes('新增内容')", 'Missing delta');
+  assert.equal(await ui("document.querySelector('#messages').scrollTop"), reading);
+  await clickJump('streaming-jump');
+  await until(bottom, 'Streaming jump failed');
+  await stream('继续输出', 10);
+  await until(`document.querySelector('#messages').textContent.includes('继续输出') && ${bottom}`, 'Jump did not resume following');
+  await readEarlier();
+  await ui("window.__haloDispatch({type:'agent_end',messages:[],willRetry:false});window.__haloDispatch({type:'agent_settled'})");
+  await until(`${jump}.checkVisibility() && ${jump}.textContent.includes('回到底部')`, 'Idle return control missing');
+  await ui("document.documentElement.dataset.theme='dark'");
+  await clickJump('idle-jump');
+  await until(`${bottom} && ${jump}.hidden`, 'Idle jump did not hide at the bottom');
+  console.log('PASS streaming indicator, manual reading position, resume follow and idle jump');
   console.log(JSON.stringify({fixture,metrics}));
   await app.close();
   console.log('PASS model setup entry, failed switch, cross-project draft isolation and recovery, history paging/search/rename, Escape ownership and incremental Markdown');

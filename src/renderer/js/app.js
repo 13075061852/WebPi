@@ -1,4 +1,5 @@
 import { createFileEditor } from './file-editor.mjs';
+import { initChatScroll } from './chat-scroll.mjs';
 import { initTooltips } from './tooltips.mjs';
 import { createThemeMotion } from './theme-motion.mjs';
 import { fileIconFor } from './file-icons.mjs';
@@ -6,7 +7,7 @@ import { formatFileSize } from './file-size.mjs';
 import { createSessionPreviewState } from './session-preview-state.mjs';
 import { createComposerDrafts } from './composer-drafts.mjs';
 import { syncConversationSelection } from './conversation-selection.mjs';
-import { mountConversationList } from './conversation-list.mjs';
+import { mountConversationList, mountRunningIndicator } from './conversation-list.mjs';
 import { createConversationMotion } from './conversation-motion.mjs';
 import { resolvePreviewPath } from './preview-path.mjs';
 import { mountPDFPreview } from './pdf-preview.mjs';
@@ -70,6 +71,7 @@ const conversationMotion = createConversationMotion();
 const themeMotion = createThemeMotion({ applyTheme });
 const sessionPreviewState = createSessionPreviewState(localStorage);
 let environmentSettings;
+let chatScroll;
 let videoSettings;
 // A user can open Settings before the first idle frame. Both paths must
 // refresh the same controller without registering duplicate IPC listeners.
@@ -163,6 +165,7 @@ document.addEventListener("DOMContentLoaded", () => {
   try {
   document.body.classList.add("enter");
   wireUI();
+  chatScroll = initChatScroll();
   initResponsiveLayout({ onToggleSidebar: toggleSidebar, onChange: () => { void syncPreviewMotion(); } });
   initSidebarHeight();
   initAppUpdates({notify:toast});
@@ -627,6 +630,7 @@ function fmtTokens(n) {
 
 function setStreamingUI(v) {
   S.streaming = v;
+  chatScroll?.setStreaming(v);
   $("#btnSend").classList.toggle("streaming", v);
   $("#btnSend").title = v ? "中止 (Esc)" : "发送";
   if (v) startStatusTicker();
@@ -677,29 +681,30 @@ function wirePi() {
 }
 
 /* 后台会话事件刷新：仅更新左侧会话列表的运行徽标，不打扰当前视图 */
-const refreshSessionsDebounced = debounce(() => { try { loadSessions(); refreshServers(); } catch {} }, 400);
+const refreshSessionsDebounced = debounce(() => { try { loadSessions(); refreshServers(); } catch {} }, 180);
 
 let pendingSessionEvents = [];
 let restoredEventSeq = 0;
 const quotaRefreshedTools = new Set();
 function handlePiEvent(event, sessionId, seq) {
   if (!event) return;
+  // Background text deltas must not postpone another session's start/end refresh.
+  const lifecycle = event.type === "agent_start" || event.type === "message_start" ||
+    event.type === "message_end" || event.type === "agent_end" || event.type === "agent_settled";
   if (S.switchingSession) {
     pendingSessionEvents.push({ event, sessionId, seq });
-    refreshSessionsDebounced();
+    if (lifecycle) refreshSessionsDebounced();
     return;
   }
   // 多会话并发：只渲染焦点会话的事件；其他会话事件仅刷新列表运行状态
   if (sessionId && S.state?.sessionId && sessionId !== S.state.sessionId) {
     window.__piDebug.ignored++;
-    refreshSessionsDebounced();
+    if (lifecycle) refreshSessionsDebounced();
     return;
   }
   if (seq && seq <= restoredEventSeq) return;
   // 焦点/后台会话的生命周期变化 → 刷新左侧运行徽标（message_start 时新会话落盘进列表）
-  if (event.type === "agent_start" || event.type === "message_start" || event.type === "message_end" || event.type === "agent_end" || event.type === "agent_settled") {
-    refreshSessionsDebounced();
-  }
+  if (lifecycle) refreshSessionsDebounced();
   switch (event.type) {
       case "extension_notice": {
         const note = document.createElement("div");
@@ -711,7 +716,7 @@ function handlePiEvent(event, sessionId, seq) {
         pre.textContent = String(event.message || "").replace(/\x1b\[[0-9;]*m/g, "");
         note.append(label, pre);
         $("#messages").appendChild(note);
-        scrollDown(true);
+        scrollDown();
         break;
       }
       case "message_start": onMessageStart(event.message); break;
@@ -4005,8 +4010,10 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
         await newSession(p.cwd); await loadProjects(); $("#input").focus();
       } catch (error) { toast(error?.message || '新建对话失败', 'err'); }
     });
-    if (!p.sessions?.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
-    else mountConversationList(children, p.sessions.filter(sessionNotDeleted), {
+    const conversations = (p.sessions || []).filter(sessionNotDeleted);
+    mountRunningIndicator(toggle, conversations);
+    if (!conversations.length) children.innerHTML = '<div class="server-conversation-empty">暂无对话，点击右上角新建</div>';
+    else mountConversationList(children, conversations, {
       scope: "project:" + normPath(p.cwd), active: S.state?.sessionFile, render(session) {
       const row = document.createElement("div"); row.className = "project-conversation server-conversation-row";
       const button = document.createElement("button"); button.className = "project-conversation-name server-conversation";
@@ -4173,12 +4180,7 @@ function autoGrow() {
 
 function scrollDown(force = false) {
   if (S.historyHost) return;
-  const m = $("#messages");
-  if (m.classList.contains("restoring")) return;
-  const nearBottom = m.scrollHeight - m.scrollTop - m.clientHeight < 120;
-  // "instant" bypasses the CSS smooth behavior: per-delta smooth scrolls keep
-  // interrupting each other and permanently fall behind fast streaming output
-  if (force || nearBottom) m.scrollTo({ top: m.scrollHeight, behavior: "instant" });
+  chatScroll?.scrollDown(force);
 }
 
 /* ============================================================
