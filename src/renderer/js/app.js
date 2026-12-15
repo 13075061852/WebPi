@@ -71,6 +71,14 @@ const themeMotion = createThemeMotion({ applyTheme });
 const sessionPreviewState = createSessionPreviewState(localStorage);
 let environmentSettings;
 let videoSettings;
+// A user can open Settings before the first idle frame. Both paths must
+// refresh the same controller without registering duplicate IPC listeners.
+function getEnvironmentSettings() {
+  return environmentSettings ??= initEnvironmentSettings();
+}
+function getVideoSettings() {
+  return videoSettings ??= initVideoSettings({ onSaved: () => void loadVideoBalance() });
+}
 let proxySettings;
 let digitalHuman;
 let gitRepositoriesUI;
@@ -168,8 +176,8 @@ document.addEventListener("DOMContentLoaded", () => {
     void window.halo.rendererReady?.().catch(() => {});
     // Settings/account/network work can wait until the first interactive frame.
     const background = () => {
-      environmentSettings = initEnvironmentSettings();
-      videoSettings = initVideoSettings({ onSaved: () => void loadVideoBalance() });
+      getEnvironmentSettings();
+      getVideoSettings();
       void loadVideoBalance();
       updateAuthSummary();
       void gitRepositoriesUI?.loadLocal?.().catch(() => {});
@@ -2771,9 +2779,9 @@ function wireUI() {
     document.querySelectorAll("#settingsModal .set-nav").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll("#settingsModal .set-pane").forEach((p) => p.classList.toggle("active", p.id === "setPane-" + b.dataset.pane));
     if (b.dataset.pane === "usage") loadUsage(); // 打开面板时刷新统计
-    if (b.dataset.pane === "environment") void environmentSettings?.refresh();
+    if (b.dataset.pane === "environment") void getEnvironmentSettings().refresh();
     if (b.dataset.pane === "proxy") void proxySettings?.refresh();
-    if (b.dataset.pane === "video") void videoSettings?.refresh();
+    if (b.dataset.pane === "video") void getVideoSettings().refresh();
     if (b.dataset.pane === 'digital-human') void getDigitalHuman().openProfile();
     if (b.dataset.pane === 'pkgs') packagePanel.open();
     if (b.dataset.pane === "login") void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
@@ -4244,9 +4252,9 @@ function openSettings(pane) {
   }
   syncThemeChoices();
   openModal("settingsModal");
-  if ($("#setPane-environment").classList.contains("active")) void environmentSettings?.refresh();
+  if ($("#setPane-environment").classList.contains("active")) void getEnvironmentSettings().refresh();
   if ($("#setPane-proxy").classList.contains("active")) void proxySettings?.refresh();
-  if ($("#setPane-video").classList.contains("active")) void videoSettings?.refresh();
+  if ($("#setPane-video").classList.contains("active")) void getVideoSettings().refresh();
   if ($('#setPane-digital-human').classList.contains('active')) void getDigitalHuman().openProfile();
   if ($("#setPane-login").classList.contains("active")) void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   if ($('#setPane-pkgs').classList.contains('active')) packagePanel.open();

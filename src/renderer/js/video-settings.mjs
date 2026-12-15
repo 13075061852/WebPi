@@ -167,7 +167,8 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
   }
   function updateControls() {
     const controls = /** @type {NodeListOf<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>} */ (form.querySelectorAll('input, select, button'));
-    controls.forEach(node => { node.disabled = busy; });
+    // Network selection belongs to the global proxy settings, even when idle.
+    controls.forEach(node => { node.disabled = busy || node.id === 'videoNetwork'; });
     get('videoProviders').querySelectorAll('button').forEach(node => { node.disabled = busy; });
     get('videoTest').disabled = busy || (!savedFor(selectedProvider).hasApiKey && !get('videoApiKey').value.trim());
   }

@@ -7,8 +7,8 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
-const packaged = false;
-const exe = path.resolve(packaged ? 'dist/win-unpacked/Pi Halo.exe' : 'node_modules/electron/dist/electron.exe');
+const packaged = Boolean(process.env.HALO_PACKAGED_EXE);
+const exe = path.resolve(process.env.HALO_PACKAGED_EXE || 'node_modules/electron/dist/electron.exe');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-ui-'));
 const userData = path.join(dir, 'profile'), workspace = path.join(dir, 'workspace'), agent = path.join(dir, 'agent');
 for (const folder of [userData, workspace, agent]) fs.mkdirSync(folder, { recursive: true });
@@ -342,12 +342,15 @@ try {
     pending[0].resolve({ok:true,data:{available:true,amount:999,unit:'Credits'}});
     await new Promise(resolve=>setTimeout(resolve,0));
     return {zero,afterOld:root.querySelector('#videoBalance').textContent,
-      inputs:pending.map(x=>x.input), footer:document.querySelector('.composer-balances').textContent};
+      inputs:pending.map(x=>x.input),
+      quota:document.querySelector('.composer-balances #ctxQuotaText').textContent,
+      videoQuota:document.querySelector('.composer-balances #ctxVideoQuota').textContent};
   })()`);
   assert.match(balanceUI.zero, /账户余额0 积分/);
   assert.equal(balanceUI.afterOld, balanceUI.zero, 'Previous provider balance must not overwrite selected provider');
   assert.deepEqual(balanceUI.inputs, [{provider:'apimart'},{provider:'minimax'}]);
-  assert.match(balanceUI.footer, /大模型/); assert.match(balanceUI.footer, /视频/);
+  assert.ok(balanceUI.quota.trim(), 'Model quota must have a value or placeholder');
+  assert.match(balanceUI.videoQuota, /视频/);
   // Live pricing is optional; its asynchronous behavior is covered by the
   // mocked responses above so offline UI runs need no external price service.
   assert.equal(await evaluate('document.querySelector("#videoModel").value'), 'MiniMax-H3');

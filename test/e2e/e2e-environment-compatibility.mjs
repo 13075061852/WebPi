@@ -92,9 +92,31 @@ try {
   await command('Emulation.setDeviceMetricsOverride', { width: 1120, height: 900, deviceScaleFactor: 1, mobile: false });
   await command('Emulation.setFocusEmulationEnabled', { enabled: true });
   await until(() => evaluate('!!window.__haloDispatch && window.halo.startupState().then(r=>r.data.ready)'), 'startup');
+  // Recreate a user opening Settings before Chromium finds an idle frame.
+  // Hold the actual deferred boot callback until after the first pane click.
+  const { identifier } = await command('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const schedule = window.requestIdleCallback;
+    window.requestIdleCallback = callback => {
+      window.requestIdleCallback = schedule;
+      window.releaseIdle = callback;
+      return 1;
+    };` });
+  let loaded = false;
+  const onLoad = event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') loaded = true; };
+  ws.addEventListener('message', onLoad);
+  await command('Page.reload');
+  await until(() => loaded, 'reloaded fixture');
+  ws.removeEventListener('message', onLoad);
+  await command('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await until(() => evaluate('!!window.releaseIdle && document.visibilityState==="visible"'), 'deferred settings initialization');
   assert.deepEqual((await evaluate('window.halo.githubStatus()')).data.accounts, []);
   assert.equal((await evaluate('window.halo.cloudflareStatus()')).data.authorized, false);
-  await click('#btnSettings'); await click('.set-nav[data-pane="environment"]');
+  await click('#btnSettings');
+  await until(() => evaluate(`document.querySelector('#settingsModal').checkVisibility() &&
+    document.querySelector('#settingsModal').getAnimations({subtree:true}).every(a=>a.effect.getTiming().iterations===Infinity || a.playState!=='running')`), 'settings open');
+  await click('.set-nav[data-pane="environment"]');
+  await until(() => evaluate('document.querySelector("#setPane-environment.active")?.checkVisibility()'), 'environment pane open');
+  await evaluate('window.releaseIdle();delete window.releaseIdle;true');
   await until(() => evaluate('document.querySelector("#setPane-environment").getAttribute("aria-busy")==="false"'), 'initial environment snapshot');
   const ipcSnapshot = await evaluate('window.halo.environmentStatus()');
   assert.equal(ipcSnapshot.data.installer.available, false);
