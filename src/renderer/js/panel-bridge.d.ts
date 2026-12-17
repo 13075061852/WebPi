@@ -6,7 +6,7 @@ type PanelReply<T = unknown> = Promise<
   { ok: true; data: T; error?: never } | { ok: false; error: string; data?: never }
 >;
 type TreeEntry = { path: string; name: string } & (
-  { dir: true; children: TreeEntry[] } | { dir: false; size: number }
+  { dir: true; children?: TreeEntry[]; total?: number; version?: string; error?: string } | { dir: false; size?: number }
 );
 type ServerPort = { port: number; protocol: string; address: string; process: string; pid: string };
 type ServerLatency = { id: string; status: 'ok' | 'timeout' | 'unreachable'; ms: number | null; checkedAt: number };
@@ -16,7 +16,7 @@ type ServerRow = {
 type AuthProvider = {
   id: string; name: string; canOAuth: boolean; canApiKey: boolean; configured: boolean; subscription: boolean;
   accounts?: { id: string; label: string; quota: unknown; plan?: string; savedAt?: number }[];
-  currentId?: string; activeId?: string; hasStored?: boolean;
+  currentId?: string; activeId?: string; hasStored?: boolean; apiKeyName?: string; quotaNotice?: string;
 };
 type PanelModel = { id: string; provider: string; name: string; reasoning: boolean; contextWindow: number; error?: never };
 type BuiltinSkill = {
@@ -88,7 +88,7 @@ interface Window {
   }) => TerminalWidget;
   FitAddon: { FitAddon: new () => TerminalFit };
   readonly halo: AppApi & TerminalApi & ShellApi & IntegrationApi & MediaApi & {
-    readTree(): PanelReply<{ root: string; tree: TreeEntry[]; truncated: boolean }>;
+    readTree(options?: { dir?: string; offset?: number; limit?: number; reveal?: string; query?: string }): PanelReply<{ root: string; tree: TreeEntry[]; total: number; version?: string }>;
     createEntry(options: { parent: string | null; name: string; kind: 'file' | 'dir' }): PanelReply<{ path: string }>;
     deleteEntry(target: string): PanelReply<{ deleted: string }>;
     authProviders(): PanelReply<AuthProvider[]>;

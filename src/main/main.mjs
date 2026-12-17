@@ -57,8 +57,6 @@ const ICON = path.join(DIST, "assets", "icon-rounded.png");
 
 /* 统一限额/常量（调参只改这里） */
 const LIMITS = {
-  TREE_CAP: 1200,        // 文件树最多条目
-  TREE_DEPTH: 8,         // 文件树最大深度
   FILE_READ: 512 * 1024, // 单文件读取上限
   PREVIEW: 8 * 1024 * 1024,  // 预览协议单文件上限
   IMAGE_PICK: 25 * 1024 * 1024, // 附加图片单张上限
@@ -718,13 +716,23 @@ function bootstrap() {
 
   /* 文件树 watcher：项目内文件变化（含外部编辑器修改）时通知渲染层刷新；
    * 失败（EPERM 等）时静默降级 —— 渲染层在工具写入后仍会主动刷新 */
-  let treeWatcher = null, treeWatchTimer = null;
-  const armTreeWatcher = () => {
+  let treeWatcher = null, treeWatchTimer = null, watchedRoot;
+  const listedDirectories = new Set();
+  const armTreeWatcher = (dir, firstPage) => {
     try {
-      disarmTreeWatcher();
       const root = bridge.cwd || process.cwd();
+      // Also watch hidden/generated entries when their parent was explicitly listed.
+      if (firstPage && dir === path.resolve(root)) listedDirectories.clear();
+      listedDirectories.add(path.relative(root, dir));
+      if (treeWatcher && watchedRoot === root) return;
+      disarmTreeWatcher();
+      watchedRoot = root;
       treeWatcher = fs.watch(root, { recursive: true }, (_ev, fname) => {
-        if (!shouldRefreshTree(fname)) return;
+        if (!shouldRefreshTree(fname)) {
+          if (!fname) return;
+          const parent = path.dirname(String(fname));
+          if (!listedDirectories.has(parent === '.' ? '' : parent)) return;
+        }
         clearTimeout(treeWatchTimer);
         treeWatchTimer = setTimeout(() => emit("halo:tree-changed", {}), LIMITS.TREE_WATCH_DEBOUNCE);
       });

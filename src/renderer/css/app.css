@@ -800,6 +800,10 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 
 .ws-tree { flex: 1; overflow: auto; padding: 0 6px 12px; }
 
+.tree-note { display: block; width: 100%; padding: 7px 4px; font-size: 12px; color: var(--txt-dim); text-align: center; }
+.tree-more { border-radius: 7px; cursor: pointer; }
+.tree-more:hover, .tree-more:focus-visible { background: var(--hair); color: var(--txt); }
+
 .trow {
   position: relative;
   display: flex; align-items: center; gap: 6px;
@@ -1628,7 +1632,6 @@ body.focus-mode #btnFocus .ic-collapse { display: block; }
 #messages > * { flex-shrink: 0; min-width: 0; width: 100%; max-width: 820px; margin-inline: auto; }
 .chat-jump-anchor { position: relative; flex: none; height: 0; }
 #messages:empty + .chat-jump-anchor, #chat[aria-busy="true"] .chat-jump-anchor { display: none; }
-#messages:has(+ .chat-jump-anchor .is-streaming) { padding-bottom: 54px; }
 #chatJump {
   position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
   display: flex; align-items: center; gap: 6px; white-space: nowrap;

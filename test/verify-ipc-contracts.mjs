@@ -61,7 +61,7 @@ assert.throws(() => api.saveEditableFile({...saved,revision:''}), /请求参数/
 assert.throws(() => api.projectReorder([project,null]), /请求参数/);
 assert.throws(() => api.authAccountRename('secret-account',null,'name'), error => !error.message.includes('secret-account'));
 const replies = {
-  'halo:read-editable-file':saved, 'halo:read-tree':{root:project,tree:[],truncated:false}, 'halo:get-state':state,
+  'halo:read-editable-file':saved, 'halo:read-tree':{root:project,tree:[],total:0}, 'halo:get-state':state,
   'halo:snapshot-view':{state,messages:[]}, 'halo:list-sessions':[{name:'Example',file,running:false}],
   'halo:pty-history-status':history, 'halo:pty-list':{terminals:[],history},
 };

@@ -9,7 +9,7 @@ export function initChatScroll() {
   const atEnd = () => messages.scrollHeight - messages.clientHeight - messages.scrollTop <= 2;
 
   function render() {
-    button.hidden = !streaming && following;
+    button.hidden = following;
   }
 
   function scrollDown(force = false) {
@@ -55,7 +55,6 @@ export function initChatScroll() {
     button.classList.toggle('is-streaming', active);
     label.textContent = active ? '正在输出' : '回到底部';
     button.setAttribute('aria-label', active ? '正在输出，点击回到底部' : '回到底部');
-    render();
   }
   return { scrollDown, setStreaming };
 }

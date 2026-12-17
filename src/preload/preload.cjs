@@ -148,7 +148,7 @@ contextBridge.exposeInMainWorld("halo", {
 
   // workspace / preview
   importFiles: (files, root, target) => ipcRenderer.invoke("halo:import-files", { sources: files.map(file => webUtils.getPathForFile(file)), root, target }),
-  readTree: () => ipcRenderer.invoke("halo:read-tree"),
+  readTree: options => ipcRenderer.invoke("halo:read-tree", options),
   documentPreview: (file, page) => ipcRenderer.invoke("halo:document-preview", { file, page }),
   attachmentPreview: (file, page) => ipcRenderer.invoke('halo:attachment-preview', { file, page }),
   attachmentFiles: files => ipcRenderer.invoke('halo:attachment-files', files),

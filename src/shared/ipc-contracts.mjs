@@ -58,7 +58,7 @@ const requests = {
   'halo:project-add': [shape({ dir: name })],
   'halo:project-rename': [shape({ cwd: name, name })],
   'halo:project-reorder': [shape({ cwds: array(name) })],
-  'halo:read-tree': [],
+  'halo:read-tree': [optional(shape({ dir: optional(name), offset: optional(index), limit: optional(index), reveal: optional(name), query: optional(text) }))],
   'halo:read-file': [name],
   'halo:read-editable-file': [name],
   'halo:save-editable-file': [file],
@@ -97,7 +97,7 @@ const requests = {
 /** @type {Readonly<Record<string, Check>>} */
 const replies = {
   'halo:read-editable-file': file,
-  'halo:read-tree': shape({ root: name, tree: Array.isArray, truncated: bool }),
+  'halo:read-tree': shape({ root: name, tree: Array.isArray, total: index }),
   'halo:get-state': state,
   'halo:snapshot-view': shape({ state, messages: Array.isArray }),
   'halo:list-sessions': array(shape({ file: name, name: text, running: bool })),

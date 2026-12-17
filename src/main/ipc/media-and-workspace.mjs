@@ -7,7 +7,7 @@ import { createArtifactFileInspector } from "../artifact-files.mjs";
 import { previewDocument } from "../document-preview.mjs";
 import { previewAttachment, attachmentFileMetadata } from "../attachment-preview.mjs";
 import { readPreviewFile } from "../read-preview-file.mjs";
-import { TREE_IGNORED as IGNORE } from "../tree-watch.mjs";
+import { readDirectoryPage, searchWorkspace } from "../workspace-tree.mjs";
 
 export function registerMediaAndProxyIpc({
   handle, dialog, session, getMainWin,
@@ -75,35 +75,17 @@ export function registerWorkspaceIpc({
     return importWorkspaceFiles(currentRoot, target || currentRoot, sources);
   });
 
-  handle("halo:read-tree", async () => {
-    armTreeWatcher();
+  let searchId = 0;
+  handle("halo:read-tree", async (options = {}) => {
     const root = path.resolve(bridge.cwd || ".");
-    let count = 0;
-    const walk = async (dir, depth) => {
-      if (depth > limits.TREE_DEPTH || count > limits.TREE_CAP) return [];
-      let entries = [];
-      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return []; }
-      entries.sort((a, b) => (a.isDirectory() === b.isDirectory())
-        ? a.name.localeCompare(b.name)
-        : (a.isDirectory() ? -1 : 1));
-      const out = [];
-      for (const e of entries) {
-        if (count > limits.TREE_CAP) break;
-        if (IGNORE.has(e.name) || e.name.startsWith(".")) continue;
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) {
-          count++;
-          out.push({ name: e.name, path: full, dir: true, children: await walk(full, depth + 1) });
-        } else {
-          count++;
-          let size = 0;
-          try { size = (await fs.promises.stat(full)).size; } catch { /* Unreadable entry reports 0 bytes. */ }
-          out.push({ name: e.name, path: full, dir: false, size });
-        }
-      }
-      return out;
-    };
-    return { root, tree: await walk(root, 0), truncated: count > limits.TREE_CAP };
+    if (options.query !== undefined) {
+      const id = ++searchId;
+      return searchWorkspace(root, options.query, () => id !== searchId || root !== path.resolve(bridge.cwd || "."));
+    }
+    const dir = options.dir ? path.resolve(options.dir) : root;
+    if (!isInsideProject(dir)) throw new Error("目录不存在或超出项目范围");
+    armTreeWatcher(dir, !options.offset);
+    return readDirectoryPage(root, dir, options);
   });
 
   const VALID_NAME = /^[^\\/:*?"<>|]+$/;

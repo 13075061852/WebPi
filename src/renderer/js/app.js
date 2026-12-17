@@ -1821,12 +1821,15 @@ const toPiImage = (i) => ({
 });
 
 let mentionItems = [], mentionIndex = 0, mentionStart = 0;
+let mentionSearch = 0;
 function closeMentions() {
+  mentionSearch++;
   $("#mentionMenu").hidden = true;
   $("#input").setAttribute("aria-expanded", "false");
   $("#input").removeAttribute("aria-activedescendant");
 }
 function updateMentions() {
+  const search = ++mentionSearch;
   const input = $("#input"), before = input.value.slice(0, input.selectionStart);
   if (/^\/[^\s]*$/.test(before) && input.selectionStart === input.selectionEnd) return updateCommandSuggestions(before.slice(1));
   // A closing quote completes a file reference; following prose is not a query.
@@ -1840,7 +1843,22 @@ function updateMentions() {
   walk(S.treeData?.tree);
   mentionItems = all.filter((n) => (n.name + " " + n.path).toLowerCase().includes(query)).slice(0, 40);
   mentionIndex = 0;
-  $(".mention-heading").textContent = "文件与文件夹 · " + (all[0]?.name || "当前项目");
+  showFileMentions(input, all[0]?.name);
+  if (S.treeData && mentionItems.length < 40) {
+    setTimeout(async () => {
+      if (search !== mentionSearch || cwd !== S.state?.cwd) return;
+      const result = await window.halo.readTree({ query }).catch(() => null);
+      if (search !== mentionSearch || cwd !== S.state?.cwd || !result?.data) return;
+      const seen = new Set(mentionItems.map(item => item.path));
+      const extra = result.data.tree.filter(item => !seen.has(item.path));
+      if (!extra.length) return;
+      mentionItems = mentionItems.concat(extra).slice(0, 40);
+      showFileMentions(input, all[0]?.name);
+    }, 180);
+  }
+}
+function showFileMentions(input, projectName) {
+  $(".mention-heading").textContent = "文件与文件夹 · " + (projectName || "当前项目");
   const options = $("#mentionOptions"); options.replaceChildren();
   for (const [i, item] of mentionItems.entries()) {
     const button = document.createElement("button");
@@ -3067,7 +3085,7 @@ function wireUI() {
     const root = S.treeData?.root;
     if (!root) return toast("请先打开项目", "err");
     const folder = e.target instanceof Element && e.target.closest(".trow.dir");
-    const target = (folder instanceof HTMLElement && folder.title) || root;
+    const target = (folder instanceof HTMLElement && folder.dataset.path) || root;
     const files = Array.from(e.dataTransfer.files);
     if (!files.length) return;
     const seq = S.sessionSwitchSeq;
@@ -3079,7 +3097,7 @@ function wireUI() {
       const { imported, failed } = reply.data;
       if (imported.length) toast(`已导入 ${imported.length} 个文件`, "ok");
       if (failed.length) toast(failed.map(item => `${item.name}：${item.error}`).join("；"), "err");
-      if (seq === S.sessionSwitchSeq) { S.expanded.add(target); await loadTree(true); }
+      if (seq === S.sessionSwitchSeq) { S.expanded.add(target); await loadTree(true, imported.at(-1)); }
     } catch (error) { toast(error.message, "err"); }
     finally { importingFiles = false; fileTree.removeAttribute("aria-busy"); }
   });
