@@ -3,17 +3,20 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { quotaAuthError, quotaAuthExpired, quotaResponseError } from "./quota-auth.mjs";
+import { fetchKimiQuota } from "./quota-kimi.mjs";
+import { fetchCopilotQuota } from "./quota-copilot.mjs";
+import { fetchGoogleUltraQuota } from "./quota-google-ultra.mjs";
 
 /* ---------------- 模型剩余额度（多制度） ----------------
  * points  积分制（AutoClaw）：agent-assetmgr 钱包接口 total_balance
  * balance 余额制（DeepSeek / Moonshot / OpenRouter / MiniMax / StepFun / OpenAI 赠金）：官方余额接口，货币金额
- * windows 订阅制（OpenAI Codex / Z.AI·智谱 GLM Coding）：5h + 周/7天滚动窗口百分比
+ * windows 订阅制：按时间窗或套餐项目显示剩余比例。Claude 只读取已有对话的响应。
  * 未接入的 provider 显示占位提示（不伪装百分比）
  */
 
 export function quotaKindFor(provider) {
   if (provider === "autoclaw") return "points";
-  if (["openai-codex", "zai", "zai-coding-cn"].includes(provider)) return "windows";
+  if (["openai-codex", "zai", "zai-coding-cn", "kimi-coding", "github-copilot", "anthropic", "google-ai-ultra"].includes(provider)) return "windows";
   if (["deepseek", "moonshotai", "moonshotai-cn", "openrouter", "minimax", "minimax-cn", "stepfun", "openai"].includes(provider)) return "balance";
   return "context";
 }
@@ -229,6 +232,9 @@ export async function fetchProviderQuota(provider, cred, { getCredential, storeD
     case "autoclaw": return quotaAutoclaw(storeData, fetchImpl);
     case "deepseek": return quotaDeepSeek(cred, getCredential, fetchImpl);
     case "openai-codex": return quotaCodex(cred, getCredential, fetchImpl);
+    case "kimi-coding": return fetchKimiQuota(cred === undefined ? getCredential?.(provider) : cred, fetchImpl);
+    case "github-copilot": return fetchCopilotQuota(cred === undefined ? getCredential?.(provider) : cred, fetchImpl);
+    case "google-ai-ultra": return fetchGoogleUltraQuota(cred === undefined ? getCredential?.(provider) : cred, fetchImpl);
     case "zai":
     case "zai-coding-cn": return quotaZai(provider, cred, getCredential, fetchImpl);
     case "moonshotai": return quotaMoonshot(provider, "https://api.moonshot.ai", "USD", cred, getCredential, fetchImpl);

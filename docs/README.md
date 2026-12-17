@@ -21,6 +21,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [开发指南](DEVELOPMENT.md) | 源码启动、目录职责、测试与构建入口 |
+| [官网维护指南](WEBSITE.md) | 本地预览、功能目录、视频素材与静态检查 |
 | [Windows 发布流程](RELEASING.md) | 本地打包、发布门禁、产物复用、上传和恢复 |
 | [UI 性能](UI-PERFORMANCE.md) | 渲染和交互性能说明 |
 | [安装性能](INSTALLATION-PERFORMANCE.md) | 安装过程与优化记录 |

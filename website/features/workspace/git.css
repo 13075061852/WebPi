@@ -1,0 +1,207 @@
+#git-lab {
+  --gl-accent: #acbfff;
+  --gl-dim: #9cabc6;
+  --gl-rule: 1px solid #ffffff17;
+  --gl-tint: #879fff20;
+  color: #e8ecfb;
+  text-align: left;
+  font-size: .875rem;
+  line-height: 1.55;
+}
+#git-lab [hidden] { display: none !important; }
+#git-lab :is(.lab-side, .lab-main, .lab-chat) { min-width: 0; }
+#git-lab svg { width: 1rem; height: 1rem; }
+#git-lab button:disabled { cursor: default; opacity: .56; }
+#git-lab button:focus-visible { outline-offset: -2px; }
+#git-lab :is(.gl-heading, .gl-toolbar, .gl-toolbar span, .gl-file-title, .gl-reset, .gl-submit-row, .gl-repos button, .gl-repos span, .gl-files > div) {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+#git-lab .lab-side { padding: .9rem .55rem; }
+#git-lab .gl-heading { font-size: .875rem; font-weight: 600; }
+#git-lab .lab-side .gl-heading { padding-inline: .5rem; }
+#git-lab .gl-repos { margin-top: .6rem; }
+#git-lab .gl-repos button {
+  width: 100%;
+  justify-content: space-between;
+  padding: .5rem;
+  min-height: 2.65rem;
+  color: #d3dbef;
+  border-radius: .48rem;
+}
+#git-lab .gl-repos svg { color: var(--gl-dim); }
+#git-lab .gl-repos button[aria-pressed=true] { background: var(--gl-tint); color: white; }
+#git-lab .gl-repos button[aria-pressed=true] svg { color: var(--gl-accent); }
+#git-lab .gl-repos small {
+  color: #ffc685;
+  background: #ffac4c14;
+  border-radius: .33rem;
+  padding: .12rem .34rem;
+  font-size: .75rem;
+  white-space: nowrap;
+}
+#git-lab [data-repo=api] small { color: #ceb5ff; background: #b676ff1a; }
+#git-lab [data-repo=docs] small { color: #85ccff; background: #52baff19; }
+#git-lab .gl-repos .gl-clean { color: #81e4c6; background: #55d69816; }
+#git-lab .gl-files-heading {
+  margin: .9rem 0 .45rem;
+  padding-top: 1rem;
+  border-top: var(--gl-rule);
+  justify-content: space-between;
+}
+#git-lab .gl-count { font-size: .8125rem; font-weight: 400; color: var(--gl-accent); }
+#git-lab .gl-files { color: var(--gl-dim); }
+#git-lab .gl-files > div { padding-left: .45rem; border-radius: .42rem; }
+#git-lab .gl-files > div:has(button[aria-pressed=true]) { background: #ffffff0c; }
+#git-lab .gl-files button {
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  padding: .56rem .12rem;
+  color: #c6d1eb;
+  font-size: .85rem;
+  overflow-wrap: anywhere;
+}
+#git-lab .gl-files input {
+  cursor: pointer;
+  appearance: auto;
+  margin: 0;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  accent-color: var(--gl-accent);
+}
+#git-lab .gl-files [aria-pressed=true] { color: white; }
+#git-lab .gl-files > div:hover, #git-lab .gl-repos button:not(:disabled):hover { background: #ffffff12; }
+
+#git-lab .lab-main { display: flex; flex-direction: column; }
+#git-lab .gl-toolbar {
+  min-height: 3.22rem;
+  justify-content: space-between;
+  padding-inline: 1.1rem;
+  border-bottom: var(--gl-rule);
+}
+#git-lab .gl-toolbar span { color: var(--gl-accent); }
+#git-lab .gl-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: auto; }
+#git-lab .gl-file-title {
+  font-size: .875rem;
+  padding: .8rem 1.1rem;
+  gap: .5rem;
+}
+#git-lab .gl-file-title span { overflow-wrap: anywhere; }
+#git-lab .gl-file-title small { color: var(--gl-dim); margin-right: auto; white-space: nowrap; font-size: .8rem; }
+#git-lab .gl-file-title b { font-family: Consolas, monospace; white-space: nowrap; }
+#git-lab .gl-plus { color: #79e1bb; }
+#git-lab .gl-minus { color: #ff98af; }
+#git-lab .gl-diff {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: .875rem;
+  line-height: 1.8;
+  color: #d4e0f5;
+  padding-bottom: .875rem;
+}
+#git-lab .gl-diff > div {
+  display: grid;
+  grid-template-columns: 2.4rem 1ch minmax(0, 1fr);
+  gap: .6rem;
+  padding-right: .5rem;
+}
+#git-lab .gl-diff > .gl-plus { background: #2de29a12; }
+#git-lab .gl-diff > .gl-minus { background: #ff658a14; }
+#git-lab .gl-diff span {
+  color: var(--gl-dim);
+  border-right: var(--gl-rule);
+  padding-right: .65rem;
+  text-align: right;
+  user-select: none;
+}
+#git-lab .gl-diff code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+#git-lab .gl-empty {
+  margin: auto;
+  max-width: 23rem;
+  padding: 2.2rem 1.35rem;
+  text-align: center;
+}
+#git-lab .gl-empty svg { width: 2rem; height: 2rem; margin: 0 auto 1rem; color: var(--gl-accent); }
+#git-lab .gl-empty strong { font-size: 1.1rem; }
+#git-lab .gl-empty p { margin-top: .5rem; color: var(--gl-dim); }
+#git-lab .gl-action { padding: .85rem 1.1rem 1rem; border-top: var(--gl-rule); }
+#git-lab .gl-action label { display: block; margin-bottom: .45rem; }
+#git-lab #git-lab-message {
+  display: block;
+  width: 100%;
+  padding: .58rem .8rem;
+  font: inherit;
+  color: white;
+  background: #03061066;
+  border: 1px solid #ffffff26;
+  border-radius: .5rem;
+  margin-bottom: .75rem;
+}
+#git-lab #git-lab-message::placeholder { color: var(--gl-dim); }
+#git-lab .gl-submit-row { justify-content: space-between; min-height: 2.4rem; }
+#git-lab .gl-result { font-size: .8125rem; color: var(--gl-dim); overflow-wrap: anywhere; }
+#git-lab .gl-result.gl-done { color: #82e2bf; max-height: 3.15em; overflow: auto; }
+#git-lab .gl-submit, #git-lab .gl-recommend {
+  border-radius: .5rem;
+  padding: .5rem .95rem;
+  font-weight: 600;
+}
+#git-lab .gl-submit { flex: none; background: #dce5ff; color: #0b142a; }
+#git-lab .gl-submit:not(:disabled):hover { background: #fff; }
+
+#git-lab .lab-chat { display: flex; flex-direction: column; }
+#git-lab .lab-chat .gl-heading { gap: .55rem; font-size: .94rem; }
+#git-lab .gl-advice { margin: 1.5rem 0 auto; }
+#git-lab .gl-advice strong { display: block; color: white; font-size: .98rem; }
+#git-lab .gl-advice p { color: #bbc6df; margin-top: .8rem; line-height: 1.75; }
+#git-lab .gl-advice code { color: var(--gl-accent); }
+#git-lab .gl-numbers { display: flex; align-items: center; gap: 1rem; margin: 1.15rem 0; }
+#git-lab .gl-numbers span { font-size: .8125rem; color: var(--gl-dim); }
+#git-lab .gl-numbers b { color: white; display: block; font-size: 1.22rem; font-weight: 600; }
+#git-lab .gl-numbers span:last-child b { color: #8ce5ce; }
+#git-lab .gl-numbers i { font-style: normal; color: var(--gl-dim); margin-top: 1.15rem; }
+#git-lab .gl-recommend { margin-top: .9rem; color: #c5d2ff; background: var(--gl-tint); border: 1px solid #93acff42; }
+#git-lab .gl-recommend:hover { background: #91a6ff30; }
+#git-lab .gl-advice .gl-aside { color: var(--gl-dim); font-size: .8125rem; }
+#git-lab .gl-reset { margin-top: 1.05rem; align-self: start; color: var(--gl-dim); min-height: 2rem; }
+#git-lab .gl-reset:hover { color: white; }
+
+@media (max-width: 980px) {
+  #git-lab .gl-repos button { padding-inline: .28rem; }
+  #git-lab .gl-repos svg { display: none; }
+  #git-lab .gl-files button { font-size: .8125rem; }
+  #git-lab .gl-advice { margin-top: .65rem; }
+  #git-lab .gl-advice p { margin-top: .5rem; }
+  #git-lab .gl-numbers { margin: .6rem 0; }
+  #git-lab .gl-reset { margin-top: .7rem; }
+}
+@media (max-width: 680px) {
+  #git-lab .lab-side { padding: .65rem; }
+  #git-lab .lab-side > .gl-heading:first-child { display: none; }
+  #git-lab .gl-repos { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .2rem; }
+  #git-lab .gl-repos button { flex-direction: column; padding: .45rem 0; gap: .2rem; }
+  #git-lab .gl-repos span { font-size: .84rem; }
+  #git-lab .gl-files-heading { margin: .5rem 0 .3rem; padding-top: .55rem; }
+  #git-lab .gl-files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .16rem; }
+  #git-lab .gl-files > div { padding-left: .26rem; gap: .34rem; }
+  #git-lab .gl-files input { width: 1.13rem; height: 1.13rem; }
+  #git-lab .gl-files button { padding-block: .3rem; min-height: 2.6rem; line-height: 1.3; }
+  #git-lab .gl-toolbar { min-height: 2.75rem; padding-inline: .8rem; }
+  #git-lab .gl-file-title { padding: .58rem .8rem; gap: .4rem; }
+  #git-lab .gl-diff { font-size: .8125rem; line-height: 1.65; }
+  #git-lab .gl-diff > div { grid-template-columns: 1.55rem 1ch minmax(0, 1fr); gap: .35rem; }
+  #git-lab .gl-diff span { padding-right: .35rem; }
+  #git-lab .gl-action { padding: .7rem .8rem; }
+  #git-lab #git-lab-message { font-size: 1rem; margin-bottom: .6rem; }
+  #git-lab :is(.gl-submit, .gl-recommend, .gl-reset) { min-height: 2.75rem; }
+}
+@media (max-width: 290px) {
+  #git-lab .gl-repos, #git-lab .gl-files { grid-template-columns: minmax(0,1fr); }
+  #git-lab .gl-repos button { flex-direction: row; flex-wrap: wrap; }
+  #git-lab :is(.gl-submit-row,.gl-file-title,.gl-toolbar,.gl-numbers) { flex-wrap: wrap; }
+  #git-lab .gl-numbers { display: grid; gap: .3rem; }
+  #git-lab .gl-numbers i { display: none; }
+  #git-lab .gl-submit { width: 100%; }
+}

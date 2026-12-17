@@ -6,8 +6,11 @@ const PROVIDER_NAMES = Object.freeze({
   deepseek: "DeepSeek",
   openai: "OpenAI",
   "openai-codex": "OpenAI Codex",
-  anthropic: "Anthropic",
-  google: "Google",
+  anthropic: "Claude",
+  "github-copilot": "GitHub Copilot",
+  "kimi-coding": "Kimi Code",
+  google: "Gemini",
+  "google-ai-ultra": "Google AI Ultra plan",
   openrouter: "OpenRouter",
   moonshot: "Moonshot",
   minimax: "MiniMax",
@@ -22,13 +25,24 @@ const PROVIDER_PORTALS = Object.freeze({
   longcat: "https://longcat.chat/platform/usage?tab=token",
 });
 
+export async function openGeminiLimits(api, toast) {
+  const result = await api.openExternal("https://aistudio.google.com/rate-limit").catch(() => null);
+  if (!result?.ok) toast("无法打开 Google AI Studio，请检查默认浏览器", "err");
+}
+
+export function quotaPercent(remaining) {
+  if (remaining > 0 && remaining < .01) return "<1%";
+  if (remaining < 1 && remaining > .99) return ">99%";
+  return `${(remaining * 100).toFixed(0)}%`;
+}
+
 /** 账户芯片上的额度摘要：订阅制“5h 82% · 7d 41%”、余额制“$12.34”、积分制“1,234 分”；无接口返回空 */
 export function formatQuotaShort(q) {
   if (q?.authExpired) return "账户过期";
   if (!q || q.kind === "context") return "";
   if (q.error) return "额度 —";
   if (q.kind === "windows" && Array.isArray(q.windows) && q.windows.length)
-    return q.windows.map((w) => `${w.label} ${(w.remaining * 100).toFixed(0)}%`).join(" · ");
+    return q.windows.map((w) => `${w.label} ${quotaPercent(w.remaining)}`).join(" · ");
   if (q.kind === "balance") {
     const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
     return `${sym}${(q.value ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
@@ -74,12 +88,12 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     }
     if (q?.kind === "windows" && Array.isArray(q.windows) && q.windows.length) {
       const parts = q.windows.map((w) => {
-        const pct = `${(w.remaining * 100).toFixed(0)}%`;
-        const reset = w.resetAt ? new Date(w.resetAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+        const pct = quotaPercent(w.remaining);
+        const reset = w.resetAt ? new Date(w.resetAt * 1000).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
         return {
           html: `<span class="stat-item"><span class="stat-k">${esc(w.label)}</span> <span class="stat-v">${esc(pct)}</span></span>`,
           remaining: w.remaining,
-          title: `${w.label}窗 剩 ${(w.remaining * 100).toFixed(1)}%${reset ? ` · ${reset} 重置` : ""}`,
+          title: `${w.label} 剩余 ${pct}${reset ? ` · ${reset} 重置` : ""}`,
         };
       });
       const tight = parts.reduce((a, b) => (b.remaining < a.remaining ? b : a));
@@ -89,14 +103,38 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
         ? `<span class="stat-item"><span class="stat-k">重置</span> ${resetValid ? `<span class="stat-v">${q.resetCredits}</span>` : `<span class="stat-m">—</span>`}</span>`
         : "";
       const resetTip = hasReset ? `重置卡 ${resetValid ? `${q.resetCredits} 次` : "—"}` : "";
-      textEl.innerHTML = [...parts.map((p) => p.html), ...(resetHtml ? [resetHtml] : [])].join(`<span class="stat-sep" aria-hidden="true">·</span>`);
+      textEl.innerHTML = '<span class="stat-k">剩余</span>' +
+        [...parts.map((p) => p.html), ...(resetHtml ? [resetHtml] : [])].join(`<span class="stat-sep" aria-hidden="true">·</span>`);
       el.classList.toggle("low", tight.remaining < 0.15);
-      el.title = `${providerPrefix}订阅额度 · ${parts.map((p) => p.title).join("，")}（每步操作后刷新）`;
+      const source = provider === "google-ai-ultra" ? "符合条件的应用与模型共享月度额度"
+        : provider === "anthropic" ? "来自最近一次对话响应"
+        : provider === "github-copilot" ? "账户数据可能有延迟" : "每步操作后刷新";
+      el.title = `${providerPrefix}订阅额度 · ${parts.map((p) => p.title).join("，")}（${source}）`;
       if (resetTip) el.title += ` · ${resetTip}${q.resetCredits == null ? "（暂未获取）" : "（剩余可用次数）"}`;
       return;
     }
     const portal = PROVIDER_PORTALS[provider] || "";
     el.classList.add("kind-plain");
+    if (provider === "google") {
+      textEl.textContent = "项目限额";
+      el.title = "Gemini 按项目计算限额，点击用量明细中的 AI Studio 查看";
+      return;
+    }
+    if (provider === "google-ai-ultra" && !q?.error) {
+      textEl.textContent = "月度额度 —";
+      el.title = "Google AI Ultra 订阅额度需要星环获批的应用授权，点击查看本地用量";
+      return;
+    }
+    if (provider === "anthropic" && !q?.error) {
+      textEl.textContent = "额度 —";
+      el.title = "Claude 订阅额度仅在对话响应包含用量时显示";
+      return;
+    }
+    if (provider === "github-copilot" && q?.kind === "context") {
+      textEl.textContent = "额度 —";
+      el.title = "GitHub Copilot 未提供可计算的个人额度";
+      return;
+    }
     textEl.textContent = q?.error ? "额度 —" : "—";
     el.title = q?.error
       ? `${providerPrefix}额度接口暂不可用`

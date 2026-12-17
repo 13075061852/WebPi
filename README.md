@@ -86,6 +86,7 @@ flowchart LR
 | [`src/preload/`](src/preload/) | 界面与主进程之间的 API |
 | [`src/renderer/`](src/renderer/) | 聊天、文件树、预览、终端和主题界面 |
 | [`assets/`](assets/) | 内置技能、图标与运行资源 |
+| [`website/`](website/) | 星环官网、交互演示与视频素材，详见[官网维护指南](docs/WEBSITE.md) |
 | [`test/`](test/) | 离线回归和 Electron 交互验证 |
 | [`docs/`](docs/) | 使用、开发、发布与历史记录 |
 

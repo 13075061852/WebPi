@@ -34,6 +34,20 @@ ipcMain.handle = (channel,handler) => {
     const control = read();
     if (['halo:model-quota','halo:new-session','halo:server-new-session','halo:usage-summary'].includes(channel)) record(channel,args);
     if (channel === 'halo:model-quota') return {ok:true,data:control.quota};
+    if (channel === 'halo:open-external') {
+      record(channel, args);
+      return {ok:true,data:true};
+    }
+    if (channel === 'halo:get-state' && control.provider) {
+      const state = await handler(event, ...args);
+      event.sender.send('halo:state', { ...state.data, model: { ...state.data.model, provider: control.provider } });
+      return state;
+    }
+    if (channel === 'halo:auth-providers' && control.providers) return {ok:true,data:control.providers};
+    if (channel === 'halo:auth-account-quotas' && control.providers) {
+      const provider = control.providers.find(row => row.id === args[0]);
+      return {ok:true,data:provider.accounts};
+    }
     if (channel === 'halo:new-session' && control.localFailure) return {ok:false,error:'Fixture local create failed'};
     if (channel === 'halo:server-new-session') {
       if (control.serverFailure) return {ok:false,error:'Fixture server create failed'};
@@ -106,11 +120,14 @@ try {
   ws.addEventListener('message', event => { const response = JSON.parse(event.data), item = pending.get(response.id); if (item) { clearTimeout(item.timer); pending.delete(response.id); item.resolve(response); } });
   await command('Page.enable');
   await waitFor(() => evaluate('window.halo?.startupState().then(r=>r.data.ready)'), 'Initial startup did not complete');
-  // Capture only 60-second timers. All animation/startup timers retain real time.
+  // The renderer polls every two minutes and skips hidden windows. Control
+  // visibility explicitly so an occluded Electron window is deterministic.
   await command('Page.addScriptToEvaluateOnNewDocument', { source: `
     window.__minuteTimers=new Map();let id=-1;
+    window.__quotaHidden=false;
+    Object.defineProperty(document,'hidden',{get:()=>window.__quotaHidden});
     const schedule=window.setInterval,clear=window.clearInterval;
-    window.setInterval=(callback,delay,...args)=>{if(delay===60000){const key=id--;window.__minuteTimers.set(key,()=>callback(...args));return key;}return schedule(callback,delay,...args);};
+    window.setInterval=(callback,delay,...args)=>{if(delay===120000){const key=id--;window.__minuteTimers.set(key,()=>callback(...args));return key;}return schedule(callback,delay,...args);};
     window.clearInterval=key=>{if(!window.__minuteTimers.delete(key))clear(key);};
   ` });
   await command('Page.reload');
@@ -118,6 +135,12 @@ try {
   await waitFor(async () => (await state())?.ready, 'Isolated session did not become ready');
   await sleep(200); // settle initial duplicate startup state notifications
 
+  const beforeHidden = calls('halo:model-quota').length;
+  await evaluate('window.__quotaHidden=true');
+  await tickMinute();
+  await sleep(100);
+  assert.equal(calls('halo:model-quota').length, beforeHidden);
+  await evaluate('window.__quotaHidden=false');
   configure({ quota: { kind: 'points', label: '积分', value: 82 } });
   await assertRefresh(tickMinute, '积分 82');
   configure({ quota: { kind: 'points', label: '积分', value: 83 } });
@@ -171,11 +194,92 @@ try {
   const usageBefore = calls('halo:usage-summary').length;
   await click('#refreshUsageDetail');
   await waitFor(() => calls('halo:usage-summary').length > usageBefore, 'Existing manual usage refresh must remain available');
+  await click('#usageDetailModal [data-close]');
 
-  const minuteCount = await evaluate('window.__minuteTimers.size');
+  const windows = (...entries) => ({ kind: 'windows', windows: entries.map(([label, remaining]) => ({ label, remaining })) });
+  const provider = (id, name, quota) => ({
+    id, name, configured: true, canOAuth: id !== 'google', subscription: id !== 'google',
+    canApiKey: !['github-copilot', 'google-ai-ultra'].includes(id),
+    currentId: 'personal', accounts: ['personal', 'work'].map((key, i) => ({
+      id: key, type: id === 'google' ? 'api_key' : 'oauth', label: i ? '工作账户' : '个人账户',
+      quota: i ? null : quota,
+    })),
+  });
+  const providers = [
+    provider('kimi-coding', 'Kimi Code', windows(['5h', .74], ['7d', .46], ['月', .53], ['加量包', .25])),
+    provider('github-copilot', 'GitHub Copilot', windows(['AI 积分', .38])),
+    provider('anthropic', 'Anthropic', windows(['5h', 0], ['7d', .78])),
+    provider('google-ai-ultra', 'Google AI Ultra plan', { ...windows(['月度', .68]), modelUsages: [
+      { modelId: 'gemini-4-neon', usedPercentage: 72.5 }, { modelId: 'gemini-4-hydrogen', usedPercentage: 27.5 },
+    ] }),
+    provider('google', 'Google', null),
+  ];
+  const screenshot = async name => {
+    await sleep(300);
+    fs.writeFileSync(path.join(fixture, name + '.png'), Buffer.from((await command('Page.captureScreenshot')).data, 'base64'));
+  };
+  const viewport = (width, height) => command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await viewport(1366, 768);
+  configure({ providers });
+  await click('#authBtn');
+  await waitFor(() => evaluate('!!document.querySelector("[data-gemini-limits]")'), 'Google project limit action missing');
+  const labels = await evaluate('Array.from(document.querySelectorAll("#authList .acc-quota"), el => el.textContent)');
+  assert.deepEqual(labels, ['剩余 5h 74% · 7d 46% · 月 53% · 加量包 25%', '剩余 AI 积分 38%', '未提供个人额度', '剩余 5h 0% · 7d 78%', '随对话更新', '剩余 月度 68%']);
+  await waitFor(() => evaluate('!document.body.textContent.includes("Fixture server create failed")'), 'Test notices did not dismiss');
+  await click('[data-af="oauth"]');
+  assert.ok(await evaluate('!!document.querySelector("[data-auth-oauth=google-ai-ultra]") && !document.querySelector("[data-auth-key=google-ai-ultra], [data-gemini-limits]")'));
+  await screenshot('accounts');
+  await click('#authModal [data-close]');
+  const ultra = providers.find(item => item.id === 'google-ai-ultra');
+  configure({ providers: [{ ...ultra, configured: false, accounts: [], currentId: null,
+    quotaNotice: 'Google 试点仅限获批应用。星环尚未配置独立授权，暂时无法查询月度额度。' }] });
+  await click('#authBtn');
+  await waitFor(() => evaluate('document.querySelector(".auth-quota-note")?.textContent.includes("独立授权")'), 'Missing unconfigured Ultra notice');
+  assert.ok(await evaluate('document.querySelector(".auth-name").textContent.includes("未登录") && !document.querySelector("[data-auth-key], .acc-quota, [data-gemini-limits]")'));
+  await screenshot('ultra-unconfigured');
+  await click('#authModal [data-close]');
+  configure({ providers });
+  await click('#authBtn');
+  await waitFor(() => evaluate('!!document.querySelector("[data-gemini-limits]")'), 'Google project limit action missing after reopen');
+  await click('[data-af="key"]');
+  assert.ok(await evaluate('!!document.querySelector("[data-auth-key=google]") && !document.querySelector("[data-auth-row=google-ai-ultra]")'));
+  assert.ok(await evaluate('document.querySelector("[data-gemini-limits]").getBoundingClientRect().bottom < document.querySelector("#authList").getBoundingClientRect().bottom'));
+  await click('[data-af="all"]');
+  await viewport(1000, 600);
+  await evaluate('document.querySelector("[data-gemini-limits]").scrollIntoView({block:"center"})');
+  await screenshot('accounts-short');
+  assert.ok(await evaluate('Array.from(document.querySelectorAll(".auth-row,.acc-chip")).every(el=>el.scrollWidth<=el.clientWidth+1)'));
+  await click('[data-gemini-limits]');
+  await click('#authModal [data-close]');
+  for (const row of providers) {
+    configure({ provider: row.id, quota: row.accounts[0].quota || { kind: 'context' } });
+    await state();
+    const expected = row.id === 'google' ? '项目限额' : row.accounts[0].quota.windows[0].label;
+    await waitFor(async () => (await quotaText()).includes(expected), 'Missing footer for ' + row.id);
+    if (row.id === 'kimi-coding') await screenshot('kimi-footer');
+    if (row.id === 'anthropic') assert.ok(await evaluate('document.querySelector("#ctxQuota").classList.contains("low")'));
+    if (row.id === 'google-ai-ultra') {
+      assert.match(await quotaText(), /月度 68%/);
+      await click('#ctxQuota');
+      await waitFor(() => evaluate('document.querySelector(".ultra-usage")?.textContent.includes("gemini-4-neon 72.5%")'), 'Shared Google AI Ultra allowance and model shares');
+      assert.ok(await evaluate('!document.querySelector("#usageDetailBody .usage-summary-heading button")'));
+      await screenshot('google-ultra');
+      await click('#usageDetailModal [data-close]');
+    }
+  }
+  await click('#ctxQuota');
+  await waitFor(() => evaluate('!!document.querySelector("#usageDetailBody .usage-summary-heading button")'), 'Missing AI Studio link');
+  assert.ok(await evaluate('!document.querySelector(".ultra-usage")'));
+  await screenshot('google-usage');
+  await click('#usageDetailBody .usage-summary-heading button');
+  await waitFor(() => calls('halo:open-external').length >= 2, 'External links must use the desktop bridge');
+  assert.deepEqual(calls('halo:open-external').map(call => call.args), Array(2).fill(['https://aistudio.google.com/rate-limit']));
+  await command('Emulation.clearDeviceMetricsOverride');
+
+  assert.ok(await evaluate('window.__minuteTimers.size > 0'));
   await evaluate('dispatchEvent(new Event("pagehide"))');
-  assert.equal(await evaluate('window.__minuteTimers.size'), minuteCount - 1, 'Quota polling must be cleared on page exit');
-  console.log(JSON.stringify({ ok: true, fixture, checks: ['two one-minute forced refreshes', 'real local new session success/failure', 'server new-session UI success/failure with fake server IPC', 'expired footer and saved-account status', 'quota recovery and network-error distinction', 'tool and settled refreshes', 'manual usage refresh', 'timer cleanup'], quotaRequests: calls('halo:model-quota').length }));
+  assert.equal(await evaluate('window.__minuteTimers.size'), 0, 'Quota and server latency polling must be cleared on page exit');
+  console.log(JSON.stringify({ ok: true, fixture, checks: ['two-minute polling, hidden pause', 'real local new session success/failure', 'server new-session UI success/failure with fake server IPC', 'expired footer and saved-account status', 'quota recovery and network-error distinction', 'tool and settled refreshes', 'manual usage refresh', 'subscription chips and footer', 'both Gemini links', 'timer cleanup'], quotaRequests: calls('halo:model-quota').length }));
 } finally {
   if (ws?.readyState === 1 && exitCode === undefined) {
     ws.send(JSON.stringify({ id: ++sequence, method: 'Runtime.evaluate', params: { expression: 'window.halo.close()' } }));

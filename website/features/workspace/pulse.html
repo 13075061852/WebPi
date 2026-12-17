@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pulse · 边缘网络观测台（示例数据）</title>
+<!-- Self-contained so sandboxed file:// previews need no local subresources. -->
+<style>
+:root {
+    color-scheme: dark;
+    --pad: clamp(14px, 5vw, 36px);
+    --line: #adcaff24;
+    --dim: #9baeca;
+    --green: #51ecc0;
+    --cyan: #5ad9ff;
+    --violet: #a58aff;
+    --base: #050918;
+    font: 13px/1.45 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    color: #eef6ff;
+    background: var(--base);
+    font-variant-numeric: tabular-nums;
+  }
+  * { box-sizing: border-box; }
+  body, h1, h2, dl, dd { margin: 0; }
+  body {
+    display: grid;
+    min-height: max(100vh, 314px);
+    grid-template-rows: clamp(36px, 8.5vh, 58px) 1fr clamp(53px, 13vh, 92px) clamp(85px, 24vh, 184px);
+    background: radial-gradient(120% 83% at 50% 0%, #0a1734, transparent 90%);
+  }
+  header, .heading, .series, h1, .status { display: flex; align-items: center; }
+  header, .heading { justify-content: space-between; }
+  header { padding: 0 var(--pad); background: #060b1cb8; border-bottom: 1px solid var(--line); }
+  h1 { font-size: clamp(13px, 3vw, 17px); font-weight: 700; line-height: 1; letter-spacing: .14em; }
+  h1 svg { width: 1.65em; margin-right: .44em; filter: drop-shadow(0 0 5px #448dff60); }
+  h1 i { transform: skew(-20deg); border-left: 1px solid #5b739c; height: .88em; margin-inline: .78em; }
+  h1 small { color: #c0d1e9; font-size: clamp(11px, 2.5vw, 14px); font-weight: 500; letter-spacing: .08em; }
+  .status { gap: .6em; color: #7df4ce; font-size: clamp(11px, 2.35vw, 13px); }
+  .status::before, .online::before, .series span::before {
+    content: ""; display: inline-block; width: 6px; height: 6px;
+    border-radius: 50%; background-color: currentColor;
+  }
+  .status::before { box-shadow: 0 0 8px #36fac7; }
+  .earth, .graph { position: relative; min-height: 0; }
+  .graph { overflow: hidden; }
+  @media (prefers-reduced-motion: no-preference) {
+    .graph.reveal canvas { animation: draw-chart 1.1s cubic-bezier(.28,.5,.34,1) both; }
+    .graph.reveal::after {
+      content: ""; position: absolute; inset: 0;
+      background: radial-gradient(ellipse 9px 80% at calc(100% - 5px) 50%, #77deff77, transparent 70%);
+      animation: illuminate 1.1s cubic-bezier(.28,.5,.34,1) both;
+    }
+    @keyframes draw-chart {
+      from { clip-path: inset(0 100% 0 0); }
+      to { clip-path: inset(0); }
+    }
+    @keyframes illuminate {
+      from { transform: translateX(-100%); opacity: 0; }
+      15%, 82% { opacity: 1; }
+      to { transform: translateX(0); opacity: 0; }
+    }
+  }
+  .earth { overflow: hidden; min-height: 132px; }
+  .earth::after {
+    content: ""; position: absolute; inset: 78% 0 -1px;
+    background: linear-gradient(transparent, #060c21b8 65%, #060c21);
+  }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  dl {
+    display: grid; grid-template-columns: .9fr 1fr 1fr; align-items: center;
+    padding: 0 var(--pad);
+    background: linear-gradient(#060c21, var(--base));
+  }
+  dl div { padding-left: clamp(10px, 4vw, 32px); border-left: 1px solid var(--line); }
+  dl div:first-child { padding-left: 0; border: 0; }
+  dt, th { color: var(--dim); font-size: clamp(11px, 2.5vw, 14px); font-weight: 400; }
+  dd {
+    font-size: clamp(21px, min(6.3vw, 6vh), 34px); font-weight: 550;
+    letter-spacing: -.03em; line-height: 1.12; margin-top: .18em;
+  }
+  dd small { margin-left: .26em; font-size: .55em; font-weight: 400; color: #bfd0ec; letter-spacing: 0; }
+  .traffic, .inventory { margin: 0 var(--pad); border-top: 1px solid var(--line); }
+  .traffic {
+    display: grid; grid-template-rows: auto 1fr auto;
+    padding-block: clamp(6px, 1.8vh, 14px) clamp(6px, 2.2vh, 16px);
+  }
+  h2, .heading strong { font-size: clamp(12px, 2.6vw, 15px); font-weight: 550; }
+  .heading strong { color: var(--cyan); }
+  .timeline {
+    display: flex; justify-content: space-between; padding-top: .25em; font-size: 11px; color: #869abb;
+  }
+  .series, .inventory { display: none; }
+  .metrics { grid-template-rows: clamp(36px, 8.5vh, 58px) clamp(62px, 14vh, 90px) clamp(124px, 31vh, 240px) auto; }
+  .metrics .earth, .metrics .global { display: none; }
+  .metrics .traffic { grid-template-rows: auto auto 1fr auto; }
+  .metrics .series { display: flex; gap: .95em; margin-top: .45em; font-size: clamp(11px, 2.5vw, 13px); }
+  .series span { color: var(--cyan); }
+  .series span + span { color: var(--violet); }
+  .series span:last-child { color: var(--green); }
+  .series span::before { margin-right: .35em; vertical-align: .12em; }
+  .metrics .inventory { display: block; padding-top: clamp(8px, 2vh, 16px); }
+  .inventory .heading small { color: var(--dim); font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; margin: .5em 0 1em; text-align: right; }
+  td, th { border-bottom: 1px solid #adcaff18; padding: .58em 0; font-size: clamp(11px, 2.6vw, 13px); }
+  th:first-child, td:first-child { text-align: left; }
+  td:first-child { font-weight: 500; }
+  .online { color: var(--green); }
+  .online::before { margin-right: .5em; vertical-align: .1em; }
+  .region { color: var(--dim); margin-right: .7em; }
+  @media (max-width: 374px) {
+    .region { display: none; }
+    .series { justify-content: space-between; }
+    .metrics .series { gap: 0; }
+  }
+  @media (max-height: 380px) {
+    dd { font-size: 20px; }
+    .timeline { font-size: 10px; }
+    .traffic { padding-block: 5px; }
+  }
+  @media (max-width: 260px) {
+    :root { --pad: 6px; }
+    h1 i, h1 small, .timeline span:nth-child(even) { display: none; }
+    body { grid-template-rows: auto minmax(132px,1fr) auto minmax(92px,auto); }
+    body.metrics { grid-template-rows: auto auto minmax(145px,auto) auto; }
+    header, .heading, .series { flex-wrap: wrap; row-gap: .35em; }
+    header { padding-block: .5rem; }
+    dl { grid-template-columns: 1fr; padding-block: 5px; }
+    dl div { padding: 0; border: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    dd { font-size: 17px; }
+    .traffic { grid-template-rows: auto minmax(48px,1fr) auto; }
+    .metrics .traffic { grid-template-rows: auto auto minmax(56px,1fr) auto; }
+    .inventory { overflow-x: auto; }
+    th, td { white-space: nowrap; padding-inline: .4rem; }
+  }
+  @media (max-width: 149px) {
+    .timeline span:nth-child(3) { display: none; }
+    h1 svg { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <svg aria-hidden="true" viewBox="0 0 40 30" fill="none">
+      <defs><linearGradient id="pulse"><stop stop-color="#86efff"/><stop offset=".53" stop-color="#53b8ff"/><stop offset="1" stop-color="#a784ff"/></linearGradient></defs>
+      <path d="M2 17H9L15 3L23 27L29 13L32 17H38" stroke="url(#pulse)" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>PULSE<i></i><small>边缘网络</small>
+  </h1>
+  <span class="status">运行正常</span>
+</header>
+<div class="earth" role="img" aria-label="全球边缘网络示意图，新加坡、东京、孟买和法兰克福等节点的连接">
+  <canvas id="map"></canvas>
+  <canvas id="flows"></canvas>
+</div>
+<dl>
+  <div><dt>在线节点</dt><dd>12</dd></div>
+  <div><dt>P95 延迟</dt><dd>86<small>ms</small></dd></div>
+  <div><dt>可用性</dt><dd>99.98<small>%</small></dd></div>
+</dl>
+<section class="traffic">
+  <div class="heading"><h2><span class="global">网络</span>吞吐量</h2><strong>8.42 Gbps</strong></div>
+  <div class="series"><span>亚太 4.23</span><span>欧洲 2.61</span><span>北美 1.58</span></div>
+  <div class="graph"><canvas id="throughput" role="img" aria-label="最近一小时吞吐量趋势，当前合计每秒 8.42 吉比特"></canvas></div>
+  <div class="timeline"><span>12:00</span><span>12:15</span><span>12:30</span><span>12:45</span><span>13:00</span></div>
+</section>
+<section class="inventory">
+  <div class="heading"><h2>节点详情</h2><small>12 个节点</small></div>
+  <table>
+    <thead><tr><th>节点</th><th>P95 延迟</th><th>吞吐量</th><th>状态</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+<script>
+'use strict';
+const metrics = new URLSearchParams(location.search).has('metrics');
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const earth = document.querySelector('.earth');
+const graph = document.querySelector('.graph');
+const regions = ['亚太', '欧洲', '北美'];
+// Illustrative node locations, latency in ms and traffic in Gbps at 13:00.
+const nodes = [
+  ['东京',139.7,35.7,52,1.24,0], ['新加坡',103.8,1.3,64,.98,0],
+  ['香港',114.2,22.3,75,.74,0], ['孟买',72.9,19.1,88,.55,0],
+  ['首尔',127,37.6,71,.45,0], ['悉尼',151.2,-33.9,104,.27,0],
+  ['法兰克福',8.7,50.1,82,1.08,1], ['伦敦',-.1,51.5,95,.88,1],
+  ['阿姆斯特丹',4.9,52.4,91,.65,1], ['圣何塞',-121.9,37.3,106,.68,2],
+  ['西雅图',-122.3,47.6,108,.55,2], ['弗吉尼亚',-77.5,39,96,.35,2]
+];
+if (metrics) {
+  document.body.classList.add('metrics');
+  if (new URLSearchParams(location.search).has('raw')) {
+    document.querySelector('dl div:nth-child(2) dd').innerHTML = '0.086<small>s</small>';
+  }
+  document.querySelector('.traffic h2').textContent = '各区域吞吐量';
+  document.querySelector('tbody').innerHTML = nodes.map(([name,,,delay,rate,area]) =>
+    '<tr><td><span class="region">' + regions[area] + '</span>' + name + '</td><td>' +
+    delay + ' ms</td><td>' + rate.toFixed(2) + ' Gbps</td><td class="online">在线</td></tr>'
+  ).join('');
+}
+
+const tau = 2 * Math.PI, rad = Math.PI / 180;
+const { sin, cos, asin, acos, floor, min, max, sqrt } = Math;
+function surface(id) {
+  const canvas = document.getElementById(id);
+  const { clientWidth: w, clientHeight: h } = canvas;
+  const scale = min(2, max(1.5, devicePixelRatio));
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  return ctx;
+}
+function dot(ctx, x, y, r, color) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, tau);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+function halo(ctx, x, y, size, color) {
+  const shade = ctx.createRadialGradient(x, y, 0, x, y, size);
+  shade.addColorStop(0, color);
+  shade.addColorStop(1, color.slice(0,7) + '00');
+  ctx.fillStyle = shade;
+  ctx.fillRect(x - size, y - size, size * 2, size * 2);
+}
+function line(ctx, points, color, width) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  for (const p of points) {
+    if (p.show) ctx.lineTo(p.x, p.y);
+    else ctx.moveTo(p.x, p.y);
+  }
+  ctx.stroke();
+}
+
+// A compact, hand-drawn longitude/latitude mask of the visible hemisphere.
+// Sampling in geographic coordinates lets both dots and routes share the same projection.
+const outlines = [
+  '-10,36 -10,43 -2,44 -5,48 5,52 9,55 8,58 11,58 10,54 14,54 20,55 24,59 29,60 23,60 25,65 22,66 18,62 18,57 13,55 10,59 7,58 5,62 13,66 17,69 26,71 32,70 41,67 40,66 32,67 35,64 40,64 44,67 53,68 57,70 64,69 68,73 70,71 68,67 74,68 76,73 85,74 92,77 103,77 108,74 113,73 119,73 125,74 127,72 136,72 141,73 151,71 160,69 164,70 174,70 180,69 190,67 191,65 177,64 178,62 170,60 163,56 157,51 155,52 156,57 163,61 153,60 147,60 143,59 137,54 141,53 140,48 136,43 130,42 129,40 127,39 130,37 129,35 126,34 126,37 124,38 125,40 121,39 122,41 119,40 118,38 122,37 120,35 121,32 122,30 121,28 118,24 116,23 114,22 111,21 110,20 109,21 106,21 105,19 109,15 109,11 106,9 103,11 101,13 100,10 104,2 103,1 100,5 98,8 99,14 96,16 95,15 92,21 89,22 86,20 84,18 81,16 80,11 77,8 75,12 73,17 72,21 70,20 68,22 72,23 67,24 65,25 61,25 58,25 56,27 51,28 48,30 47,29 50,25 52,24 55,25 56,26 57,24 60,22 58,20 55,17 51,15 47,14 43,12 40,16 39,21 35,28 35,32 36,36 34,36 30,36 28,37 26,40 30,41 35,42 41,41 41,44 34,45 36,46 32,46 31,45 29,45 28,42 24,41 24,38 22,36 19,40 14,44 12,45 14,42 18,40 17,38 15,38 11,42 9,44 6,43 4,43 3,41 0,39 -1,37',
+  '-17,15 -15,24 -10,29 -6,35 1,36 9,37 11,34 12,32 19,31 23,33 28,31 30,32 33,31 34,27 32,30 36,22 40,17 43,12 49,12 51,11 48,6 42,0 40,-4 39,-10 34,-17 36,-22 32,-26 28,-33 20,-35 16,-30 13,-21 11,-17 13,-12 12,-6 9,1 9,5 2,6 -5,5 -10,6 -16,11',
+  '145,-11 146,-18 151,-22 154,-28 151,-34 147,-38 139,-35 137,-34 135,-32 129,-32 124,-34 116,-35 113,-27 114,-22 121,-19 124,-15 128,-14 131,-12 136,-12 137,-16 141,-17 143,-11',
+  '95,5 98,5 103,1 106,-4 105,-6 100,-3 96,2',
+  '105,-6 110,-7 114,-7 115,-9 109,-8 106,-7',
+  '109,1 114,4 117,7 119,5 117,2 119,0 116,-4 110,-3',
+  '119,-1 121,2 125,2 122,0 124,-3 122,-4 122,-2 120,-5',
+  '120,18 123,18 122,15 124,13 121,14 120,16',
+  '122,12 124,12 126,9 126,6 124,6 125,9 122,10',
+  '120,22 121,25 122,25 121,22',
+  '108,20 111,20 110,18 109,18',
+  '130,34 135,35 139,37 140,41 142,40 141,36 140,35 137,35 135,34 134,33 132,34 131,31 130,31',
+  '140,42 142,45 146,43 143,42 141,43 140,41',
+  '141,47 142,52 144,54 143,49 143,46',
+  '132,-2 136,-2 140,-1 146,-4 150,-8 150,-10 144,-8 140,-9 138,-5',
+  '79,9 81,8 82,7 81,6 80,6', '49,-12 51,-15 47,-24 44,-25 44,-18',
+  '-5,50 0,51 2,53 -3,56 -3,59 -6,58 -6,56 -3,54 -5,52',
+  '-10,52 -9,55 -6,55 -6,52', '-24,64 -22,66 -15,66 -13,64 -18,63',
+  '43,71 52,75 60,76 55,74 52,72 48,70'
+];
+function continents() {
+  const mask = document.createElement('canvas');
+  mask.width = 1080;
+  mask.height = 540;
+  const pen = mask.getContext('2d');
+  function polygon(text, paint) {
+    pen.beginPath();
+    for (const pair of text.split(' ')) {
+      const [lng,lat] = pair.split(',').map(Number);
+      pen.lineTo((lng + 180) * 3, (90 - lat) * 3);
+    }
+    pen.fillStyle = paint;
+    pen.fill();
+  }
+  for (const shape of outlines) polygon(shape, 'white');
+  polygon('47,46 50,47 53,46 51,42 54,40 54,37 50,37 49,41', 'black');
+  polygon('104,51 108,54 110,56 108,53', 'black');
+  return pen.getImageData(0,0,1080,540).data;
+}
+
+let land, frame, renderSignals, parentMotion = true;
+const visible = new Set();
+function syncMotion() {
+  const enabled = parentMotion && !reduced.matches && !document.hidden;
+  graph.classList.toggle('reveal', enabled && visible.has(graph));
+  cancelAnimationFrame(frame);
+  if (!renderSignals) return;
+  if (!enabled || !visible.has(earth)) {
+    renderSignals(0);
+    return;
+  }
+  let last = -Infinity;
+  function tick(now) {
+    if (now - last > 32) {
+      renderSignals(now / 1000);
+      last = now;
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  frame = requestAnimationFrame(tick);
+}
+
+function drawEarth() {
+  const w = earth.clientWidth, h = earth.clientHeight;
+  if (!w || !h) return;
+  const ctx = surface('map'), fx = surface('flows');
+  const r = min(w * .515, h * .851);
+  const cx = w * .5, cy = r + h * .069;
+  const roll = 8 * rad, tilt = 1.5 * rad;
+  const spin = cos(roll), rise = sin(roll);
+  function unit(lng, lat) {
+    const a = (lng - 87) * rad, b = lat * rad;
+    const x = sin(a) * cos(b);
+    const y = sin(b) * cos(tilt) - cos(a) * cos(b) * sin(tilt);
+    const z = sin(b) * sin(tilt) + cos(a) * cos(b) * cos(tilt);
+    return [x * spin - y * rise, -y * spin - x * rise, z];
+  }
+  const screen = ([x,y,z]) => ({
+    x: cx + x * r, y: cy + y * r, show: z >= 0 || x*x + y*y >= 1
+  });
+  const project = (lng,lat) => screen(unit(lng,lat));
+  let seed = 187;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  ctx.fillStyle = '#030715';
+  ctx.fillRect(0, 0, w, h);
+  halo(ctx, cx - r * .48, cy - r * .43, r * 1.07, '#0955d38c');
+  halo(ctx, cx + r * .64, cy - r * .37, r * .98, '#572aff89');
+  for (let i = 0; i < w * h / 310; i++) {
+    const x = random() * w, y = random() * h;
+    if (i % 24 === 0) halo(ctx, x, y, 4, '#81caff99');
+    dot(ctx, x, y, .22 + random() * .65, 'rgba(171,207,255,' + (.18 + random() * .72) + ')');
+  }
+  // Layered atmospheric scattering and the thin illuminated limb.
+  const edge = ctx.createLinearGradient(cx-r,cy,cx+r,cy);
+  edge.addColorStop(0,'#27b9ff');
+  edge.addColorStop(.24,'#c0f9ff');
+  edge.addColorStop(.56,'#74afff');
+  edge.addColorStop(.87,'#c0adff');
+  edge.addColorStop(1,'#644efa');
+  const sea = ctx.createRadialGradient(cx, cy, r * .15, cx, cy, r);
+  sea.addColorStop(0, '#061033');
+  sea.addColorStop(.73, '#0a1e57');
+  sea.addColorStop(.93, '#123e94');
+  sea.addColorStop(.98, '#1764ce');
+  sea.addColorStop(1, '#4db7ff');
+  dot(ctx, cx, cy, r, sea);
+  ctx.save();
+  ctx.clip();
+  halo(ctx,cx+r*.85,cy-r*.56,r*1.1,'#593bffcc');
+  halo(ctx,cx-r*.7,cy-r*.7,r*.95,'#087ed386');
+  for (let d = -90; d <= 90; d += 15) {
+    const row = [], column = [];
+    for (let a = -90; a <= 90; a += 2) {
+      row.push(project(a + 87,d));
+      column.push(project(d + 87,a));
+    }
+    line(ctx, row, '#7cbfff47', .62);
+    line(ctx, column, '#94baff3c', .55);
+  }
+  land ??= continents();
+  const gap = max(2.05, r * .0126);
+  const step = gap / r / rad;
+  const palette = ['#36a8ff','#50ccff','#69d8ff','#84a8ff','#968cff','#ac98ff'];
+  const paths = palette.map(() => new Path2D());
+  for (let lat = -45; lat < 79; lat += step) {
+    const spacing = step / max(.26, cos(lat * rad));
+    for (let lng = -15; lng < 180; lng += spacing) {
+      const row = floor((90-lat)*3), col = floor((lng+180)*3);
+      if (land[(row * 1080 + col)*4] < 80) continue;
+      const [a,b,z] = unit(lng,lat);
+      if (z < .07) continue;
+      const x = cx + a*r, y = cy + b*r;
+      const size = gap * (.18 + random() * .19) * min(1,.42 + z * 1.6);
+      const tint = min(5,max(0, floor((a+.38)*3 + random()*2.05)));
+      const pen = paths[tint];
+      pen.moveTo(x+size,y);
+      pen.arc(x,y,size,0,tau);
+    }
+  }
+  paths.forEach((p,i) => { ctx.fillStyle = palette[i]; ctx.fill(p); });
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = edge;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, tau);
+  for (const glow of [18, 7, 2]) {
+    ctx.lineWidth = glow * .12;
+    ctx.shadowBlur = glow * 2;
+    ctx.shadowColor = '#45a8ff';
+    ctx.stroke();
+  }
+  ctx.restore();
+  ctx.globalCompositeOperation = 'lighter';
+  const flareX = cx - r*.57, flareY = cy - r*sqrt(1-.57*.57);
+  halo(ctx, flareX, flareY, r*.23, '#3fbfff97');
+  halo(ctx, flareX, flareY, r*.077, '#d1ffffba');
+  ctx.save();
+  ctx.translate(flareX,flareY);
+  ctx.scale(1,.07);
+  halo(ctx,0,0,r*.38,'#6cbfff99');
+  ctx.restore();
+  ctx.globalCompositeOperation = 'source-over';
+  // Great circle paths lifted above the sphere. Back-facing arcs disappear behind it.
+  const vectors = nodes.map(([,lng,lat]) => unit(lng,lat));
+  const routes = [
+    [1,6,.14,'#8ae9ff'], [3,0,.125,'#8ecaff'], [1,0,.21,'#c5a7ff'],
+    [6,3,.12,'#62e7ff'], [3,1,.09,'#40dbff'], [2,6,.18,'#9cbaff'],
+    [1,5,.14,'#b398ff'], [4,1,.11,'#9d91ff'], [0,9,.25,'#d6c3ff'],
+    [0,5,.16,'#b297ff'], [6,11,.26,'#97eaff'], [2,0,.09,'#77afff']
+  ];
+  const flights = routes.map(([from,to,lift,color], index) => {
+    const a = vectors[from], b = vectors[to];
+    const angle = acos(a.reduce((sum,v,i) => sum + v*b[i],0));
+    function point(t) {
+      const f = sin(angle * (1 - t)), g = sin(angle * t);
+      const height = (1 + lift * sin(Math.PI*t)) / sin(angle);
+      return screen(a.map((v,i) => height * (v*f + b[i]*g)));
+    }
+    const points = Array.from({length:101},(_,i) => point(i/100));
+    line(ctx,points,color + '30',3.3);
+    line(ctx,points,color + (index < 6 ? 'df' : 'ab'), index < 6 ? 1.05 : .8);
+    return {point,points,color,speed:.15 + random()*.1, phase:random(), length:min(.16,.14/angle)};
+  });
+  vectors.forEach((v,i) => {
+    const {x,y,show} = screen(v);
+    if (!show || i === 7 || i === 8) return;
+    const color = i === 0 || i === 2 || i === 4 ? '#b3a2ff' : '#65edff';
+    halo(ctx,x,y,14,color+'cb');
+    dot(ctx,x,y,5.5,color+'42');
+    ctx.lineWidth = .85;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    dot(ctx,x,y,2.55,'#f5ffff');
+  });
+  const font = min(14,max(11,w*.024));
+  ctx.font = '500 ' + font + 'px "Segoe UI","Microsoft YaHei",sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = '#000517';
+  ctx.shadowBlur = 5;
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = '#051032af';
+  ctx.fillStyle = '#f7fcff';
+  for (const [i,left,dy] of [[6,true,0],[0,false,-3],[3,true,4],[1,false,-6]]) {
+    const {x,y} = screen(vectors[i]);
+    const name = nodes[i][0], width = ctx.measureText(name).width;
+    const px = min(w-width-7,max(6,left ? x-width-10 : x+10));
+    ctx.strokeText(name,px,y+dy);
+    ctx.fillText(name,px,y+dy);
+  }
+  // The globe stays on the base canvas. Only the short signal trails and arrivals change.
+  fx.lineCap = 'round';
+  renderSignals = seconds => {
+    fx.clearRect(0,0,w,h);
+    for (const {point,points,color,speed,phase,length} of flights) {
+      const t = (seconds*speed + phase) % 1;
+      const end = points[100];
+      if (t < .15 && end.show) {
+        const fade = t / .15;
+        fx.globalAlpha = .8 * (1-fade)**2;
+        fx.strokeStyle = color;
+        fx.lineWidth = 1.25;
+        fx.beginPath();
+        fx.arc(end.x,end.y,5+fade*15,0,tau);
+        fx.stroke();
+        fx.globalAlpha = 1;
+      }
+      const head = point(t);
+      if (!head.show || head.y > h + 10) continue;
+      const trail = points.slice(max(0,floor((t-length)*100)),floor(t*100)+1);
+      trail.push(head);
+      const glow = fx.createLinearGradient(trail[0].x,trail[0].y,head.x,head.y);
+      glow.addColorStop(0,color+'00');
+      glow.addColorStop(.65,color);
+      glow.addColorStop(1,'#ffffff');
+      fx.globalAlpha = .23;
+      line(fx,trail,glow,4.4);
+      fx.globalAlpha = 1;
+      line(fx,trail,glow,1.65);
+      halo(fx,head.x,head.y,9,color+'de');
+      dot(fx,head.x,head.y,1.85,'#ffffff');
+    }
+  };
+  renderSignals(0);
+}
+
+function drawTraffic() {
+  if (!graph.clientWidth || !graph.clientHeight) return;
+  const ctx = surface('throughput');
+  const w = graph.clientWidth, h = graph.clientHeight;
+  const series = [
+    [2.14,2.38,2.15,2.7,3.3,2.77,2.95,3.55,3.64,3.06,2.9,3.28,2.68,2.6,2.86,3.42,3.24,3.66,4.43,3.93,3.78,4.09,3.61,3.53,3.93,4.23],
+    [1.32,1.61,1.75,1.54,1.98,1.99,1.54,1.86,2.29,2.35,1.97,1.9,1.88,1.42,1.93,1.82,2.2,1.91,2.78,2.62,2.24,2.34,2.22,2.52,2.35,2.61],
+    [.71,.59,.94,.81,1.18,.72,1.12,1.28,1.19,.92,1.02,.86,.66,.81,1.04,1.36,1.28,1.4,1.33,1.47,1.18,1.46,1.42,1.31,1.38,1.58]
+  ];
+  const totals = series[0].map((_,i) => series.reduce((sum,row) => sum+row[i],0));
+  const data = metrics ? series : [totals];
+  for (let n=1; n<=3; n++) {
+    ctx.fillStyle = '#7ca3eb23';
+    ctx.fillRect(0, floor(h*n/3.1), w, .8);
+  }
+  for (const [k,row] of data.entries()) {
+    const color = ['#5ad9ff','#a58aff','#51ecc0'][k];
+    const gap = (w-6)/(row.length-1);
+    const y = v => 6 + (h-11)*(metrics ? 1-v/4.95 : 1-(v-3.2)/6.15);
+    const stroke = new Path2D();
+    stroke.moveTo(0,y(row[0]));
+    for (let i=1;i<row.length;i++) {
+      const half = (i-.5)*gap;
+      stroke.bezierCurveTo(half,y(row[i-1]),half,y(row[i]),i*gap,y(row[i]));
+    }
+    const area = new Path2D(stroke);
+    area.lineTo(w-6,h); area.lineTo(0,h); area.closePath();
+    const fade = ctx.createLinearGradient(0,0,0,h);
+    fade.addColorStop(0,color+(metrics?'30':'6e'));
+    fade.addColorStop(1,color+'00');
+    ctx.fillStyle=fade; ctx.fill(area);
+    ctx.lineWidth=metrics ? 1.65 : 2;
+    ctx.strokeStyle=color;
+    ctx.shadowColor=color+'93'; ctx.shadowBlur=6;
+    ctx.stroke(stroke); ctx.shadowBlur=0;
+    const end = y(row.at(-1));
+    dot(ctx,w-6,end,5,color+'4d');
+    dot(ctx,w-6,end,2.55,color);
+  }
+}
+const resize = new ResizeObserver(entries => {
+  for (const entry of entries) {
+    if (entry.target === earth) drawEarth();
+    else drawTraffic();
+  }
+  syncMotion();
+});
+const intersection = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting && entry.intersectionRatio > 0) visible.add(entry.target);
+    else visible.delete(entry.target);
+  }
+  syncMotion();
+}, {threshold: .01});
+for (const pane of metrics ? [graph] : [earth, graph]) {
+  resize.observe(pane);
+  intersection.observe(pane);
+}
+document.addEventListener('visibilitychange', syncMotion);
+reduced.addEventListener('change', syncMotion);
+window.addEventListener('message', ({source, data}) => {
+  if (source !== parent || data?.type !== 'pi-halo-motion' || typeof data.enabled !== 'boolean') return;
+  if (parentMotion === data.enabled) return;
+  parentMotion = data.enabled;
+  syncMotion();
+});
+</script>
+</body>
+</html>

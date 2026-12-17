@@ -1,4 +1,5 @@
 /// <reference path="./panel-bridge.d.ts" />
+import { openGeminiLimits } from './quota-ui.mjs';
 /* ============================================================
    Pi Halo — auth / login modal & multi-account switching
    与 pi CLI 共享 ~/.pi/agent/auth.json
@@ -45,7 +46,7 @@ export function createAuthModal({
     const f = ($("#authSearch").value || "").trim().toLowerCase();
     const rows = authRows
       .filter((p) => authFilter === "all" || (authFilter === "oauth" ? p.canOAuth : p.canApiKey))
-      .filter((p) => !f || (p.name + p.id).toLowerCase().includes(f));
+      .filter((p) => !f || (p.name + p.id + (p.apiKeyName || '')).toLowerCase().includes(f));
     if (!rows.length) { list.innerHTML = `<div class="model-empty">没有匹配的供应商</div>`; return; }
     list.innerHTML = rows.map((p) => {
       const status = p.configured
@@ -54,6 +55,7 @@ export function createAuthModal({
       const actions = [
         p.canOAuth ? `<button class="mini-btn" data-auth-oauth="${esc(p.id)}">${p.subscription ? "订阅登录" : "OAuth 登录"}</button>` : "",
         p.canApiKey ? `<button class="mini-btn" data-auth-key="${esc(p.id)}">API Key</button>` : "",
+        p.id === 'google' && (p.configured || p.accounts?.length) ? '<button class="mini-btn" data-gemini-limits title="在 Google AI Studio 选择 API Key 所属的项目">查看项目限额 ↗</button>' : "",
         p.hasStored && !p.currentId ? `<button class="mini-btn" data-acc-capture="${esc(p.id)}" title="把当前登录身份保存为一个账户，之后可一键切回">存为账户</button>` : "",
         p.configured ? `<button class="mini-btn" data-auth-logout="${esc(p.id)}">登出</button>` : "",
       ].filter(Boolean).join("");
@@ -61,8 +63,12 @@ export function createAuthModal({
       const acctsHtml = (p.accounts || []).length ? `<div class="auth-accts" data-acc-strip="${esc(p.id)}">
         ${(p.accounts || []).map((a) => {
           const on = a.id === curId;
-          const qt = formatQuotaShort(a.quota);
+          const note = p.id === 'anthropic' && a.type === 'oauth' ? '随对话更新'
+            : p.id === 'github-copilot' && a.type === 'oauth' && a.quotaChecked ? '未提供个人额度' : '';
+          const summary = formatQuotaShort(a.quota);
+          const qt = summary && a.quota?.windows?.length ? '剩余 ' + summary : summary || note;
           const tip = [on ? "当前使用中" : "点击切换使用该账户额度",
+            qt, p.id === 'anthropic' && a.type === 'oauth' ? "仅在对话响应含额度时显示" : "",
             a.plan ? `订阅 ${a.plan}` : "", "双击重命名",
             a.savedAt ? `保存于 ${relTime(new Date(a.savedAt).toISOString())}` : ""].filter(Boolean).join(" · ");
           return `<span class="acc-chip${on ? " on" : ""}" data-acc-chip="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="${esc(tip)}">
@@ -73,8 +79,11 @@ export function createAuthModal({
         }).join("")}
       </div>` : "";
       return `<div class="auth-row" data-auth-row="${esc(p.id)}">
-        <div class="auth-name"><span>${esc(p.name)}</span>${status}</div>
-        <div class="auth-actions">${actions}</div>
+        <div class="auth-provider-head">
+          <div class="auth-name"><span>${esc(p.id === 'google' && p.name === 'Google' ? 'Google · Gemini API' : p.name)}</span>${status}</div>
+          <div class="auth-actions">${actions}</div>
+        </div>
+        ${p.quotaNotice ? `<p class="auth-quota-note">${esc(p.quotaNotice)}</p>` : ""}
         ${acctsHtml}
         <div class="auth-progress" data-auth-progress="${esc(p.id)}" hidden></div>
         <div class="auth-keyrow" data-auth-keyrow="${esc(p.id)}" hidden>
@@ -86,6 +95,7 @@ export function createAuthModal({
   }
 
   function onAuthListClick(e) {
+    if (e.target.closest("[data-gemini-limits]")) { void openGeminiLimits(api, toast); return; }
     const sel = e.target.closest("[data-auth-select]");
     if (sel) { api.authRespond(sel.dataset.authSelect); return; }
     const sub = e.target.closest("[data-auth-prompt-submit]");
@@ -264,7 +274,10 @@ export function createAuthModal({
           let changed = false;
           for (const q of r.data) {
             const acc = (row.accounts || []).find((a) => a.id === q.id);
-            if (acc && JSON.stringify(acc.quota) !== JSON.stringify(q.quota)) { acc.quota = q.quota; changed = true; }
+            if (!acc) continue;
+            if (p.id === 'github-copilot' && !acc.quotaChecked && !q.quota) changed = true;
+            acc.quotaChecked = true;
+            if (JSON.stringify(acc.quota) !== JSON.stringify(q.quota)) { acc.quota = q.quota; changed = true; }
           }
           if (changed) renderAuthRows();
         })

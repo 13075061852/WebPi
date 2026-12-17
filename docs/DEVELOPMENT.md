@@ -24,6 +24,7 @@ npm start
 | `src/preload/` | 渲染层可调用的受控 IPC API |
 | `src/renderer/` | 原生 HTML/CSS/JavaScript 界面与本地文件预览 |
 | `assets/` | 图标、技能、主题及办公示例 |
+| [`website/`](../website/) | 独立静态官网，目录和自检入口见[官网维护指南](WEBSITE.md) |
 | `scripts/` | 启动、检查、构建及发布工具 |
 | `test/` | 离线回归、Electron 验证与调试工具 |
 | `docs/` | 使用、开发、发布说明及历史验证记录 |

@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi Halo 星环 · AI 开发工作区</title>
+  <meta name="description" content="在 Pi Halo 星环中让 AI 核对 SSH 服务器指标、审查多个 Git 仓库的改动、预览本地项目。支持第三方订阅登录、API Key 和多账户切换，可接入 10 个视频平台，用文字或首帧生成视频。">
+  <meta name="theme-color" content="#02030b">
+  <meta property="og:title" content="Pi Halo 星环 · AI 开发工作区">
+  <meta property="og:description" content="用第三方订阅或 API Key 接入 AI，排查 SSH 服务、审查 Git 改动，还能在对话里生成视频。">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/png" href="assets/images/pi-halo.png">
+  <link rel="preload" as="image" href="assets/images/horizon.webp">
+  <link rel="stylesheet" href="shared/site.css">
+  <link rel="stylesheet" href="features/tour/player.css">
+  <link rel="stylesheet" href="features/workspace/workspace.css">
+  <link rel="stylesheet" href="features/workspace/git.css">
+  <link rel="stylesheet" href="features/workspace/workflows.css">
+  <link rel="stylesheet" href="features/models/models.css">
+  <link rel="stylesheet" href="features/studio/studio.css">
+  <link rel="stylesheet" href="shared/motion.css">
+  <script defer src="shared/ui.js"></script>
+  <script defer src="shared/media.js"></script>
+  <script defer src="shared/site.js"></script>
+  <script defer src="features/tour/player.js"></script>
+  <script defer src="features/workspace/workspace.js"></script>
+  <script defer src="features/workspace/git.js"></script>
+  <script defer src="features/models/models.js"></script>
+  <script defer src="features/studio/catalog.generated.js"></script>
+  <script defer src="features/studio/studio.js"></script>
+  <script defer src="shared/motion.js"></script>
+</head>
+<body id="top">
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="windows" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M2 2h9.3v9.3H2zm10.7 0H22v9.3h-9.3zM2 12.7h9.3V22H2zm10.7 0H22V22h-9.3z"/>
+    </symbol>
+    <symbol id="github" viewBox="0 0 24 24">
+      <path fill="currentColor" stroke="none" d="M12 .8a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2.13c-3.21.69-3.89-1.37-3.89-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.95.11-.75.41-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.17 1.19a10.97 10.97 0 0 1 5.78 0c2.2-1.5 3.17-1.19 3.17-1.19.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.43-2.7 5.4-5.27 5.69.41.36.78 1.06.78 2.13v3.19c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .8Z"/>
+    </symbol>
+    <symbol id="play" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="M10 7.9a.5.5 0 0 0-.75.44v7.32a.5.5 0 0 0 .75.44l6.13-3.67a.5.5 0 0 0 0-.86Z"/>
+    </symbol>
+    <symbol id="pause" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9.5"/><path stroke-width="2.5" d="M10 9v6m4-6v6"/>
+    </symbol>
+    <symbol id="window" viewBox="0 0 24 24">
+      <rect x="2.5" y="4" width="19" height="16" rx="2.5"/><path d="M3 9h18M9 9v11"/>
+    </symbol>
+    <symbol id="phone" viewBox="0 0 24 24">
+      <rect x="5.7" y="2" width="12.6" height="20" rx="2.7"/><path d="M11 18.5h2"/>
+    </symbol>
+    <symbol id="code" viewBox="0 0 24 24">
+      <path d="m6.5 7-5 5 5 5m11-10 5 5-5 5M14 4l-4 16"/>
+    </symbol>
+    <symbol id="file" viewBox="0 0 24 24">
+      <path d="M6 2.5h8l5 5v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2ZM14 3v5h5M8 12h7m-7 4h7"/>
+    </symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8M6 16c0-6 12 0 12-7"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.6M6 17.5h.6m3.3-11h.6m-.6 11h.6"/></symbol>
+    <symbol id="tunnel" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 9q3 3 0 6M19 6q6 6 0 12"/></symbol>
+    <symbol id="silent" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 10l5 5m0-5-5 5"/></symbol>
+    <symbol id="fullscreen" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="shrink" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24">
+      <rect x="8" y="8" width="13" height="13" rx="2.4"/><path d="M16 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/>
+    </symbol>
+  </svg>
+  <a class="skip" href="#main">跳到正文</a>
+  <header class="masthead">
+    <div class="header wrap">
+      <a class="brand" href="#top" aria-label="Pi Halo 星环首页">
+        <img src="assets/images/pi-halo.png" width="38" height="38" alt=""><span>Pi Halo</span>
+      </a>
+      <nav id="navigation" aria-label="主导航">
+        <a href="#features">交互体验</a>
+        <a href="#models">模型接入</a>
+        <a href="#video">视频生成</a>
+        <a href="#start">快速上手</a>
+        <a href="#faq">常见问题</a>
+        <a href="https://github.com/13075061852/WebPi/releases" target="_blank" rel="noopener">更新日志</a>
+      </nav>
+      <div class="header-actions">
+        <a class="github" href="https://github.com/13075061852/WebPi" target="_blank" rel="noopener" aria-label="在 GitHub 查看源码">
+          <svg aria-hidden="true"><use href="#github"/></svg><span>GitHub</span>
+        </a>
+        <button type="button" class="menu" aria-label="打开导航" aria-expanded="false" aria-controls="navigation">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h18M3 17h18"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <div class="intro">
+    <canvas id="orbits" aria-hidden="true"></canvas>
+    <div class="hero" id="main">
+      <a class="release" href="https://github.com/13075061852/WebPi/releases/latest" target="_blank" rel="noopener">
+        <span class="orb" aria-hidden="true"></span>Pi Halo <span data-version>v1.0.36</span> 已发布
+      </a>
+      <h1>你的 <span>AI</span> 开发工作区</h1>
+      <p>用<a href="#models">第三方订阅或 API Key</a> 登录，<span>审查 Git 改动、排查 SSH 服务、<a href="#video">生成视频</a>。</span></p>
+      <div class="actions">
+        <a class="btn primary" data-download href="https://github.com/13075061852/WebPi/releases/download/v1.0.36/Pi-Halo-Setup-1.0.36.exe" title="下载 Windows x64 安装包">
+          <svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版
+        </a>
+        <button class="btn secondary" type="button" id="watch" aria-haspopup="dialog">
+          <svg aria-hidden="true"><use href="#play"/></svg>视频演示
+        </button>
+      </div>
+    </div>
+  </div>
+  <main>
+    <section id="features" class="showcase wrap" aria-label="星环交互演示">
+      <div class="lab">
+        <div class="lab-bar">
+          <span class="app-name"><img src="assets/images/pi-halo.png" width="25" height="25" alt="">星环</span>
+          <div class="lab-switch" role="group" aria-label="切换交互演示">
+            <button aria-pressed="true" aria-controls="server-lab"><svg aria-hidden="true"><use href="#server"/></svg>SSH 服务器</button>
+            <button aria-pressed="false" aria-controls="git-lab"><svg aria-hidden="true"><use href="#branch"/></svg>Git 仓库</button>
+            <button aria-pressed="false" aria-controls="project-lab"><svg aria-hidden="true"><use href="#window"/></svg>本地项目</button>
+          </div>
+          <span class="lab-tag">交互演示 · 示例数据</span>
+        </div>
+        <section class="lab-panel" id="server-lab" aria-label="SSH 服务器">
+          <div class="lab-columns">
+            <div class="lab-side">
+              <h3 class="lab-label">服务器对话<span>SSH</span></h3>
+              <div class="hosts" role="group" aria-label="选择服务器对话">
+                <button aria-pressed="true"><svg aria-hidden="true"><use href="#server"/></svg>新加坡<span> · 预发</span><small>38 ms</small></button>
+                <button aria-pressed="false"><svg aria-hidden="true"><use href="#server"/></svg>东京<span> · 生产</span><small>61 ms</small></button>
+                <button aria-pressed="false"><svg aria-hidden="true"><use href="#server"/></svg>香港<span> · 备份</span><small>14 ms</small></button>
+              </div>
+              <div id="ports">
+                <h3 class="lab-label">监听端口<span>TCP</span></h3>
+                <div class="port-list" role="group" aria-label="预览监听端口">
+                  <button aria-pressed="true"><strong>3000</strong> 节点看板<small>node · PID 8124</small></button>
+                  <button aria-pressed="false"><strong>9090</strong> 指标明细<small>prometheus · PID 1683</small></button>
+                </div>
+              </div>
+              <p id="host-tip">点选端口，通过 SSH 隧道预览内网服务。</p>
+            </div>
+            <div class="lab-main">
+              <div class="address"><svg aria-hidden="true"><use href="#tunnel"/></svg><span id="address-text">新加坡预发 · 127.0.0.1:3000</span><span id="via">SSH 隧道</span></div>
+              <iframe id="remote" src="features/workspace/pulse.html" sandbox="allow-scripts" title="示例服务 · Pulse 边缘网络看板"></iframe>
+              <div id="operations" hidden></div>
+            </div>
+            <div class="lab-chat">
+              <h3 class="chat-title"><img src="assets/images/pi-halo.png" alt="" width="23" height="23">服务器对话</h3>
+              <p class="question" id="request">对照看板和指标服务，帮我核对 P95 单位，先不改配置。</p>
+              <details class="trace">
+                <summary>查看执行过程</summary>
+                <pre id="trace-output"></pre>
+              </details>
+              <div id="answer" aria-live="polite"></div>
+              <button class="jump" id="server-next">查看代码差异 <span aria-hidden="true">→</span></button>
+            </div>
+          </div>
+        </section>
+        <section class="lab-panel" id="git-lab" aria-label="Git 仓库" hidden>
+          <div class="lab-columns">
+            <div class="lab-side">
+              <div class="gl-heading">本地仓库</div>
+              <div class="gl-repos" role="group" aria-label="切换示例仓库"></div>
+              <div class="gl-files-heading gl-heading"><span>文件</span><span class="gl-count"></span></div>
+              <div class="gl-files" role="group" aria-label="选择文件或查看改动"></div>
+            </div>
+            <div class="lab-main">
+              <div class="gl-toolbar">
+                <strong class="gl-name"></strong><span><svg aria-hidden="true"><use href="#branch"/></svg>main</span>
+              </div>
+              <div class="gl-view"></div>
+              <div class="gl-action">
+                <label for="git-lab-message">提交说明</label>
+                <input id="git-lab-message" type="text" maxlength="500" autocomplete="off" placeholder="留空由 AI 自动填写" />
+                <div class="gl-submit-row">
+                  <span class="gl-result" role="status"></span>
+                  <button type="button" class="gl-submit">模拟推送</button>
+                </div>
+              </div>
+            </div>
+            <div class="lab-chat">
+              <div class="gl-heading"><img src="assets/images/pi-halo.png" alt="" width="24" height="24">星环助手</div>
+              <div class="gl-advice"></div>
+              <button type="button" class="gl-reset">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></svg>恢复示例
+              </button>
+            </div>
+          </div>
+        </section>
+        <section class="lab-panel" id="project-lab" aria-label="本地项目" hidden>
+          <div class="lab-columns">
+            <div class="lab-side">
+              <h3 class="lab-label">项目对话<span>Pulse</span></h3>
+              <div class="tasks" role="group" aria-label="选择本地项目对话">
+                <button aria-pressed="true">检查移动端布局</button>
+                <button aria-pressed="false">绘制区域流量曲线</button>
+              </div>
+              <div class="file-meta">
+                <h3 class="lab-label">当前文件</h3>
+                <span><svg aria-hidden="true"><use href="#code"/></svg>index.html</span>
+                <p>切换对话后，已启动的任务继续运行。切回来可以接着编辑未发出的草稿。</p>
+              </div>
+            </div>
+            <div class="lab-main">
+              <div class="devices" role="group" aria-label="切换预览宽度">
+                <button aria-pressed="false"><svg aria-hidden="true"><use href="#window"/></svg>自适应</button>
+                <button aria-pressed="true"><svg aria-hidden="true"><use href="#phone"/></svg>手机</button>
+                <span id="width"></span>
+              </div>
+              <div id="device" class="narrow">
+                <iframe id="local" sandbox="allow-scripts" title="本地项目预览"></iframe>
+              </div>
+            </div>
+            <div class="lab-chat">
+              <h3 class="chat-title"><img src="assets/images/pi-halo.png" alt="" width="23" height="23">项目对话</h3>
+              <p class="question" id="project-request"></p>
+              <div id="project-answer" aria-live="polite"></div>
+              <label for="draft">试着写下草稿，再切换项目对话</label>
+              <textarea id="draft" rows="3" maxlength="500" placeholder="只在当前页面保留"></textarea>
+            </div>
+          </div>
+        </section>
+        <div class="lab-hint">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 18h6m-5 3h4M9 15c0-2-4-3-4-7a7 7 0 0 1 14 0c0 4-4 5-4 7Z"/></svg>
+          <p id="case-text">点「9090 指标明细」，查看各个节点的延迟和流量。</p>
+          <button id="play-case" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#play"/></svg><span>看端口预览实录</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="workflows wrap" id="workflows" aria-labelledby="workflows-title">
+      <h2 id="workflows-title">用 AI 管理代码和服务器</h2>
+      <div class="workflow-layout">
+        <div class="workflow-menu" role="group" aria-label="选择要体验的任务">
+          <button aria-pressed="true" aria-controls="commit-preview">
+            <svg aria-hidden="true"><use href="#branch"/></svg>
+            <span class="workflow-title"><span>生成 Git </span>提交说明</span>
+            <span class="workflow-copy">勾选要提交的文件，AI 会把这些改动概括成一条提交说明。</span>
+          </button>
+          <button aria-pressed="false" aria-controls="compare-preview">
+            <svg aria-hidden="true"><use href="#server"/></svg>
+            <span class="workflow-title">对比<span>服务器</span>版本</span>
+            <span class="workflow-copy">让 AI 检查生产和预发两台服务器，找出版本不一致的服务。</span>
+          </button>
+          <button aria-pressed="false" aria-controls="transfer-preview">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5"/></svg>
+            <span class="workflow-title"><span>跨服务器</span>传送文件</span>
+            <span class="workflow-copy">用本机已有的 SSH 连接中转文件，两台服务器无需互相登录。</span>
+          </button>
+        </div>
+        <p class="mobile-instruction"></p>
+        <div class="workflow-demo">
+          <div class="workflow-panel" id="commit-preview">
+            <div class="workflow-heading">
+              <svg aria-hidden="true"><use href="#branch"/></svg>
+              <h3>前端仓库 · pulse-web</h3><span id="preview-count"></span>
+            </div>
+            <div class="preview-files" role="group" aria-label="勾选要提交的文件"></div>
+            <div class="workflow-result" role="status">
+              <strong><img src="assets/images/pi-halo.png" alt="" width="20" height="20">AI 提交说明预览</strong>
+              <p id="preview-message"></p>
+            </div>
+            <div class="workflow-bottom">
+              <span id="preview-label">Git 仓库示例</span>
+              <button id="reset-preview" hidden>恢复示例文件</button>
+              <button data-task="git" aria-controls="git-lab">查看仓库改动 <span aria-hidden="true">↑</span></button>
+            </div>
+          </div>
+          <div class="workflow-panel" id="compare-preview" hidden>
+            <div class="workflow-heading">
+              <svg aria-hidden="true"><use href="#server"/></svg>
+              <h3>服务器版本对比</h3>
+              <label><input type="checkbox" id="only-changes">只看差异</label>
+            </div>
+            <table class="version-table" aria-label="两台服务器的软件版本">
+              <thead><tr><th>服务</th><th>东京 · 生产</th><th>新加坡 · 预发</th></tr></thead>
+              <tbody>
+                <tr class="differs"><th>前端页面</th><td><del>2.4.0</del></td><td><ins>2.4.1</ins></td></tr>
+                <tr><th>后端接口</th><td>1.8.2</td><td>1.8.2</td></tr>
+                <tr><th>Node.js</th><td>22.14.0</td><td>22.14.0</td></tr>
+              </tbody>
+            </table>
+            <p class="filtered-note">已隐藏 2 个版本一致的服务。</p>
+            <div class="workflow-result">
+              <strong><img src="assets/images/pi-halo.png" alt="" width="20" height="20">AI 找到 1 处差异</strong>
+              <p>东京的前端版本较旧，仍把秒数标成毫秒。</p>
+            </div>
+            <div class="workflow-bottom">
+              <span>SSH 对话示例</span>
+              <button data-task="compare" aria-controls="server-lab">查看执行命令 <span aria-hidden="true">↑</span></button>
+            </div>
+          </div>
+          <div class="workflow-panel" id="transfer-preview" hidden>
+            <div class="workflow-heading">
+              <svg aria-hidden="true"><use href="#file"/></svg>
+              <h3>巡检报告</h3><span>health.csv · 2.4 MiB</span>
+            </div>
+            <div class="route">
+              <span><svg aria-hidden="true"><use href="#server"/></svg>东京生产</span>
+              <span><svg aria-hidden="true"><use href="#window"/></svg>本机</span>
+              <span><svg aria-hidden="true"><use href="#server"/></svg>香港备份</span>
+            </div>
+            <div class="workflow-result transfer-result">
+              <div role="status">
+                <strong>从东京传到香港</strong>
+                <p>另存为 health-1300.csv，不覆盖原文件。</p>
+              </div>
+              <button id="preview-transfer">模拟传输</button>
+            </div>
+            <div class="workflow-bottom">
+              <span>SFTP 中转示例</span>
+              <button data-task="relay" aria-controls="server-lab">查看中转参数 <span aria-hidden="true">↑</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="models wrap" id="models" aria-labelledby="models-title">
+      <div class="model-intro">
+        <h2 id="models-title">多个模型账户，一键切换</h2>
+        <p>选择服务商，对比不同账户的剩余额度。切换账户后，星环会同步更新模型列表。</p>
+      </div>
+      <div class="model-stage" data-current="codex">
+        <div class="provider-groups">
+          <h3 id="sub-label">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="7" r="4"/><path d="M2 21v-2a6 6 0 0 1 6-6h4m2 4 3 3 5-6"/></svg>
+            第三方订阅登录
+          </h3>
+          <div class="providers" role="group" aria-labelledby="sub-label">
+            <button data-service="codex" aria-pressed="true">
+              <span class="service-mark"><img src="assets/brands/openai.svg" width="32" height="32" alt=""></span><span>ChatGPT</span>
+            </button>
+            <button data-service="anthropic" aria-pressed="false">
+              <span class="service-mark"><img src="assets/brands/claude-color.svg" width="32" height="32" alt=""></span><span>Claude</span>
+            </button>
+            <button data-service="copilot" aria-pressed="false" aria-label="GitHub Copilot">
+              <span class="service-mark"><img src="assets/brands/githubcopilot.svg" width="32" height="32" alt=""></span><span><span class="copilot-prefix">GitHub </span>Copilot</span>
+            </button>
+            <button data-service="kimi" aria-pressed="false" aria-label="Kimi Code">
+              <span class="service-mark"><img src="assets/brands/kimi-color.svg" width="32" height="32" alt=""></span><span>Kimi<span class="kimi-suffix"> Code</span></span>
+            </button>
+            <button data-service="google-ai-ultra" aria-pressed="false" aria-label="Google AI Ultra plan">
+              <span class="service-mark"><img src="assets/brands/google-color.svg" width="32" height="32" alt=""></span><span><span class="google-prefix">Google </span>AI Ultra</span>
+            </button>
+          </div>
+          <h3 id="key-label">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10.4 10A6 6 0 1 1 14 13.6L11 17H8v3H5v2H2v-3.6ZM17.5 6.5h.2"/></svg>
+            API Key 接入
+          </h3>
+          <div class="providers key-providers" role="group" aria-labelledby="key-label">
+            <button data-service="deepseek" aria-pressed="false">
+              <span class="service-mark"><img src="assets/brands/deepseek-color.svg" width="32" height="32" alt=""></span><span>DeepSeek</span>
+            </button>
+            <button data-service="openai" aria-pressed="false">
+              <span class="service-mark"><img src="assets/brands/openai.svg" width="32" height="32" alt=""></span><span>OpenAI</span>
+            </button>
+            <button data-service="minimax" aria-pressed="false">
+              <span class="service-mark"><img src="assets/brands/minimax-color.svg" width="32" height="32" alt=""></span><span>MiniMax</span>
+            </button>
+          </div>
+        </div>
+        <div class="model-link" aria-hidden="true">
+          <svg viewBox="0 0 120 288" preserveAspectRatio="none">
+            <path id="sub-path" d="M0 84H13C47 84 21 144 63 144H120" pathLength="100"/>
+            <path id="key-path" d="M0 239H13C48 239 20 144 63 144H120" pathLength="100"/>
+            <use class="sub-signal" href="#sub-path"/>
+            <use class="key-signal" href="#key-path"/>
+          </svg>
+          <img src="assets/images/pi-halo.png" width="42" height="42" alt="">
+        </div>
+        <div class="account-demo">
+          <div class="account-heading">
+            <span class="service-mark"><img id="service-logo" src="assets/brands/openai.svg" width="40" height="40" alt=""></span>
+            <div>
+              <h3 id="service-name">ChatGPT Plus / Pro</h3>
+              <p id="service-path">OpenAI Codex · 订阅登录</p>
+            </div>
+            <span>示例数据</span>
+          </div>
+          <div class="account-display account-switch" role="group" aria-labelledby="service-name" aria-describedby="service-path quota-source">
+            <button aria-pressed="true" aria-labelledby="personal-label" aria-describedby="personal-info">
+              <span class="account-row">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>
+                <strong id="personal-label">个人账户</strong>
+                <span class="account-action">使用中</span>
+              </span>
+              <span class="account-info" id="personal-info"></span>
+            </button>
+            <button aria-pressed="false" aria-labelledby="work-label" aria-describedby="work-info">
+              <span class="account-row">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="14" rx="2.5"/><path d="M8 7V5q0-2 2-2h4q2 0 2 2v2M3 12q9 4 18 0M12 12v4"/></svg>
+                <strong id="work-label">工作账户</strong>
+                <span class="account-action">切换</span>
+              </span>
+              <span class="account-info" id="work-info"></span>
+            </button>
+          </div>
+          <p class="quota-note">
+            <span id="quota-source"></span>
+            <a id="ultra-eligibility" href="https://aistudio.google.com/docs/google-ai-plan-in-other-apps#eligible-coding-agents" target="_blank" rel="noopener noreferrer" hidden>查看试点资格 ↗</a>
+          </p>
+        </div>
+      </div>
+      <template id="quota-template">
+        <span class="quota-metric"><span></span><strong></strong><span class="quota-track"></span></span>
+      </template>
+      <div class="account-live" role="status" aria-atomic="true"></div>
+    </section>
+
+    <section class="studio wrap" id="video" aria-labelledby="studio-title">
+      <div class="studio-heading">
+        <h2 id="studio-title">在对话里生成视频</h2>
+        <div class="studio-modes" role="group" aria-label="选择视频生成方式">
+          <button aria-pressed="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 6V4h14v2m-7-2v16m-4 0h8"/></svg>文生视频</button>
+          <button aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m5 19 5-5 2 2 5-6 4 5"/></svg>图生视频</button>
+        </div>
+        <p>接入 APIMart、可灵、Veo 等 10 个平台，用一段文字或一张首帧生成视频。</p>
+      </div>
+      <div class="studio-panel">
+        <div class="studio-config">
+          <div class="studio-fields">
+            <label>视频平台<select id="studio-provider"></select></label>
+            <label>视频模型<span id="studio-count"></span><select id="studio-model"></select></label>
+          </div>
+          <div class="studio-key">
+            <span id="studio-connection" role="status">已配置示例密钥</span>
+            <button id="studio-help" aria-expanded="false" aria-controls="studio-guide">如何接入</button>
+            <button id="studio-test">测试连接</button>
+          </div>
+          <div id="studio-guide" hidden>
+            <ol>
+              <li>在星环客户端的「设置 → 视频模型」中选择并启用 <strong id="studio-guide-name"></strong>。</li>
+              <li>点「获取 API Key」，在平台创建密钥，回到客户端粘贴并保存。</li>
+              <li>测试连接，选好模型并设为默认。在对话中确认参数后才会提交生成任务。</li>
+            </ol>
+          </div>
+          <div class="studio-fields studio-params">
+            <label>分辨率<select id="studio-size"></select></label>
+            <label>时长<select id="studio-duration"></select></label>
+            <label>画面比例<select id="studio-ratio"></select></label>
+          </div>
+          <div class="studio-bill" aria-live="polite">
+            <div>预估费用 <strong id="studio-price"></strong></div>
+            <span id="studio-rate"></span>
+          </div>
+          <button id="studio-run">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c1 6 2 7 8 8-6 1-7 2-8 8-1-6-2-7-8-8 6-1 7-2 8-8ZM19 2v6m-3-3h6"/></svg>
+            <span>确认生成样片</span>
+          </button>
+        </div>
+        <div class="studio-output">
+          <div class="reel">
+            <video id="sample" width="1536" height="864" playsinline muted preload="none" poster="assets/samples/orbit.webp"
+              data-text-src="assets/samples/orbit.mp4" data-image-src="assets/samples/aurora.mp4" aria-label="星环掠影，原创无声样片"></video>
+            <div class="reel-state" role="status"></div>
+            <div class="reel-controls">
+              <button id="reel-play" aria-label="播放样片"><svg aria-hidden="true"><use href="#play"/></svg></button>
+              <input id="reel-position" type="range" aria-label="样片进度" min="0" max="6" step=".01" value="0">
+              <span id="reel-time">0:00 / 0:06</span>
+              <button id="reel-full" aria-label="全屏查看样片"><svg aria-hidden="true"><use href="#fullscreen"/></svg></button>
+            </div>
+          </div>
+          <div class="studio-prompt">
+            <img id="studio-frame" src="assets/samples/aurora.webp" width="80" height="45" alt="作为首帧的雪山湖面" loading="lazy" hidden>
+            <p id="studio-text"></p>
+          </div>
+        </div>
+      </div>
+      <p class="studio-note">官网使用原创样片模拟流程，不调用模型、不扣费。所选时长和比例会改变预览，分辨率仅用于演示参数和估价。</p>
+    </section>
+
+    <section class="start wrap split" id="start" aria-labelledby="start-title">
+      <div class="steps">
+        <h2 id="start-title">开始第一个项目</h2>
+        <ol>
+          <li>
+            <h3>安装 Pi Halo 星环</h3>
+            <p>下载 <a data-download href="https://github.com/13075061852/WebPi/releases/download/v1.0.36/Pi-Halo-Setup-1.0.36.exe">Windows x64 安装包</a>。安装版内置 Pi 内核，普通对话无需另外安装 Node.js。</p>
+          </li>
+          <li>
+            <h3>连接你的模型</h3>
+            <p>在星环「设置」里打开「模型登录」，选择<a href="#models">服务商和接入方式</a>。用订阅账户授权，或填入自己的 API Key 并保存。</p>
+          </li>
+          <li>
+            <h3>选择工作区，新建对话</h3>
+            <p>打开本地项目或 Git 仓库。排查远程服务时，先添加 SSH 连接，再从对应服务器新建对话。</p>
+          </li>
+        </ol>
+      </div>
+      <div class="examples">
+        <div class="example-head"><img src="assets/images/pi-halo.png" width="32" height="32" alt=""><h3>今天想完成什么？</h3></div>
+        <div class="prompts" role="group" aria-label="选择示例指令">
+          <button type="button" aria-pressed="true">审查改动</button>
+          <button type="button" aria-pressed="false">比对服务</button>
+          <button type="button" aria-pressed="false">验收页面</button>
+        </div>
+        <div class="composer">
+          <p id="example" aria-live="polite">请检查当前仓库的未提交改动。按功能分组，指出哪些文件应该一起提交，哪些是无关的本地配置。不要读取密钥内容，不修改文件，也不提交或推送。</p>
+          <div class="copy-row">
+            <span id="copy-message" role="status"></span>
+            <button type="button" id="copy-btn"><svg aria-hidden="true"><use href="#copy"/></svg>复制指令</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="wrap split faq" aria-labelledby="faq-title">
+      <div>
+        <h2 id="faq-title">常见问题</h2>
+        <a class="guide" href="https://github.com/13075061852/WebPi/blob/main/docs/USAGE.md" target="_blank" rel="noopener">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1Zm0 0v14"/></svg>阅读使用指南
+        </a>
+      </div>
+      <div>
+        <details>
+          <summary>星环免费吗？包含模型额度吗？</summary>
+          <p>星环按 MIT 许可证开源，可免费下载使用。调用模型需要你自己的服务商账户或 API Key，费用和可用额度以服务商为准。网站订阅和 API 余额可能分开计算。</p>
+        </details>
+        <details>
+          <summary>哪些订阅可以登录？也能用 API Key 吗？</summary>
+          <p>星环支持 ChatGPT Plus / Pro、Claude Pro / Max、GitHub Copilot、Kimi Code 等订阅登录。也可以用 DeepSeek、OpenAI、MiniMax、OpenRouter 等服务的 API Key 接入。</p>
+          <p>Google 的订阅入口是「Google AI Ultra plan」。试点限个人 Ultra 订户或付费家庭管理员，应用也需要获得 Google 批准。星环的示例仅供预览，资格以 <a href="https://aistudio.google.com/docs/google-ai-plan-in-other-apps#eligible-coding-agents" target="_blank" rel="noopener noreferrer">Google 公布的名单</a>为准。</p>
+          <p>在客户端的「模型登录」中，选择已保存的账户即可切换。<a href="#models">试试切换示例账户</a></p>
+        </details>
+        <details>
+          <summary>为什么有的账户显示百分比，有的只显示余额或登录状态？</summary>
+          <p>ChatGPT 看订阅时间窗，DeepSeek 和 MiniMax 看 API 余额，OpenAI API 只显示可查的赠金。Google AI Ultra 试点按月计算，共用同一订阅的受支持应用和模型共享这份额度。</p>
+          <p>新版预览中，Kimi Code 按套餐显示 5 小时、7 天、月度额度或加量包余量。Copilot 显示可查的个人积分或请求额度。Claude 仅在对话响应带有用量时更新。服务商没有返回个人额度时，星环会保留登录状态。</p>
+        </details>
+        <details>
+          <summary>如何接入视频模型？生成中断怎么办？</summary>
+          <p>在星环「设置 → 视频模型」里选择平台，启用后保存该平台的 API Key。可直连 MiniMax、通义万相、豆包 Seedance、可灵、Vidu、Google Veo、Runway、Luma、Grok，也可以通过 APIMart 接入 18 款模型。测试连接只检查接口权限，不会提交视频任务。</p>
+          <p>在对话里描述镜头，或附上首帧图片。确认参数后提交，完成后点击视频卡片播放。如果等待超时或下载中断，请用原任务 ID 继续查询，避免重复提交和扣费。<a href="#video">体验视频生成</a></p>
+        </details>
+        <details>
+          <summary>支持哪些系统？需要配置开发环境吗？</summary>
+          <p>目前提供 Windows x64 安装包，暂未提供 macOS 或 Linux 安装包。普通对话和内置办公文档工具可直接使用。任务需要 Git、Python 等外部工具时，可在「设置」的「环境配置」中检测并安装。</p>
+        </details>
+        <details>
+          <summary>怎么看仓库状态、推送改动？</summary>
+          <p>待提交表示本地改动的文件数，待推送和待更新表示相对上游领先或落后的提交数。点击状态查看文件差异，核对勾选项再操作。若提交说明留空，星环可以用 AI 生成说明，并在同一次推送中继续提交和推送。</p>
+        </details>
+        <details>
+          <summary>怎样预览 SSH 服务器上的内网页面？</summary>
+          <p>添加 SSH 连接，查看监听端口，点选运行网页服务的端口即可通过 SSH 隧道预览。服务器旁的毫秒数反映连接耗时。要核对接口响应时间，请查看服务自身的指标。AI 可使用已配置的连接执行命令，请核对目标主机和账户权限。</p>
+        </details>
+        <details>
+          <summary>项目文件保存在本地吗？</summary>
+          <p>项目文件保存在你选择的文件夹中。使用在线模型时，消息、附件及任务需要的内容可能发送给相应服务商。本地工具能以当前用户的权限读写文件、运行命令，请确认项目目录，避免提交密钥等敏感内容。</p>
+        </details>
+        <details>
+          <summary>能处理哪些文档？需要安装 Office 吗？</summary>
+          <p>内置技能可生成和预览 Word、Excel、PowerPoint 和 PDF 文件，无需预装 Microsoft Office。Excel 预览显示缓存的公式结果，复杂排版、动画和图表请在原软件中复核。</p>
+        </details>
+        <details>
+          <summary>可以切换模型或添加技能吗？</summary>
+          <p>同一项目可以切换模型。在对话中输入「/」选择技能，例如用「排错」梳理项目问题。更多工具可以在 Pi 插件市场查找。</p>
+        </details>
+        <details>
+          <summary>怎么用终端运行项目？</summary>
+          <p>点击预览区右上角的终端按钮，打开项目目录下的 CMD。可以同时运行多个终端，平铺查看服务日志和测试结果。关闭应用会结束进程，重启后会恢复终端布局，旧命令不会自动执行。</p>
+        </details>
+        <details>
+          <summary>怎样更新到新版本？</summary>
+          <p>安装版会自动检查并在后台下载更新。下载完成后可查看更新内容，选择安装或跳过。也可以在应用左下角手动检查，或前往 <a href="https://github.com/13075061852/WebPi/releases/latest" target="_blank" rel="noopener">GitHub 发布页</a>下载安装包。</p>
+        </details>
+      </div>
+    </section>
+    <section class="download" aria-labelledby="download-title">
+      <h2 id="download-title">在桌面上打开星环</h2>
+      <a class="btn primary" data-download href="https://github.com/13075061852/WebPi/releases/download/v1.0.36/Pi-Halo-Setup-1.0.36.exe">
+        <svg aria-hidden="true"><use href="#windows"/></svg>下载 Windows 版
+      </a>
+      <p><span data-version>v1.0.36</span> &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; <span id="size">181 MiB</span></p>
+    </section>
+  </main>
+  <footer class="footer wrap">
+    <a class="brand" href="#top"><img src="assets/images/pi-halo.png" width="32" height="32" alt="">Pi Halo</a>
+    <span>© 2026 Pi Halo 星环</span>
+    <nav aria-label="更多资源">
+      <a href="https://github.com/13075061852/WebPi" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/13075061852/WebPi/issues" target="_blank" rel="noopener">问题反馈</a>
+      <a href="https://github.com/13075061852/WebPi/blob/main/LICENSE" target="_blank" rel="noopener">MIT 许可</a>
+    </nav>
+  </footer>
+
+  <dialog aria-labelledby="tour-title" id="tour">
+    <div class="viewer">
+      <div class="viewer-head">
+        <h2 id="tour-title">星环操作实录</h2>
+        <span>Pulse · 示例数据</span>
+        <a href="assets/tour/desktop.mp4" download="Pi-Halo-Pulse.mp4">下载视频</a>
+        <button type="button" id="dismiss" aria-label="关闭演示" autofocus><svg aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <div class="film">
+        <video id="recording" width="1440" height="900" playsinline preload="none" controls aria-label="从 SSH 排查到 Git 审查和本地预览，中文内嵌字幕" src="assets/tour/desktop.mp4" poster="assets/tour/desktop.webp"
+          data-mobile-src="assets/tour/mobile.mp4" data-mobile-poster="assets/tour/mobile.webp"></video>
+        <div id="controls" hidden>
+          <button id="playback" aria-label="播放"><svg aria-hidden="true"><use href="#play"/></svg></button>
+          <span id="time">0:00 / 0:42</span>
+          <input type="range" min="0" max="41.8" value="0" step="0.1" aria-label="视频进度" id="progress">
+          <button id="speed" aria-label="播放速度">1×</button>
+          <button id="sound" aria-label="静音"><svg aria-hidden="true"><use href="#volume"/></svg></button>
+          <button id="expand" aria-label="全屏"><svg aria-hidden="true"><use href="#fullscreen"/></svg></button>
+        </div>
+      </div>
+      <div id="chapters" role="group" aria-label="选择实录章节">
+        <button aria-pressed="true"><span>00:00</span>远端排查</button>
+        <button aria-pressed="false"><span>00:14</span>多仓状态</button>
+        <button aria-pressed="false"><span>00:17</span>审查改动</button>
+        <button aria-pressed="false"><span>00:31</span>本地验证</button>
+      </div>
+      <p id="narration"></p>
+      <p id="media-status" role="status" hidden></p>
+    </div>
+  </dialog>
+</body>
+</html>

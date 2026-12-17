@@ -19,6 +19,8 @@ const tests = [
   'verify-release-history', 'verify-release-history-ui', 'verify-release-history-fetch',
   'verify-app-updates', 'verify-update-notes', 'verify-update-tasks', 'verify-image-generation', 'verify-image-progress', 'verify-image-card-timing', 'verify-artifact-files',
   'verify-turn-cost', 'verify-subscription-usage', 'verify-quota-refresh', 'verify-quota-auth',
+  'verify-quota-kimi', 'verify-quota-copilot', 'verify-quota-claude', 'verify-quota-subscriptions',
+  'verify-quota-google-ultra',
   'verify-context-rate', 'verify-compaction-feedback', 'verify-compaction-queue', 'verify-completion-notifications', 'verify-app-identity',
   'verify-package-search', 'verify-package-updates', 'verify-tree-watch', 'verify-store-batching', 'verify-usage-cache',
   'verify-connectivity', 'verify-cloudflare', 'verify-global-proxy', 'verify-windows-proxy',

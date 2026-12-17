@@ -1,4 +1,5 @@
 /// <reference path="./panel-bridge.d.ts" />
+import { quotaPercent, openGeminiLimits } from './quota-ui.mjs';
 /* ============================================================
    Pi Halo — 用量统计面板与明细弹窗
    ============================================================ */
@@ -44,6 +45,35 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
       '<div class="usage-card" title="按当前模型单价估算；订阅模型显示等效价格，并非实际扣款"><small>预估费用 · USD</small><b>' + fmtUsageCost(today) + '</b></div></div>' +
       '<div class="usage-history-heading"><b>历史记录 <span>' + rows.length + '</span></b><span>累计预估 <strong>' + fmtUsageCost(d.totals) + '</strong></span></div><div id="usageSessionRows"></div>';
     const list = $("#usageSessionRows");
+    const ultra = S.state?.model?.provider === 'google-ai-ultra' && S.quota?.provider === 'google-ai-ultra'
+      ? S.quota.data : null;
+    if (ultra?.windows?.length) {
+      const summary = document.createElement('section');
+      summary.className = 'ultra-usage';
+      const heading = document.createElement('b');
+      heading.textContent = 'Google AI Ultra · 月度剩余 ' + quotaPercent(ultra.windows[0].remaining);
+      summary.append(heading);
+      const reset = ultra.windows[0].resetAt;
+      if (reset) {
+        const date = document.createElement('span');
+        date.textContent = new Date(reset * 1000).toLocaleDateString() + ' 重置';
+        summary.append(date);
+      }
+      if (ultra.modelUsages?.length) {
+        const shares = document.createElement('div');
+        shares.textContent = '已用额度构成 · ' + ultra.modelUsages.map(item =>
+          item.modelId + ' ' + item.usedPercentage + '%').join('　');
+        summary.append(shares);
+      }
+      body.prepend(summary);
+    }
+    if (S.state?.model?.provider === 'google') {
+      const limits = document.createElement('button');
+      limits.className = 'mini-btn';
+      limits.textContent = 'AI Studio 查看项目限额 ↗';
+      limits.addEventListener('click', () => openGeminiLimits(api, toast));
+      body.querySelector('.usage-summary-heading').append(limits);
+    }
     if (!rows.length) list.textContent = "暂无用量记录";
     for (const r of rows) {
       const row = document.createElement("div");

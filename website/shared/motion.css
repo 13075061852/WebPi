@@ -1,0 +1,94 @@
+/* The sky and all highlights are decorative. The underlying page is always usable. */
+#orbits {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  width: 100%;
+  height: 126%;
+  pointer-events: none;
+}
+.lab-switch { position: relative; isolation: isolate; }
+.lab-switch.ready::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--span);
+  transform: translateX(var(--offset));
+  background: linear-gradient(135deg, #668eff42, #9c96ff23);
+  box-shadow: inset 0 0 0 1px #aac7ff59, 0 1px 10px #587eff18;
+  border-radius: .6rem;
+}
+.lab-switch.ready button[aria-pressed=true] { background: none; box-shadow: none; }
+.motion-on .masthead { transition: background-color .26s, box-shadow .26s; }
+.motion-on .header { transition: height .25s; }
+.motion-on .header nav a::after { transition: transform .25s; }
+.motion-on .lab-switch::before { transition: transform .42s cubic-bezier(.22,.84,.2,1), width .4s; }
+.motion-on .header nav.open, .motion-on .trace[open] pre { animation: arrive .23s ease-out; }
+.motion-on .enter .release { animation: arrive .45s backwards; }
+.motion-on .enter h1 { animation: arrive .63s .05s backwards; }
+.motion-on .enter .hero p { animation: arrive .65s .12s backwards; }
+.motion-on .enter .actions { animation: arrive .65s .18s backwards; }
+.motion-on .enter + main .lab { animation: stage-in .75s .12s cubic-bezier(.2,.7,.25,1) backwards; }
+.motion-on .sky-visible h1 span {
+  background-image: linear-gradient(112deg, #a5e2ff, #84aeff 19%, #bdabff 33%, #c2eaff 47%, #f3fdff 50%, #acd3ff 53%, #a1a4ff 70%, #a5e2ff);
+  background-size: 280% 100%;
+  animation: glint 6s ease-in-out infinite alternate;
+}
+.motion-on #watch { position: relative; }
+.motion-on .sky-visible #watch::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid #a6cdff;
+  pointer-events: none;
+  animation: watch-signal 4.2s .85s ease-out infinite both;
+}
+@keyframes watch-signal {
+  0% { transform: scale(1); opacity: 0; }
+  6% { opacity: .48; }
+  32%, 100% { transform: scale(1.11,1.29); opacity: 0; }
+}
+@keyframes glint { 0%, 20% { background-position: 0% 50%; } 67%, 100% { background-position: 100% 50%; } }
+@keyframes arrive { from { opacity: .18; transform: translateY(10px); } }
+@keyframes stage-in { from { opacity: .38; transform: translateY(18px) scale(.985); } }
+
+.motion-on .arrive { animation: arrive .62s cubic-bezier(.17,.74,.25,1) backwards; }
+@media (min-width: 801px) {
+  .motion-on .workflow-demo.arrive, .motion-on .examples.arrive { animation-delay: .08s; }
+}
+.motion-on .lab-panel:not([hidden]) .lab-main { animation: panel-in .36s ease-out; }
+.motion-on .lab-panel:not([hidden]) .lab-chat { animation: arrive .38s .05s backwards; }
+.motion-on #operations:not([hidden]) > * { animation: arrive .38s backwards; }
+.motion-on #operations:not([hidden]) > :nth-child(n+3) { animation-delay: .08s; }
+.motion-on #operations:not([hidden]) .result { animation-delay: .18s; }
+@keyframes panel-in { from { opacity: .45; transform: translateX(6px); } }
+.motion-on .gl-diff > div { animation: line-in .34s ease-out backwards; }
+.motion-on .gl-diff > :nth-child(2) { animation-delay: .04s; }
+.motion-on .gl-diff > :nth-child(3) { animation-delay: .08s; }
+.motion-on .gl-diff > :nth-child(4) { animation-delay: .12s; }
+.motion-on .gl-diff > :nth-child(n+5) { animation-delay: .16s; }
+@keyframes line-in { from { transform: translateX(-6px); opacity: .22; } }
+.motion-on .gl-done, .motion-on .gl-empty { animation: arrive .4s; }
+.motion-on .route.transferring span svg { animation: pickup .65s ease-out both; }
+.motion-on .route.transferring span:nth-child(2) svg { animation-delay: .53s; }
+.motion-on .route.transferring span:nth-child(3) svg { animation-delay: 1.03s; }
+@keyframes pickup {
+  50% { color: #a0fff2; box-shadow: 0 0 25px #79edff70; border-color: #98fff1; }
+}
+.motion-on #tour[open] .viewer { animation: stage-in .28s cubic-bezier(.2,.8,.2,1); }
+.motion-on #tour[open]::backdrop { animation: dim .24s; }
+@keyframes dim { from { opacity: .25; } }
+:root:not(.motion-on) { scroll-behavior: auto; }
+:root:not(.motion-on) .route.transferring::after { animation: none; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  #orbits { display: none; }
+  *, *::before, *::after { animation: none !important; }
+}
+@media (forced-colors: active) {
+  #orbits, .lab-switch.ready::before { display: none; }
+}
