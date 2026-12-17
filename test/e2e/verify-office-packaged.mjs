@@ -1,3 +1,4 @@
+import { verifyFilePreviews } from './e2e-file-previews.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
@@ -18,3 +19,5 @@ for(const format of ['word','excel','powerpoint','pdf']){
 }
 const result=await run({action:'render_pdf',file:path.join(dir,'output/report.pdf'),outputDir:path.join(dir,'preview')});
 assert.ok(result.texts.join('').includes('项目报告'));console.log('PASS packaged PDF canvas rendering',result.images);
+process.env.HALO_PACKAGED_EXE ||= path.join(app,'Pi Halo.exe');
+await verifyFilePreviews(dir);

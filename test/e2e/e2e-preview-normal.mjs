@@ -306,22 +306,22 @@ try {
   await guestState('webview', 'retained website input');
   const initialWeb = await guestState('webview'), initialLoads = websiteLoads;
   await rotation('webview');
-  await assertTouch('webview', false); await assertNormal('webview', 38);
+  await assertTouch('webview', false); await assertNormal('webview', 40);
   for (const device of ['desktop', 'tablet', 'mobile']) {
     await mode(device); await assertTouch('webview', device !== 'desktop');
-    await mode('normal'); await assertTouch('webview', false); await assertNormal('webview', 38);
+    await mode('normal'); await assertTouch('webview', false); await assertNormal('webview', 40);
     const current = await guestState('webview'); assert.equal(current.id, initialWeb.id); assert.equal(current.draft, 'retained website input');
   }
   assert.equal(websiteLoads, initialLoads, 'Mode switches must not issue new website loads');
-  await assertFooter(); pass('Loopback webview fills normal mode below 38px toolbar without guest reload on any device round trip');
+  await assertFooter(); pass('Loopback webview fills normal mode below 40px toolbar without guest reload on any device round trip');
   await evaluate(`document.documentElement.dataset.theme='dark'`);
-  await assertNormal('webview', 38); await assertFooter(); await screenshot('normal-website-dark'); pass('Dark theme keeps normal geometry and footer legible');
+  await assertNormal('webview', 40); await assertFooter(); await screenshot('normal-website-dark'); pass('Dark theme keeps normal geometry and footer legible');
 
   await treeFile('image.svg'); await until(() => evaluate('document.querySelector("#pvBody img")?.naturalWidth===320'), 'image loaded');
   await assertNormal('.pv-img'); await screenshot('normal-image'); pass('Image preview has no shell, stand, or rounded screen');
-  // Generate a real small playable video offline instead of relying on a corrupt placeholder.
-  const video = await evaluate(`(async()=>{const c=document.createElement('canvas');c.width=160;c.height=90;const x=c.getContext('2d');const stream=c.captureStream(10),r=new MediaRecorder(stream,{mimeType:'video/webm'}),chunks=[];r.ondataavailable=e=>chunks.push(e.data);const done=new Promise(resolve=>r.onstop=resolve);r.start();let frame=0;const timer=setInterval(()=>{x.fillStyle='#608dd9';x.fillRect(0,0,160,90);x.fillStyle='#d5e9ff';x.fillRect(frame++*6,20,30,30);},50);await new Promise(resolve=>setTimeout(resolve,600));clearInterval(timer);r.stop();await done;stream.getTracks().forEach(t=>t.stop());return new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(',')[1]);reader.readAsDataURL(new Blob(chunks,{type:'video/webm'}))})})()`);
-  fs.writeFileSync(path.join(workspace, 'video.webm'), Buffer.from(video, 'base64')); await click('#treeRefresh');
+  // A one-second VP8 test pattern works even if background captureStream is throttled.
+  fs.copyFileSync('test/fixtures/preview.webm',path.join(workspace,'video.webm'));
+  await click('#treeRefresh');
   await treeFile('video.webm'); await until(() => evaluate('document.querySelector("#pvBody video")?.videoWidth===160'), 'video metadata');
   await assertNormal('.pv-video'); await screenshot('normal-video'); pass('Playable video preview has no device decoration');
   } else {

@@ -2,7 +2,8 @@
 // The image remains the visual surface; transparent spans provide native selection.
 export async function mountPDFTextLayer(page, data) {
   if (!data?.textContent?.items.length) return;
-  const { TextLayer } = await import('../../../node_modules/pdfjs-dist/build/pdf.mjs');
+  // Share the PDF.js build shipped for the Office worker. The standard build is excluded.
+  const { TextLayer } = await import('../../../node_modules/pdfjs-dist/legacy/build/pdf.mjs');
   if (!page.isConnected) return;
   const layer = document.createElement('div');
   layer.className = 'pdf-text-layer';

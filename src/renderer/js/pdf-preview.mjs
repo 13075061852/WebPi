@@ -50,7 +50,13 @@ export function mountPDFPreview(canvas, first, loadPage) {
           page.append(image);
           await image.decode();
           if (disposed || !canvas.isConnected) break;
-          await mountPDFTextLayer(page, data.textLayer);
+          // Selection is optional. A layout error must never erase the decoded page.
+          try {
+            await mountPDFTextLayer(page, data.textLayer);
+          } catch (error) {
+            page.querySelector('.pdf-text-layer')?.remove();
+            console.warn('PDF 文字选择暂不可用', error);
+          }
           observer.unobserve(page);
         } catch (error) {
           if (!disposed && canvas.isConnected) {
