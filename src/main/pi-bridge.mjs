@@ -220,6 +220,7 @@ export class PiBridge {
         ? { provider: s.model.provider, id: s.model.id, name: s.model.name || s.model.id, contextWindow: s.model.contextWindow }
         : null,
       thinkingLevel: s?.thinkingLevel ?? null,
+      thinkingLevels: s?.model ? s.getAvailableThinkingLevels?.() ?? [] : [],
       isStreaming: !!s?.isStreaming,
       isCompacting: !!s?.isCompacting || !!this.#focusedCtx()?.compactionEnqueues,
       usage: this.usage,

@@ -1,4 +1,5 @@
 /// <reference path="./panel-bridge.d.ts" />
+import { modelIcon } from './model-icon.mjs';
 /* 默认模型选择面板 */
 export function createSettingsModels({ $, esc, fmtTokens, toast, api = window.halo }) {
   let selectedModelProvider = "";
@@ -59,7 +60,7 @@ export function createSettingsModels({ $, esc, fmtTokens, toast, api = window.ha
       const b = document.createElement('button'); b.type = 'button'; b.className = 'model-provider'; b.title = prov;
       const name = document.createElement('span'); name.textContent = prov;
       const count = document.createElement('small'); count.textContent = ms.length;
-      b.append(name, count); b.onclick = () => renderProvider(prov); buttons.set(prov, b); nav.appendChild(b);
+      b.append(modelIcon(prov), name, count); b.onclick = () => renderProvider(prov); buttons.set(prov, b); nav.appendChild(b);
     }
     renderProvider(selectedModelProvider);
   }

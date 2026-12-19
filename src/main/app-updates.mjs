@@ -1,7 +1,7 @@
 import { updateNotes } from './update-notes.mjs';
 
 /**
- * @param {{updater:import('electron-updater').AppUpdater, app:import('electron').App,
+ * @param {{updater:import('electron-updater').AppUpdater, app:Pick<import('electron').App,'isPackaged'|'getVersion'>,
  *   emit?:(state:object)=>void, getWindow:()=>Electron.BrowserWindow|null,
  *   getTasks?:()=>Promise<Array<{name:string}>>, confirmInstall?:(tasks:Array<{name:string}>)=>Promise<string>,
  *   beforeInstall?:()=>Promise<void>, onInstallError?:(error:Error)=>void,

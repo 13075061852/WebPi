@@ -11,6 +11,9 @@ import { mountConversationList, mountRunningIndicator } from './conversation-lis
 import { createConversationMotion } from './conversation-motion.mjs';
 import { resolvePreviewPath } from './preview-path.mjs';
 import { mountPDFPreview } from './pdf-preview.mjs';
+import { modelIcon } from './model-icon.mjs';
+import { createThinkingSlider } from './thinking-slider.mjs';
+import { loadPDFTextModule } from './pdf-text-layer.mjs';
 import { renderDelimitedTable } from './csv-preview.mjs';
 import { previewEmpty, initPreviewClock } from './preview-empty.mjs';
 import { artifactPath, replyArtifacts, decorateArtifactCard, filterArtifactPlayback } from "./artifacts.mjs";
@@ -537,11 +540,17 @@ function applyState(st) {
   const m = st.model;
   const modelName = m?.name && m.name !== "unknown" ? m.name : "";
   $("#modelChipName").textContent = modelName || (st.ready ? "配置模型" : "模型");
-  $("#btnModel").title = modelName || "选择模型或添加账户";
+  const chip = $("#btnModel");
+  const provider = modelName ? m?.provider || '' : '';
+  if (provider !== (chip.dataset.provider || '')) {
+    chip.dataset.provider = provider;
+    chip.querySelector('.model-icon')?.remove();
+    chip.querySelector('.ic').toggleAttribute('hidden', !!provider);
+    if (provider) chip.prepend(modelIcon(provider));
+  }
+  chip.title = provider ? modelName + ' · ' + provider : modelName || "选择模型或添加账户";
 
-  const tl = st.thinkingLevel || "off";
-
-  $("#thinkChip").textContent = THINK_LABELS[tl] || tl;
+  thinking.sync(st);
 
   renderStats(st.usage);
   for (const label of $$('.turn-cost')) {
@@ -602,15 +611,6 @@ function loadQuota(provider, force = false) {
 }
 
 const { renderQuotaChip, renderStats } = createQuotaUI({ $, S, esc, fmtTokens, loadQuota });
-
-const THINK_LABELS = {
-  off: "关闭", minimal: "极简", low: "低", medium: "中",
-  high: "高", xhigh: "超高", max: "最大",
-};
-const THINK_DESC = {
-  off: "直接回答", minimal: "少量思考", low: "轻量思考", medium: "平衡模式",
-  high: "深度推理", xhigh: "极限推理", max: "火力全开",
-};
 
 /* "2026-08-29T08-06-20-270Z_01a04c89-…" -> "08-29 08:06 · a04c89" */
 function friendlySession(file) {
@@ -1991,7 +1991,7 @@ async function send() {
   const lc = text.toLowerCase();
   if (lc === "/new") { input.value = ""; return newSession(); }
   if (lc === "/model") { input.value = ""; return openModal("modelModal"); }
-  if (lc === "/thinking") { input.value = ""; return openModal("thinkModal"); }
+  if (lc === "/thinking") { input.value = ""; return thinking.open(); }
   if (lc === "/compact" || lc.startsWith("/compact ")) {
     input.value = "";
     closeMentions(); autoGrow();
@@ -2690,11 +2690,12 @@ function renderModelList(q) {
       const b = document.createElement("button");
       b.className = "model-item" + (isCur ? " current" : "");
       b.innerHTML = `
-        <span class="mi-check">${isCur ? "●" : ""}</span>
-        <span><div class="mi-name">${esc(m.name)}</div><div class="mi-id">${esc(m.provider)}/${esc(m.id)}</div></span>
+        <span class="mi-info"><div class="mi-name">${esc(m.name)}</div><div class="mi-id">${esc(m.provider)}/${esc(m.id)}</div></span>
         <span class="mi-meta">${m.reasoning ? "reasoning · " : ""}${fmtTokens(m.contextWindow)}
           <button class="mi-def${isDef ? " on" : ""}" data-key="${esc(key)}" title="设为默认模型（新会话自动使用）">${isDef ? "★ 默认" : "☆ 设默认"}</button>
         </span>`;
+      b.prepend(modelIcon(m.provider));
+      b.setAttribute('aria-pressed', String(!!isCur));
       b.querySelector(".mi-def").addEventListener("click", async (e) => {
         e.stopPropagation();
         if (!(e.currentTarget instanceof HTMLButtonElement)) return;
@@ -2970,8 +2971,6 @@ function wireUI() {
   });
   document.addEventListener("keydown", handleEscape);
 
-  // think chip button
-  $("#btnThink").addEventListener("click", () => { renderThinkList(); openModal("thinkModal"); });
   $("#btnModel").addEventListener("click", () => openModal("modelModal"));
   $("#ctxQuota").addEventListener("click", openUsageDetails);
   $('#ctxVideoQuota').addEventListener('click', openVideoUsage);
@@ -3402,6 +3401,7 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
   const isCsv = ext === "csv" || ext === "tsv";
   const hasDualMode = isHtml || isMarkdown || isSvg || isCsv;
   const modeCtl = $("#pvMode");
+  if (ext === 'pdf') void loadPDFTextModule().catch(() => {});
   if (attachment) {
     fileEditor.select(p, false);
     $("#btnOpenFile").hidden = true;
@@ -3550,22 +3550,6 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
     fv.innerHTML =
       `<div class="fv-code"><div class="fvc-ln">${nums}</div><pre class="fvc-body">${hlFile(shown, lang)}</pre></div>` +
       (r.data.truncated || lineCount > 2000 ? `<div class="fv-note">文件过长，仅显示部分内容${r.data.truncated ? "（且已截断）" : ""}</div>` : "");
-  }
-}
-
-function renderThinkList() {
-  const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-  const cur = S.state?.thinkingLevel || "off";
-  $("#thinkList").innerHTML = "";
-  for (const lv of levels) {
-    const b = document.createElement("button");
-    b.className = "think-item" + (lv === cur ? " current" : "");
-    b.innerHTML = `<span>${THINK_LABELS[lv]}</span><span class="ti-desc">${THINK_DESC[lv]}</span>`;
-    b.addEventListener("click", async () => {
-      const r = await window.halo.setThinking(lv);
-      if (r?.ok) { applyState(r.data); closeModal(); }
-    });
-    $("#thinkList").appendChild(b);
   }
 }
 
@@ -4104,6 +4088,7 @@ async function switchProject(cwd) {
    modals / toast / misc
    ============================================================ */
 const modalMotion = createModalMotion({ syncPreview: syncPreviewMotion });
+const thinking = createThinkingSlider({ openModal, closeModal, applyState, toast });
 let renameTarget = null;
 let projectRenameTarget = null;
 $('#projectRenameForm').addEventListener('submit', async event => {

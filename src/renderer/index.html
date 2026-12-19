@@ -7,6 +7,7 @@
 <script src="js/theme-catalog.js"></script>
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/app.css" />
+<link rel="stylesheet" href="css/thinking.css" />
 <script src="js/markdown.js"></script>
 <link rel="stylesheet" href="css/theme-collection.css">
 </head>
@@ -237,7 +238,9 @@
                 <button id="btnModel" class="chip"><svg viewBox="0 0 24 24" class="ic"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span id="modelChipName">模型</span></button>
               </div>
               <div class="cb-right">
-                <button id="btnThink" class="chip"><span id="thinkChip">自动</span><svg viewBox="0 0 24 24" class="ic chev"><path d="m6 9 6 6 6-6"/></svg></button>
+                <button id="btnThink" class="chip" type="button" aria-haspopup="dialog" aria-controls="thinkModal" aria-label="思考强度">
+                  <span id="thinkChip">自动</span><svg viewBox="0 0 24 24" class="ic chev"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
                 <button id="btnSend" title="发送">
                   <svg viewBox="0 0 24 24" class="ic send"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
                   <svg viewBox="0 0 24 24" class="ic stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
@@ -319,11 +322,29 @@
   </div>
 </div>
 
-<!-- ======================= think modal ======================= -->
-<div id="thinkModal" class="modal" hidden>
-  <div class="modal-panel small">
-    <div class="modal-head"><h3>思考深度</h3><button class="modal-x" data-close>&times;</button></div>
-    <div class="modal-body" id="thinkList"></div>
+<!-- ======================= thinking intensity ======================= -->
+<div id="thinkModal" class="modal" hidden aria-label="思考强度">
+  <div class="modal-panel">
+    <div class="think-head">
+      <div class="think-summary">
+        <div class="think-heading">思考强度<strong id="thinkLabel"></strong></div>
+        <button id="thinkModel" type="button"><span></span><svg class="ic" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+      </div>
+      <button type="button" id="thinkReset" aria-label="重置思考强度"><svg class="ic" viewBox="0 0 24 24"><path d="M4 10a8.2 8.2 0 1 1 1.4 7M4 4v6h6"/></svg></button>
+      <button type="button" data-close aria-label="关闭" title="关闭"><svg class="ic" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+    <div class="think-control">
+      <button type="button" id="thinkMin" aria-label="最低强度"><svg class="ic" viewBox="0 0 24 24"><path d="m14 2-11 12h8l-1 8 11-13h-8z"/></svg></button>
+      <div class="think-rail">
+        <div class="think-track" aria-hidden="true">
+          <div class="think-fill"></div><div id="thinkTicks"></div>
+          <div class="think-thumb"></div>
+        </div>
+        <input type="range" id="thinkRange" min="0" step="1" aria-label="思考强度" aria-describedby="thinkHint" />
+      </div>
+      <button type="button" id="thinkMax" aria-label="最高强度"><svg class="ic" viewBox="0 0 24 24"><path d="M12 12C9 8 8 7 6 7a5 5 0 0 0 0 10c4 0 8-10 12-10a5 5 0 0 1 0 10c-2 0-3-1-6-5Z"/></svg></button>
+    </div>
+    <div id="thinkHint"></div>
   </div>
 </div>
 

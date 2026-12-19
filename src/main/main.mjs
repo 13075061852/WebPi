@@ -32,6 +32,7 @@ import { TerminalMemory } from './terminal-memory.mjs';
 import { isInsideWorkspace } from "./workspace-path.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PiBridge, HaloStore, scanAgents } from "./pi-bridge.mjs";
+import { loadPi } from './pi-loader.mjs';
 import { GlobalProxy } from './global-proxy.mjs';
 import { WindowsSystemProxy } from './windows-system-proxy.mjs';
 import { StoreProxy } from './store-proxy.mjs';
@@ -103,7 +104,10 @@ protocol.registerSchemesAsPrivileged([
 
 const testBuild = JSON.parse(fs.readFileSync(path.join(DIST, "package.json"), "utf8")).haloTestBuild === true;
 app.setName(testBuild ? "Pi Halo Test" : "Pi Halo");
-const windowsAppId = windowsAppUserModelId({ platform: process.platform, isPackaged: app.isPackaged, testBuild });
+// npm start uses a renamed Electron executable for the Windows taskbar icon.
+// Electron can report isPackaged=true even while running its default app loader.
+const isPackaged = app.isPackaged && !process.defaultApp;
+const windowsAppId = windowsAppUserModelId({ platform: process.platform, isPackaged, testBuild });
 if (windowsAppId) app.setAppUserModelId(windowsAppId);
 if (testBuild && !app.commandLine.hasSwitch("user-data-dir")) {
   app.setPath("userData", path.join(app.getPath("appData"), "Pi Halo Test"));
@@ -552,7 +556,7 @@ function bootstrap() {
     return { items: parseListeningPorts(result.output), updated: Date.now() };
   });
   const releaseHistory = createReleaseHistory({ fetchImpl:historyRequests.fetch, offline: process.env.PI_OFFLINE === '1' });
-  const updates = createAppUpdates({updater:electronUpdater.autoUpdater, app, getWindow:() => mainWin,
+  const updates = createAppUpdates({updater:electronUpdater.autoUpdater, app: { isPackaged, getVersion: () => app.getVersion() }, getWindow:() => mainWin,
     skippedVersion:store.data.skippedUpdateVersion,
     saveSkippedVersion:version => store.set('skippedUpdateVersion', version),
     loadHistory:() => releaseHistory(true),
@@ -602,7 +606,7 @@ function bootstrap() {
   handle('halo:skip-app-update', version => updates.skip(version));
   handle('halo:cancel-app-update-install', () => updates.cancelInstall());
   app.once('before-quit', () => updates.dispose());
-  if (app.isPackaged && process.env.PI_OFFLINE !== '1') {
+  if (isPackaged && process.env.PI_OFFLINE !== '1') {
     const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
     const UPDATE_FOCUS_THROTTLE_MS = 30 * 60 * 1000;
     let lastAutoCheckAt = Date.now();
@@ -908,6 +912,9 @@ function bootstrap() {
 
     createSplash();
     createMainWindow();
+    // Overlap SDK loading with renderer startup. startCore still owns session
+    // creation, error reporting and retries after the UI is listening.
+    void loadPi().catch(() => {});
     startupWatchdog = setTimeout(() => {
       if (!quitting) void showStartupFailure('界面初始化超过 15 秒，请重试。');
     }, 15000);

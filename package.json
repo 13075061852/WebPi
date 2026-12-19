@@ -5,6 +5,7 @@
   "main": "src/main/main.mjs",
   "type": "commonjs",
   "scripts": {
+    "postinstall": "node scripts/prepare-dev-electron.mjs",
     "start": "node scripts/start.mjs",
     "test:website-navigation": "node test/e2e/e2e-website-navigation.mjs",
     "test:website-storage": "node test/e2e/e2e-website-storage.mjs",

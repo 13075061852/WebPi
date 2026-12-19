@@ -1,0 +1,70 @@
+/* Use the same surfaces and foregrounds as the composer, including custom themes. */
+#btnThink { gap: 4px; }
+body:has(#thinkModal.show) #btnThink {
+  background: var(--panel-2);
+  color: var(--txt);
+  border-color: var(--hair-2);
+}
+#thinkModal { background: transparent; }
+#thinkModal .modal-panel {
+  position: absolute; width: min(272px, 100vw - 20px); max-height: calc(100dvh - 20px);
+  padding: 12px 14px 11px; overflow-y: auto;
+  transform-origin: bottom right; box-shadow: var(--shadow-sm);
+}
+.think-head, .think-control { display: flex; align-items: center; flex: none; }
+.think-summary { flex: 1; min-width: 0; }
+.think-heading { display: flex; align-items: center; gap: 8px; color: var(--txt); font-size: 13px; font-weight: 600; line-height: 20px; }
+#thinkLabel {
+  padding: 0 6px; border-radius: 5px; font-size: 12px; font-weight: 600;
+  background: rgba(var(--ink-rgb), .065);
+}
+#thinkModal button {
+  display: flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; color: var(--txt-faint); border-radius: 7px;
+}
+#thinkModal button .ic { width: 15px; height: 15px; flex: none; }
+#thinkModal button:is(:hover,:focus-visible):enabled { color: var(--txt); background: var(--panel-2); }
+#thinkModal #thinkModel { width: fit-content; max-width: 100%; height: 22px; font-size: 12px; gap: 2px; }
+#thinkModel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#thinkModal #thinkModel .ic { width: 12px; height: 12px; }
+.think-head > button { align-self: flex-start; margin-top: -4px; }
+.think-head [data-close] { margin-right: -6px; }
+.think-control { gap: 4px; margin: 1px -6px 2px; }
+#thinkModal .think-control button.active { color: var(--txt); background: var(--panel-2); }
+.think-rail { position: relative; flex: 1; height: 36px; min-width: 0; }
+.think-track {
+  /* Align the first and last tick with the native thumb's center. */
+  position: absolute; top: 15px; inset-inline: 10px; height: 6px; border-radius: 6px;
+}
+.think-track::before {
+  content: ""; position: absolute; inset: 0 -4px; border-radius: inherit;
+  background: rgba(var(--ink-rgb), .12);
+}
+.think-fill {
+  position: absolute; inset: 0 auto 0 -4px; width: calc(var(--progress) + 4px); border-radius: inherit;
+  background: var(--txt);
+}
+#thinkTicks { position: absolute; inset: 0; }
+#thinkTicks i {
+  position: absolute; top: 50%; transform: translate(-50%, -50%); border-radius: 50%;
+  width: 3px; height: 3px; background: var(--txt-faint);
+}
+#thinkTicks i.lit { background: var(--panel); }
+.think-thumb {
+  position: absolute; top: -7px; left: var(--progress); margin-left: -10px;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--panel); border: 2px solid var(--txt); box-shadow: 0 1px 3px var(--hair-2);
+}
+#thinkRange {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+  appearance: none; border: 0; opacity: 0; cursor: grab; touch-action: none;
+}
+#thinkRange::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; }
+#thinkRange:active { cursor: grabbing; }
+.think-rail:has(:focus-visible) .think-thumb, #thinkModal button:focus-visible { outline: 2px solid var(--txt-faint); outline-offset: 2px; }
+#thinkHint { font-size: 12px; line-height: 18px; color: var(--txt-faint); text-align: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .think-thumb { transition: left .14s var(--ease), scale .14s var(--ease); }
+  .think-fill { transition: width .14s var(--ease); }
+  .think-rail:has(:active) .think-thumb { scale: 1.08; }
+}

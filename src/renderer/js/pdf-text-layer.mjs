@@ -1,9 +1,12 @@
+// Start the optional selection module while the worker rasterizes page one.
+export const loadPDFTextModule = () => import('../../../node_modules/pdfjs-dist/legacy/build/pdf.mjs');
+
 // Use the installed PDF.js text layout, including RTL, vertical and rotated text.
 // The image remains the visual surface; transparent spans provide native selection.
 export async function mountPDFTextLayer(page, data) {
   if (!data?.textContent?.items.length) return;
   // Share the PDF.js build shipped for the Office worker. The standard build is excluded.
-  const { TextLayer } = await import('../../../node_modules/pdfjs-dist/legacy/build/pdf.mjs');
+  const { TextLayer } = await loadPDFTextModule();
   if (!page.isConnected) return;
   const layer = document.createElement('div');
   layer.className = 'pdf-text-layer';

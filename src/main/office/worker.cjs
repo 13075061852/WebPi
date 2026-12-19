@@ -1,12 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const JSZip = require('jszip');
 // Restrict the optional image-size decoder to standard document image types.
 const imageSize = require('image-size');
 const decoderTypes = /** @type {Parameters<typeof imageSize.disableTypes>[0]} */ (imageSize.types);
 imageSize.disableTypes(decoderTypes.filter(type => !['png','jpg','gif','svg','webp','bmp'].includes(type)));
-const { XMLValidator } = require('fast-xml-parser');
 const LIMIT = 64 * 1024 * 1024;
 const fontPaths = [process.env.HALO_DOCUMENT_FONT, 'C:/Windows/Fonts/simhei.ttf', '/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf'].filter(Boolean);
 const font = fontPaths.find(p => fs.existsSync(p)) || null;
@@ -18,7 +16,8 @@ async function inspect(file) {
     return { file, type: 'pdf', pages: pdf.getPageCount(), bytes: data.length, validation: 'structure', visualChecked: false };
   }
   if (!['.docx','.xlsx','.pptx'].includes(ext)) throw Error('支持 PDF、DOCX、XLSX、PPTX');
-  const zip = await JSZip.loadAsync(data);
+  const { XMLValidator } = require('fast-xml-parser');
+  const zip = await require('jszip').loadAsync(data);
   const names = Object.keys(zip.files);
   if (names.length > 10000) throw Error('文档 ZIP 条目过多');
   const expected = {'.docx':'word/document.xml','.xlsx':'xl/workbook.xml','.pptx':'ppt/presentation.xml'}[ext];
@@ -86,7 +85,7 @@ async function main(args) {
   if(args.action==='render_pdf')return renderPDF(path.resolve(args.file),path.resolve(args.outputDir||'output/pdf-preview'),Math.max(1,Math.min(50,args.maxPages||12)),Math.max(1,args.startPage||1),args.includeTextLayer===true);
   if(args.action==='status')return {formats:['pdf','docx','xlsx','pptx'],font,officeRequired:false,htmlToPdf:{action:'render_html_pdf',engine:'Electron Chromium printToPDF',pageSizes:['A3','A4','A5','Legal','Letter','Tabloid']},convertPDF:{action:'convert_pdf',formats:['docx','xlsx','pptx'],engine:'Microsoft Office on Windows',timeoutSeconds:60,overwrite:false},renderPDF:true,imageDecoders:'PNG/JPEG/GIF/SVG/WebP/BMP only; ICNS/JXL/HEIF disabled',officeVisualEngine:'External LibreOffice or Microsoft Office required for faithful Office pagination',libraries:['docx','exceljs','pptxgenjs','pdfkit','pdf-lib','jszip','fast-xml-parser','pdfjs-dist']};
   if(args.action!=='run')throw Error('未知操作');
-  const api={fs,path,JSZip,font,inspect,renderPDF};
+  const api={fs,path,JSZip:require('jszip'),font,inspect,renderPDF};
   for (const [name,module] of Object.entries({docx:'docx',ExcelJS:'exceljs',PptxGenJS:'pptxgenjs',PDFKit:'pdfkit',PDFLib:'pdf-lib',XML:'fast-xml-parser'})) {
     Object.defineProperty(api,name,{enumerable:true,get:()=>require(module)});
   }
