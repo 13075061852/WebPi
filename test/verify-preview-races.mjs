@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8');
 const start = source.indexOf('async function setPreview(');
-const end = source.indexOf('\nfunction renderThinkList()', start);
+// Match the top-level closing brace, independent of the next UI component.
+const end = source.indexOf('\n}', start);
 assert.ok(start >= 0 && end > start, 'Extract the real setPreview implementation');
 const pending = new Map();
 const body = { innerHTML: '' }, name = {}, mode = {};
@@ -23,7 +24,7 @@ const context = vm.createContext({
   esc: text => text,
 });
 vm.runInContext(fs.readFileSync('src/renderer/js/markdown.js', 'utf8'), context);
-vm.runInContext(source.slice(start, end), context);
+vm.runInContext(source.slice(start, end + 2), context);
 for (const old of ['old.md', 'old.html', 'old.txt']) {
   context.S.previewFile = null;
   const older = context.setPreview(old);

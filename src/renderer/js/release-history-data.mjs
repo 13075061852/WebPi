@@ -1,6 +1,12 @@
 // Snapshot of public releases; live history is merged when available.
 export const bundledReleases = [
   {
+    "version": "1.0.38",
+    "date": "2026-12-17T09:54:06Z",
+    "body": "## Pi Halo 1.0.38\n\n- 修复 Windows 安装版打开 PDF 时出现“预览失败”、整页空白的问题，恢复文字选择和复制。即使文字层加载异常，也能继续阅读页面图片。\n- 在发布检查中加入真实界面的多格式预览测试，覆盖 PDF、Word、Excel、PowerPoint、表格、网页、图片、音视频和文本文件。\n- 新增 Kimi Code、GitHub Copilot、Claude 和 Google AI Ultra 的订阅额度展示，提供 Gemini 项目限额入口。\n",
+    "url": "https://github.com/13075061852/WebPi/releases/tag/v1.0.38"
+  },
+  {
     "version": "1.0.37",
     "date": "2026-12-17T07:44:53Z",
     "body": "## Pi Halo 1.0.37\n\n- 文件树改为按需加载。打开项目先显示根目录，展开文件夹时再读取内容。取消原先的 1,200 项和 8 层限制，大目录每次显示 200 项，可点击「加载更多」继续浏览。隐藏文件和生成目录也能查看。\n- 刷新时保留已展开目录和已加载的列表。输入 @ 搜索项目文件时，无需先展开对应目录。\n- 聊天停在底部时，隐藏「回到底部」和「正在输出」按钮。向上翻阅后才显示，点击即可回到最新消息并继续跟随输出。\n",
