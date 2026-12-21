@@ -302,6 +302,11 @@ try {
   await clickJump('idle-jump');
   await until(`${bottom} && ${jump}.hidden`, 'Idle jump did not hide at the bottom');
   console.log('PASS streaming indicator, manual reading position, resume follow and idle jump');
+  // Opening the proxy pane starts two native queries even when the user
+  // immediately switches panes. Let both IPC calls settle before teardown.
+  await until(`document.querySelector('#proxyStoreStatus').textContent !== '检测中…' &&
+    (document.querySelector('.proxy-mode-tabs').dataset.mode || document.querySelector('#proxyResult').textContent)`,
+  'Proxy status checks did not finish');
   console.log(JSON.stringify({fixture,metrics}));
   await app.close();
   console.log('PASS model setup entry, failed switch, cross-project draft isolation and recovery, history paging/search/rename, Escape ownership and incremental Markdown');

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import net from 'node:net';
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 export async function waitUntil(fn, message) {
@@ -14,7 +14,12 @@ export async function launchElectronApp({ fixture, profile, env }) {
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
   const packaged = process.env.HALO_PACKAGED_EXE;
   const exe = packaged || path.resolve(process.platform === 'win32' ? 'node_modules/electron/dist/electron.exe' : 'node_modules/.bin/electron');
-  const child = spawn(exe, [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // Use software rendering on Windows CI's virtual display. Local and packaged
+  // runs still exercise the normal graphics stack and the same shutdown checks.
+  const windowsCI = !packaged && process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true';
+  const args = [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
+  if (windowsCI) args.push('--disable-gpu', '--enable-logging=stderr');
+  const child = spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let exited = false, output = '', ws, sequence = 0, page;
   child.on('exit', () => { exited = true; }); child.on('error', error => { output += error.message; });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output = (output + data).slice(-20000); });
@@ -59,11 +64,19 @@ export async function launchElectronApp({ fixture, profile, env }) {
         if (child.exitCode !== 0) throw Error('Unexpected Electron exit: ' + (child.signalCode || child.exitCode));
       } catch (error) {
         const pages = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) })
-          .then(r => r.json()).then(targets => targets.filter(t => t.type === 'page').length).catch(() => 'unreachable');
+          .then(r => r.json()).then(targets => targets.filter(t => t.type === 'page').length).catch(e => e.cause?.code || e.name);
         let hasWindowState;
         try { hasWindowState = Boolean(JSON.parse(fs.readFileSync(path.join(profile, 'halo-settings.json'), 'utf8')).windowState); }
         catch { hasWindowState = 'unavailable'; }
         console.error('Electron shutdown:', { pages, hasWindowState, exitCode: child.exitCode });
+        if (windowsCI && !exited) {
+          try {
+            const diagnostics = `Get-Process -Id ${child.pid} | Format-List Responding,MainWindowHandle,MainWindowTitle,CPU;
+              Get-CimInstance Win32_Process -Filter 'ParentProcessId=${child.pid}' | Select-Object Name,@{n='Type';e={[regex]::Match($_.CommandLine,'--type=[a-z-]+').Value}}`;
+            console.error(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', diagnostics],
+              { windowsHide: true, timeout: 6000, encoding: 'utf8' }));
+          } catch { console.error('Window diagnostics unavailable'); }
+        }
         console.error('Isolated Electron process log:', output.slice(-2000));
         throw error;
       }
