@@ -41,6 +41,7 @@ export async function launchElectronApp({ fixture, profile, env }) {
     });
     const evaluate = async expression => {
       const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (response.error) throw Error('CDP evaluation failed: ' + response.error.message);
       if (response.result?.exceptionDetails) throw Error(JSON.stringify(response.result.exceptionDetails));
       return response.result?.result?.value;
     };
@@ -48,15 +49,21 @@ export async function launchElectronApp({ fixture, profile, env }) {
     await waitUntil(async () => (await evaluate('window.halo?.startupState().then(r=>r.data)'))?.ready, 'Startup incomplete');
     const close = async () => {
       if (errors.length) throw Error(JSON.stringify(errors));
-      // Release the debugger before the native window and renderer go away.
-      // A detached page alone is not a successful shutdown. Require a clean
-      // process exit before reopening this profile.
-      await evaluate('setTimeout(()=>window.halo.close(),30);true');
-      ws.close();
+      // Dispatch the title bar's close IPC before detaching. A renderer timer
+      // scheduled just before CDP disconnects gives no evidence it ever fired.
       try {
+        if (await evaluate('window.halo.close(); true') !== true) throw Error('Close request was not dispatched');
+        ws.close();
+        // A detached page alone is not a successful shutdown.
         await waitUntil(() => exited, 'Application did not quit normally');
         if (child.exitCode !== 0) throw Error('Unexpected Electron exit: ' + (child.signalCode || child.exitCode));
       } catch (error) {
+        const pages = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1500) })
+          .then(r => r.json()).then(targets => targets.filter(t => t.type === 'page').length).catch(() => 'unreachable');
+        let hasWindowState;
+        try { hasWindowState = Boolean(JSON.parse(fs.readFileSync(path.join(profile, 'halo-settings.json'), 'utf8')).windowState); }
+        catch { hasWindowState = 'unavailable'; }
+        console.error('Electron shutdown:', { pages, hasWindowState, exitCode: child.exitCode });
         console.error('Isolated Electron process log:', output.slice(-2000));
         throw error;
       }
