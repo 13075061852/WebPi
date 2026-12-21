@@ -49,10 +49,17 @@ const server=http.createServer(async (req,res)=>{
 let app, switches=0;
 const start=performance.now();
 const ui=expression=>app.evaluate(expression);
-async function project(folder) {
+const groupFor = folder => `[...document.querySelectorAll('#projList .project-group')].find(g=>g.querySelector('.project-toggle span').textContent===${JSON.stringify(path.basename(folder))})`;
+async function project(folder, action) {
   const wanted=JSON.stringify(path.basename(folder));
-  await waitUntil(()=>ui(`[...document.querySelectorAll('#projList .project-toggle')].some(e=>e.textContent.includes(${wanted}))`),'Missing project '+folder);
-  await ui(`[...document.querySelectorAll('#projList .project-toggle')].find(e=>e.textContent.includes(${wanted})).click()`);
+  const group=groupFor(folder);
+  const button=`${group}?.querySelector('${action}')`;
+  await waitUntil(()=>ui(`!!${button}`),'Missing '+action+' in '+folder);
+  if (action==='.project-conversation-name') {
+    await ui(`${group}.querySelector('.project-toggle[aria-expanded=false]')?.click()`);
+    await waitUntil(()=>ui(`${button}?.checkVisibility() && !${group}.querySelector('.project-conversations').getAnimations().length`),'Hidden conversation '+folder);
+  }
+  await ui(`(()=>{const target=${button};target.scrollIntoView({block:'nearest'});target.click()})()`);
   await waitUntil(()=>ui(`window.halo.getState().then(r=>r.ok && r.data.cwd.endsWith(${wanted}) && document.querySelector('#conversationWaiting').hidden && document.querySelector('#chatWorkspace').textContent.includes(${wanted}))`),'Did not finish switching to '+folder);
   switches++;
 }
@@ -63,7 +70,7 @@ async function sample() {
   return {switches,nodes,jsEventListeners,heapMiB:+(heap.usedSize/1048576).toFixed(2)};
 }
 async function check(i) {
-  await project(workspaces[i]);
+  await project(workspaces[i], '.project-conversation-name');
   await waitUntil(()=>ui(`document.querySelector('#messages').textContent.includes('END_WORKSPACE_${i}')`),'Missing reply '+i);
   const actual=await ui("document.querySelector('#messages').textContent");
   assert.deepEqual([...new Set(actual.match(/WORKSPACE_[0-7]/g))],['WORKSPACE_'+i]);
@@ -81,7 +88,7 @@ try {
   const put = value => ui(`(()=>{const input=document.querySelector('#input');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await put('未落盘的草稿');
   for (const [i,folder] of workspaces.entries()) {
-    await project(folder);
+    await project(folder, '.project-new');
     assert.equal(await ui("document.querySelector('#input').value"),'');
     await put('WORKSPACE_'+i);
     await ui("document.querySelector('#btnSend').click()");
@@ -89,17 +96,19 @@ try {
     assert.deepEqual(issues,[]);
   }
   assert.equal(waiting.size,8);
-  await project(blank);
+  // The unsent draft has no history row. New chat resumes the existing empty session.
+  await project(blank, '.project-new');
   assert.equal(await ui("document.querySelector('#input').value"),'未落盘的草稿');
   const running = () => ui(`[...document.querySelectorAll('#projList .project-toggle .folder-running')]
     .filter(n=>n.checkVisibility()).map(n=>n.parentElement.querySelector('span').textContent).sort()`);
-  const firstGroup = `[...document.querySelectorAll('#projList .project-group')].find(g=>g.querySelector('.project-toggle span').textContent==='Work-0')`;
+  const firstGroup = groupFor(workspaces[0]);
   await waitUntil(async ()=>(await running()).length===8,'Background folder indicators missing');
   assert.deepEqual(await running(),workspaces.map(folder=>path.basename(folder)));
   await ui(`(()=>{const fold=${firstGroup}.querySelector('.conversation-fold'); if(fold.getAttribute('aria-expanded')==='true')fold.click()})()`);
   const folded = () => ui(`${firstGroup}.querySelector('.project-conversations').hidden`);
   await waitUntil(folded,'Folder did not fold');
   assert.ok((await running()).includes('Work-0'));
+  assert.equal(await ui("document.querySelector('#input').value"),'未落盘的草稿');
   const shot=await app.send('Page.captureScreenshot',{format:'png',clip:{x:0,y:44,width:246,height:270,scale:1}});
   fs.writeFileSync(path.join(fixture,'running-folders.png'),Buffer.from(shot.result.data,'base64'));
   waiting.get('WORKSPACE_7')();
@@ -114,7 +123,7 @@ try {
   const metrics=[];
   for (let round=0;round<rounds;round++) {
     for (let i=0;i<8;i++) await check(i);
-    await project(blank);
+    await project(blank, '.project-new');
     assert.equal(await ui("document.querySelector('#input').value"),'未落盘的草稿');
     if (round === 0 || (round+1) % 5 === 0 || round === rounds-1) metrics.push(await sample());
   }

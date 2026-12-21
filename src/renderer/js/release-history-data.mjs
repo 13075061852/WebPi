@@ -1,6 +1,12 @@
 // Snapshot of public releases; live history is merged when available.
 export const bundledReleases = [
   {
+    "version": "1.0.39",
+    "date": "2026-12-21T00:07:41Z",
+    "body": "## Pi Halo 1.0.39\n\n- 启动更快。主界面与智能体内核并行加载，工作区恢复完成后即可使用。同步优化首次打开 PDF 时的加载流程。\n- 模型选择列表、输入框和模型登录页新增供应商图标。图标内置，离线也能显示，自定义供应商使用名称首字。\n- 思考强度改为跟随主题的简洁滑杆，按模型显示可用档位。拖动即可预览，松开保存，支持方向键、重置和一键切换到最低或最高档。支持最大推理强度的模型会显示 Ultra。\n",
+    "url": "https://github.com/13075061852/WebPi/releases/tag/v1.0.39"
+  },
+  {
     "version": "1.0.38",
     "date": "2026-12-17T09:54:06Z",
     "body": "## Pi Halo 1.0.38\n\n- 修复 Windows 安装版打开 PDF 时出现“预览失败”、整页空白的问题，恢复文字选择和复制。即使文字层加载异常，也能继续阅读页面图片。\n- 在发布检查中加入真实界面的多格式预览测试，覆盖 PDF、Word、Excel、PowerPoint、表格、网页、图片、音视频和文本文件。\n- 新增 Kimi Code、GitHub Copilot、Claude 和 Google AI Ultra 的订阅额度展示，提供 Gemini 项目限额入口。\n",

@@ -35,6 +35,7 @@ import { quotaAuthError, quotaFailure } from './quota-auth.mjs';
 import { ClaudeQuotaCache } from './quota-claude.mjs';
 import { ownsUltraGrant, registerGoogleUltra, ultraClientId } from './quota-google-ultra.mjs';
 import { resolveSessionFile } from './session-files.mjs';
+import { affectedByMove } from './workspace-path.mjs';
 import { loadPi as loadPiModule } from "./pi-loader.mjs";
 import { scanAgents } from "./agent-scanner.mjs";
 import { HaloStore } from "./halo-store.mjs";
@@ -231,14 +232,15 @@ export class PiBridge {
     };
   }
 
-  isProjectBusy(cwd) {
+  isProjectBusy(cwd, includeChildren = false) {
     const canonical = value => {
       try { return PiBridge.normPath(fs.realpathSync.native(value)); }
       catch { return PiBridge.normPath(value); }
     };
     const project = canonical(cwd);
-    return [...this.#pool.values()].some(context => canonical(context.cwd) === project &&
-      !this.serverTargets.get(context.runtime.session.sessionId) && (context.busy || context.runtime.session.isStreaming));
+    return [...this.#pool.values()].some(context => !this.serverTargets.get(context.runtime.session.sessionId) &&
+      (includeChildren ? runtimeBusy(context) : context.busy || context.runtime.session.isStreaming) &&
+      (canonical(context.cwd) === project || (includeChildren && affectedByMove(cwd, context.cwd))));
   }
 
   /* ---------------- lifecycle ---------------- */
@@ -474,21 +476,52 @@ async _doStart() {
     return this.projectsList();
   }
 
-  async removeProject(cwd) {
-    if (this.isProjectBusy(cwd)) throw Error('该项目仍有任务进行中，请先停止任务再移除');
+  /** @param {string} cwd @param {{removeFiles?: () => Promise<void>}} [options] */
+  async removeProject(cwd, { removeFiles } = {}) {
+    if (this.isProjectBusy(cwd, !!removeFiles)) throw Error('该项目仍有任务进行中，请先停止任务再移除');
     const key = PiBridge.normPath(cwd);
-    const switched = key === PiBridge.normPath(this.cwd || "");
-    if (switched) {
+    const active = key === PiBridge.normPath(this.cwd || "");
+    const switched = active && !(removeFiles && this.serverTargets.get(this.session?.sessionId));
+    const checkProjects = () => {
+      const overlaps = dir => PiBridge.normPath(dir) !== key && affectedByMove(cwd, dir);
+      if (overlaps(this.cwd) || (this.store.data.projects || []).some(p => overlaps(p.cwd))) {
+        throw Error('此文件夹中还有其他项目，请先将它们移出该目录');
+      }
+    };
+    if (removeFiles) checkProjects();
+    // Prepare a usable replacement before recycling. Keep focus unchanged if recycling fails.
+    let replacement, dir;
+    if (active) {
       const next = (this.store.data.projects || []).find(p => PiBridge.normPath(p.cwd) !== key && fs.existsSync(p.cwd) && fs.statSync(p.cwd).isDirectory());
-      if (next) await this.switchProject(next.cwd);
-      else {
-        const dir = path.join(path.dirname(this.store.file), 'workspace');
-        fs.mkdirSync(dir, { recursive: true });
-        this.#focus(await this.#ensureFresh({ cwd: dir }));
-        this._recomputeUsageFromSession();
+      dir = next?.cwd || path.join(path.dirname(this.store.file), 'workspace');
+      if (removeFiles && affectedByMove(cwd, dir)) throw Error('无法移除应用的默认工作目录');
+      if (!next) fs.mkdirSync(dir, { recursive: true });
+      if (switched) {
+        if (next) replacement = await this.#projectContext(String(dir).replace(/\\/g, '/'));
+        else replacement = removeFiles ? await this.#draftOrFresh(dir) : await this.#ensureFresh({ cwd: dir });
       }
     }
-    this.store.set('projects', (this.store.data.projects || []).filter((x) => PiBridge.normPath(x.cwd) !== key));
+    if (removeFiles) {
+      checkProjects();
+      if (this.isProjectBusy(cwd, true)) throw Error('该项目仍有任务进行中，请先停止任务再移除');
+      await removeFiles();
+    }
+    if (switched) {
+      this.#focus(replacement);
+      this._noteSession();
+      this._recomputeUsageFromSession();
+    } else if (active) {
+      this.cwd = String(dir).replace(/\\/g, '/');
+      this.store.set('cwd', this.cwd, { bestEffort: true });
+    }
+    if (removeFiles) {
+      for (const ctx of [...this.#pool.values()]) {
+        if (PiBridge.normPath(ctx.cwd) !== key || this.serverTargets.get(ctx.runtime.session.sessionId)) continue;
+        this.#pool.delete(ctx.key);
+        await this.#disposeCtx(ctx);
+      }
+    }
+    this.store.set('projects', (this.store.data.projects || []).filter((x) => PiBridge.normPath(x.cwd) !== key), { bestEffort: !!removeFiles });
     this.#evictedDrafts.delete('local:' + key);
     this.pushState();
     return { switched, state: this.publicState() };
@@ -533,11 +566,7 @@ async _doStart() {
       this.store.save();
       prev = this._findProject(target);
     }
-    // Folder selection follows the newest local conversation, never a server session.
-    const [latest] = await this.listSessions(target);
-    const ctx = latest
-      ? await this.#ensureSession(latest.file, { cwdOverride: target })
-      : await this.#draftOrFresh(target);
+    const ctx = await this.#projectContext(target);
     this.cwd = target;
     this.store.set("cwd", target, { bestEffort: true });
     this.#focus(ctx);
@@ -545,6 +574,12 @@ async _doStart() {
     this._recomputeUsageFromSession();
     this.pushState();
     return this.publicState();
+  }
+
+  async #projectContext(target) {
+    // Folder selection follows the newest local conversation, never a server session.
+    const [latest] = await this.listSessions(target);
+    return latest ? this.#ensureSession(latest.file, { cwdOverride: target }) : this.#draftOrFresh(target);
   }
 
   /* ---------------- 多会话并发池 ---------------- */

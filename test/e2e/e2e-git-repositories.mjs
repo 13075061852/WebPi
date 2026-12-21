@@ -13,10 +13,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
 assert.ok(fs.existsSync(executable), 'Install source Electron before running repository UI checks');
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-git-repositories-'));
+const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'halo-git-repositories-')));
 const profile = path.join(fixture, 'profile'), workspace = path.join(fixture, 'workspace');
 const agent = path.join(fixture, 'agent'), cloneParent = path.join(fixture, 'clones'), uploadWorkspace = path.join(fixture, 'new-project');
 const reports = path.join(root, 'test', 'results', 'git-repositories');
+const systemTrash = process.argv.includes('--system-trash');
+const recycled = path.join(fixture, 'recycled');
 for (const directory of [profile, workspace, agent, cloneParent, uploadWorkspace, reports]) fs.mkdirSync(directory, { recursive: true });
 fs.writeFileSync(path.join(uploadWorkspace, 'README.md'), 'New project fixture');
 fs.writeFileSync(path.join(profile, 'halo-settings.json'), JSON.stringify({ cwd: workspace, projects: [{ cwd: workspace }], splashed: true, globalProxy: { mode: 'direct', port: 7890 } }));
@@ -81,7 +83,7 @@ dialog.showOpenDialog=async(_window,options)=>{
 };
 const register=ipcMain.handle.bind(ipcMain);
 ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
- if(channel.startsWith('halo:git-')||channel.startsWith('halo:github-')||channel==='halo:project-add')record('ipc',{channel,args});
+ if(channel.startsWith('halo:git-')||channel.startsWith('halo:github-')||['halo:project-add','halo:project-switch','halo:open-session','halo:new-session'].includes(channel))record('ipc',{channel,args});
  if(channel==='halo:read-tree')while(read().holdTree)await pause(20);
  return handler(event,...args);
 });
@@ -93,9 +95,10 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
  GitHubAuth.prototype.logout=async function(account){record('logout',{account});accounts=accounts.filter(item=>item!==account);if(selectedAccount===account)selectedAccount=accounts[0]||null;return authState();};
  const {GitRepositories}=await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/main/git-repositories.mjs')).href)});
  GitRepositories.prototype.invalidate=function(){};
+ const listLocal=GitRepositories.prototype.local;
  GitRepositories.prototype.local=async function(input={}){
-  record('local',{input});const repositories=[];
-  for(const [key,localPath] of locals){const separator=key.indexOf('/'),account=key.slice(0,separator),fullName=key.slice(separator+1);if(input.account&&input.account!==account)continue;if(!fs.existsSync(localPath))continue;repositories.push({...find(account,fullName),account,localPath});}
+  record('local',{input});const {repositories}=await listLocal.call(this,input);
+  if(!input.account||input.account==='alice')repositories.unshift({...find('alice','team/shared-readonly'),account:'alice'});
   return {account:input.account||'',repositories,total:repositories.length};
  };
  GitRepositories.prototype.localStatuses=async function(input={}){
@@ -110,13 +113,15 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
   }
   return {checkedAt:Date.now(),refreshRemote:!!input.refreshRemote,statuses};
  };
- GitRepositories.prototype.removeLocal=function(input={}){
-  record('remove-local',{input});
-  const key=input.account+'/'+input.fullName;
-  const localPath=locals.get(key)||'';
-  if(!localPath)throw Error('本地仓库不存在');
-  locals.delete(key);
-  return {removed:true,localPath};
+ const systemTrash = shell.trashItem.bind(shell);
+ shell.trashItem=async cwd=>{
+  const expected=${JSON.stringify(path.join(cloneParent, 'private-demo'))};
+  if(cwd!==fs.realpathSync.native(expected)||fs.lstatSync(expected).isSymbolicLink()||cwd!==expected)throw Error('Unsafe trash target');
+  record('trash',{cwd});
+  if(read().failTrash)throw Error('Offline trash unavailable');
+  if(${JSON.stringify(systemTrash)})await systemTrash(cwd);
+  else await fs.promises.rename(cwd,${JSON.stringify(recycled)});
+  locals.delete('alice/alice/private-demo');
  };
  GitRepositories.prototype.list=async function(input={}){
   const account=input.account||selectedAccount;record('list-start',{account});
@@ -128,6 +133,9 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
  GitRepositories.prototype.clone=async function(input){
   record('clone',{input});const row=find(input.account,input.fullName),cwd=path.join(input.parent,row.name);
   fs.mkdirSync(cwd);fs.writeFileSync(path.join(cwd,'README.md'),'Offline clone fixture');fs.writeFileSync(path.join(cwd,'notes.txt'),'Unselected file');
+  await this.git(input.account,['init','--quiet'],{cwd});
+  await this.git(input.account,['remote','add','origin',row.url+'.git'],{cwd});
+  this.savePath(input.account,input.fullName,cwd,row);
   locals.set(input.account+'/'+input.fullName,cwd);dirty.set(input.account+'/'+input.fullName,[{path:'README.md',status:' M',staged:false},{path:'notes.txt',status:'??',staged:false}]);
   return outcome(input);
  };
@@ -393,22 +401,29 @@ try {
   assert.equal((await localRows()).length, 2); pass('Successful clone opens the registered project and adds exactly one local sidebar entry');
   if (await dialogVisible()) await closeDialog();
   await click('.nav-item[data-tab="git"]');
+  await until(() => evaluate(`!document.querySelector('#chat').hasAttribute('aria-busy')`), 'clone session ready');
   const remoteBeforeLocal = calls('list-start').length, statusBeforeLocal = calls('status').length;
-  await click(localSelector('team/shared-readonly', '.project-toggle'));
-  await until(() => evaluate('window.halo.getState().then(r=>r.data.cwd)').then(cwd => path.resolve(cwd) === path.resolve(workspace)), 'local readonly name enters its project');
-  await click(localSelector('alice/private-demo', '.project-toggle'));
-  await until(() => evaluate('window.halo.getState().then(r=>r.data.cwd)').then(cwd => path.resolve(cwd) === path.resolve(clonedPath)), 'local clone name enters its project');
-  assert.equal(await dialogVisible(), false); assert.equal(calls('list-start').length, remoteBeforeLocal); assert.equal(calls('status').length, statusBeforeLocal);
-  pass('Clicking a local repository name opens its cwd directly without management or remote requests');
-  const repoToggle = localSelector('alice/private-demo', '.project-toggle');
-  const repoFold = localSelector('alice/private-demo', '.conversation-fold');
-  const repoChildren = localSelector('alice/private-demo', '.project-conversations');
-  const initialExpanded = await evaluate(`document.querySelector(${JSON.stringify(repoToggle)}).getAttribute('aria-expanded')`);
-  for (const expected of [initialExpanded === 'true' ? 'false' : 'true', initialExpanded]) {
-    await click(repoToggle);
-    await until(() => evaluate(`document.querySelector(${JSON.stringify(repoToggle)})?.getAttribute('aria-expanded')===${JSON.stringify(expected)} && document.querySelector(${JSON.stringify(repoFold)})?.getAttribute('aria-expanded')===${JSON.stringify(expected)} && document.querySelector(${JSON.stringify(repoChildren)})?.hidden===${expected !== 'true'}`), 'repository name toggles children and arrow together');
+  const sessionRequests = () => calls('ipc').filter(item => item.channel.startsWith('halo:project-') || item.channel.endsWith('-session'));
+  const beforeFold = sessionRequests().length;
+  const firstSession = (await evaluate('window.halo.getState()')).data;
+  await change('#input', '保留这条未发送的草稿');
+  for (const name of ['team/shared-readonly', 'alice/private-demo']) {
+    const toggle = localSelector(name, '.project-toggle');
+    const fold = localSelector(name, '.conversation-fold');
+    const children = localSelector(name, '.project-conversations');
+    for (const [selector, expanded] of [[toggle + ' span', false], [name === 'alice/private-demo' ? toggle : fold, true]]) {
+      await click(selector);
+      await until(() => evaluate(`document.querySelector(${JSON.stringify(toggle)})?.getAttribute('aria-expanded')==='${expanded}' && document.querySelector(${JSON.stringify(fold)})?.getAttribute('aria-expanded')==='${expanded}' && document.querySelector(${JSON.stringify(children)})?.hidden===${!expanded}`), 'repository name and arrow toggle the same list');
+      const state = (await evaluate('window.halo.getState()')).data;
+      assert.equal(path.resolve(state.cwd), clonedPath);
+      assert.equal(state.sessionId, firstSession.sessionId);
+      assert.equal(await evaluate(`document.querySelector('#input').value`), '保留这条未发送的草稿');
+      assert.equal(sessionRequests().length, beforeFold, 'Folder clicks must not request workspace or conversation changes');
+    }
   }
-  pass('Repository name expands and collapses its conversation list with matching arrow state');
+  await change('#input', '');
+  assert.equal(await dialogVisible(), false); assert.equal(calls('list-start').length, remoteBeforeLocal); assert.equal(calls('status').length, statusBeforeLocal);
+  pass('Folding active and inactive repositories preserves the current workspace, conversation and draft without remote requests');
 
   await manage('alice/private-demo');
   const pendingText = await evaluate(`document.querySelector('#gitPendingFiles').textContent`);
@@ -458,7 +473,6 @@ try {
   assert.equal(await evaluate(`(()=>{const p=document.querySelector('.git-pending-split');return p.scrollWidth<=p.clientWidth+1})()`),true,'File review fits narrow window');
   await command('Emulation.setDeviceMetricsOverride', { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
   await closeDialog();
-  const firstSession = (await evaluate('window.halo.getState()')).data;
   configure({ seedSession: { id: firstSession.sessionId, text: 'Repository conversation one' } });
   await until(() => calls('session-seeded').some(item => item.id === firstSession.sessionId), 'first repository session persisted');
   await until(() => evaluate(`document.querySelector(${JSON.stringify(localSelector('alice/private-demo', '.project-conversation-name'))})?.textContent.includes('Repository conversation one')`), 'persisted local conversation in sidebar');
@@ -666,20 +680,115 @@ try {
   const localStatusBefore = calls('local-statuses').length;
   await click('#gitLocalRefresh');
   await until(() => calls('local-statuses').length > localStatusBefore && calls('local-statuses').at(-1).input.refreshRemote === true, 'manual sidebar refresh checks remote statuses');
-  await until(() => evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(localSelector('alice/private-demo', '.git-local-badges'))});return !!b&&!b.hidden&&b.textContent.includes('待推送 1')&&b.textContent.includes('待更新 3')})()`), 'outer sidebar shows pending push and remote update badges');
-  assert.equal(await evaluate(`(()=>{const p=document.querySelector('.side-section[data-pane="git"]');return p.scrollWidth<=p.clientWidth+1})()`), true, 'Sidebar badges stay within sidebar bounds');
+  const statusButton = JSON.stringify(localSelector('alice/private-demo', '.project-group-head > .git-local-badges'));
+  await until(() => evaluate(`document.querySelector(${statusButton})?.textContent==='↑1↓3'`), 'sidebar shows outgoing and incoming counts');
+  const point = await evaluate(`(()=>{
+    const b=document.querySelector(${statusButton}), list=document.querySelector('#gitRepositoryList');
+    b.scrollIntoView({block:'nearest'});
+    const r=b.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+    return {x,y, label:b.getAttribute('aria-label'), hit:b.contains(document.elementFromPoint(x,y)),
+      fits:[list,list.parentElement].every(p=>p.scrollWidth<=p.clientWidth+1)};
+  })()`);
+  assert.match(point.label, /待推送 1 .*待更新 3 /);
+  assert.ok(point.fits && point.hit, 'Inline status must be clickable and stay within sidebar bounds');
   const badgeShot = await command('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(reports, 'sidebar-badges.png'), Buffer.from(badgeShot.data, 'base64'));
-  await click(localSelector('alice/private-demo', '.git-local-badges'));
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await until(() => evaluate(`document.querySelector('#halo-tooltip:popover-open')?.textContent===${JSON.stringify(point.label)}`), 'hover shows full status details');
+  for (const type of ['mousePressed','mouseReleased']) {
+    await command('Input.dispatchMouseEvent', { type, x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  }
   await until(async () => (await dialogVisible()) && (await dialogText()).includes('alice/private-demo'), 'clicking outer status badge opens repository dialog directly');
   await closeDialog();
   configure({ behindRepo: null, behindCount: 0, pendingOnly: false });
 
+  pass('Outer sidebar displays pending/update badges, opens management on click and refreshes via header button');
+
+  const removalRequests = () => calls('ipc').filter(item => item.channel === 'halo:git-repository-remove-local');
+  const openRemoval = async (width, height, theme) => {
+    await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await applyTheme(theme);
+    await click(localSelector('alice/private-demo', 'details.server-group-menu summary'));
+    await click(localSelector('alice/private-demo', '.git-repository-remove'));
+    await until(dialogVisible, 'removal confirmation');
+    await settleAnimations('removal confirmation');
+    const text = await dialogText();
+    for (const part of ['alice/private-demo', clonedPath, '回收站', '未推送', 'GitHub 上的仓库不受影响']) assert.ok(text.includes(part), part);
+    assert.equal(await evaluate('document.activeElement.id'), 'gitRemoveCancel');
+    assert.ok(await evaluate(`['.git-repository-panel','.git-repo-summary','#gitRemoveCancel','#gitRemoveConfirm'].every(s=>{
+      const el=document.querySelector(s),r=el.getBoundingClientRect();
+      return el.scrollWidth<=el.clientWidth+1&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth;
+    })`));
+    const shot = await command('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(reports, 'remove-' + theme + '.png'), Buffer.from(shot.data, 'base64'));
+  };
+  await openRemoval(1366, 768, 'light');
+  await click('#gitRemoveCancel');
+  await until(async () => !(await dialogVisible()), 'cancel closes confirmation');
+  assert.equal(removalRequests().length, 0);
+  assert.ok(fs.existsSync(clonedPath));
+  await click(localSelector('team/shared-readonly', '.project-new'));
+  const idleState = () => evaluate(`window.halo.getState().then(r=>document.querySelector('#chat').hasAttribute('aria-busy')?null:r.data)`);
+  await until(async () => {
+    const state = await idleState();
+    return state && path.resolve(state.cwd) === workspace;
+  }, 'new conversation switches to the other repository');
+  const beforeSelection = sessionRequests().length;
+  await evaluate(`[...document.querySelectorAll(${JSON.stringify(localSelector('alice/private-demo', '.project-conversation-name'))})].find(button=>button.textContent.includes('Repository conversation one')).click()`);
+  await until(async () => {
+    const state = await idleState();
+    return state?.sessionId === firstSession.sessionId && path.resolve(state.cwd) === clonedPath;
+  }, 'selected conversation activates removal target');
+  assert.deepEqual(sessionRequests().slice(beforeSelection).map(item => item.channel), ['halo:open-session']);
+  pass('Selecting a conversation in another repository opens only that conversation');
+  await until(() => evaluate(`[...document.querySelectorAll('#wsTree .fname')].some(n=>n.textContent==='notes.txt')`), 'repository file in tree');
+  await evaluate(`[...document.querySelectorAll('#wsTree .fname')].find(n=>n.textContent==='notes.txt').closest('.trow').click()`);
+  await until(() => evaluate(`document.querySelector('.file-editor-input')?.value==='Unselected file'`), 'open file in repository');
+  await change('.file-editor-input', 'Unfinished edit');
   await click(localSelector('alice/private-demo', 'details.server-group-menu summary'));
   await click(localSelector('alice/private-demo', '.git-repository-remove'));
-  await until(async () => !(await localRows()).some(row => row.fullName === 'alice/private-demo'), 'removed repository disappears from sidebar');
-  assert.ok(fs.existsSync(clonedPath), 'Removing repository from sidebar preserves local files');
-  pass('Outer sidebar displays real-time pending/update badges, opens management on click, refreshes via header button and supports non-destructive removal');
+  await click('#gitRemoveConfirm');
+  await until(async () => (await dialogText()).includes('尚未保存'), 'unsaved file blocks removal');
+  assert.equal(removalRequests().length, 0);
+  await closeDialog();
+  await change('.file-editor-input', 'Unselected file');
+  await openRemoval(760, 600, 'dark');
+  configure({ projectBusy: true, busyPath: clonedPath });
+  await click('#gitRemoveConfirm');
+  await until(async () => (await dialogText()).includes('任务进行中'), 'busy project blocked');
+  assert.equal(calls('trash').length, 0);
+  configure({ projectBusy: false });
+  if (process.platform === 'win32') {
+    const term = await evaluate('window.halo.ptyStart({})');
+    assert.ok(term.ok, term.error);
+    try {
+      await click('#gitRemoveConfirm');
+      await until(async () => (await dialogText()).includes('终端在使用'), 'real terminal blocks removal');
+      assert.equal(calls('trash').length, 0);
+    } finally { await evaluate(`window.halo.ptyKill(${JSON.stringify(term.data.id)})`); }
+  }
+  configure({ failTrash: true });
+  await click('#gitRemoveConfirm');
+  await until(async () => (await dialogText()).includes('无法将文件夹'), 'trash failure leaves dialog retryable');
+  assert.equal(path.resolve((await evaluate('window.halo.getState()')).data.cwd), clonedPath);
+  assert.ok(fs.existsSync(path.join(clonedPath, 'README.md')));
+  assert.ok(JSON.parse(fs.readFileSync(path.join(profile, 'halo-settings.json'))).githubRepositories['alice:alice/private-demo']);
+  configure({ failTrash: false });
+  const priorRequests = removalRequests().length;
+  await evaluate(`document.querySelector('#gitRemoveConfirm').click();document.querySelector('#gitRemoveConfirm').click()`);
+  await until(async () => !(await dialogVisible()) && !(await localRows()).some(row => row.fullName === 'alice/private-demo'), 'removed repository disappears from sidebar');
+  assert.equal(removalRequests().length, priorRequests + 1);
+  assert.equal(calls('trash').length, 2);
+  assert.equal(fs.existsSync(clonedPath), false);
+  if (!systemTrash) assert.ok(fs.existsSync(path.join(recycled, '.git', 'HEAD')));
+  assert.equal(path.resolve((await evaluate('window.halo.getState()')).data.cwd), workspace);
+  assert.equal(path.resolve(await evaluate(`JSON.parse(localStorage.getItem('halo-workspace')).cwd`)), workspace);
+  const settings = JSON.parse(fs.readFileSync(path.join(profile, 'halo-settings.json')));
+  assert.equal(path.resolve(settings.cwd), workspace);
+  assert.equal(settings.githubRepositories['alice:alice/private-demo'], undefined);
+  assert.equal(settings.projects.some(p => path.resolve(p.cwd) === clonedPath), false);
+  assert.deepEqual((await localRows()).map(row => row.fullName), ['team/shared-readonly']);
+  pass('Removal confirms the exact path, cancels safely, blocks busy tasks, retries failed recycling and switches workspace once (' + (systemTrash ? 'system trash' : 'fixture trash') + ')');
 
   const beforeForeign = calls('list-start').length; configure({ untrusted: true });
   await until(() => calls('untrusted-result').length === 1, 'foreign web contents invoke actual repository IPC');
@@ -702,6 +811,6 @@ try {
   pending.clear(); ws?.close(); child.kill();
   if (exitCode === undefined) await Promise.race([once(child, 'exit'), sleep(5000)]);
   if (exitCode === undefined) throw Error('Repository test Electron did not exit');
-  if (path.dirname(path.resolve(fixture)) !== path.resolve(os.tmpdir()) || !path.basename(fixture).startsWith('halo-git-repositories-')) throw Error('Unsafe repository test cleanup');
+  if (path.dirname(fixture) !== fs.realpathSync.native(os.tmpdir()) || !path.basename(fixture).startsWith('halo-git-repositories-')) throw Error('Unsafe repository test cleanup');
   fs.rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

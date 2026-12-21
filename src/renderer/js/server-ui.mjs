@@ -197,6 +197,27 @@ export function createServerUI({
     $$(".server-group-menu[open]").forEach(menu => { menu.open = false; });
   }
 
+  // The Git pane scrolls its inner list; projects and servers scroll the pane itself.
+  function toggleGroupMenu(event) {
+    const menu = event.target;
+    if (!(menu instanceof HTMLDetailsElement) || !menu.matches('.server-group-menu')) return;
+    const panel = menu.querySelector('div');
+    if (!menu.open) { panel.hidePopover(); return; }
+    const trigger = menu.querySelector('summary').getBoundingClientRect();
+    const list = menu.closest('.git-repository-list, .side-section').getBoundingClientRect();
+    panel.style.maxHeight = '';
+    panel.showPopover();
+    const height = panel.offsetHeight;
+    // Prefer staying inside the list. A collapsed top pane may be shorter than
+    // the menu itself, so allow it to overlap the divider in that case.
+    const above = trigger.top - $('#sidebar').getBoundingClientRect().top - 8;
+    const below = innerHeight - trigger.bottom - 8;
+    const up = list.bottom - trigger.bottom < height + 8 &&
+      (trigger.top - list.top >= height + 8 || above > below);
+    panel.classList.toggle('above', up);
+    panel.style.maxHeight = Math.max(0, up ? above : below) + 'px';
+  }
+
   function updateServerAuthField() {
     const form = $("#serverForm"), key = form.elements.auth.value === "key";
     form.elements.secret.type = key ? "text" : "password";
@@ -286,7 +307,7 @@ export function createServerUI({
     if (!items.length) list.innerHTML = '<div class="res-empty">添加服务器，通过 SSH 远程管理</div>';
     for (const server of items) {
       const group = document.createElement("div"); group.className = "server-group" + (server.connected ? " connected" : "");
-      group.innerHTML = '<div class="server-group-head"><button class="server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="服务器操作">···</summary><div><button class="server-group-connect"></button><button class="server-group-edit">编辑</button><button class="server-group-remove">删除服务器</button></div></details><button class="server-group-new" title="新建服务器对话"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg></button></div><div class="server-conversations"></div>';
+      group.innerHTML = '<div class="server-group-head"><button class="server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="服务器操作">···</summary><div popover="manual"><button class="server-group-connect"></button><button class="server-group-edit">编辑</button><button class="server-group-remove">删除服务器</button></div></details><button class="server-group-new" title="新建服务器对话"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg></button></div><div class="server-conversations"></div>';
       group.dataset.serverId = server.id;
       const connectBtn = $(".server-group-connect", group);
       connectBtn.textContent = server.connected ? "进入对话" : "连接";
@@ -387,12 +408,23 @@ export function createServerUI({
   }
 
   function initServerUI() {
+    const sidebar = $('#sidebar');
+    sidebar.addEventListener('toggle', toggleGroupMenu, true);
+    sidebar.addEventListener('scroll', event => {
+      if (event.target.matches('.git-repository-list, .side-section')) closeServerMenus();
+    }, true);
+    window.addEventListener('resize', closeServerMenus);
+    window.addEventListener('blur', closeServerMenus);
     const latencyTimer = setInterval(() => { if (!document.hidden && isServerTabActive()) refreshServerLatencies(true); }, 120_000);
     window.addEventListener("pagehide", () => clearInterval(latencyTimer), { once: true });
     document.addEventListener("visibilitychange", () => { if (!document.hidden && isServerTabActive()) refreshServerLatencies(); });
-    document.addEventListener("pointerdown", (e) => {
+    const closeOutsideMenu = e => {
       if (!(e.target instanceof Element) || !e.target.closest(".server-group-menu")) closeServerMenus();
-    });
+    };
+    document.addEventListener("pointerdown", closeOutsideMenu);
+    // A foreground dialog can stop focusin from bubbling. Close the old
+    // sidebar menu before it gets a chance to intercept the dialog's Escape.
+    document.addEventListener("focusin", closeOutsideMenu, true);
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && $(".server-group-menu[open]")) {
         const trigger = $(".server-group-menu[open] summary");

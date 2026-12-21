@@ -1,3 +1,37 @@
+// The updater supplies plain text. Only create local elements, even if the
+// release contains markup. Keep follow-up paragraphs outside the numbered list.
+/** @param {HTMLElement} notes @param {string} text */
+function renderUpdateNotes(notes, text) {
+  const doc = notes.ownerDocument;
+  notes.replaceChildren();
+  let list;
+  for (const line of text.split(/\r?\n/)) {
+    const bullet = /^\s*(?:[-*+•]|(\d{1,4})[.)、])\s+(.+)$/.exec(line);
+    if (!bullet) {
+      if (!line.trim()) continue;
+      list = null;
+      const paragraph = doc.createElement('p');
+      paragraph.textContent = line;
+      notes.append(paragraph);
+      continue;
+    }
+    if (!list) {
+      list = doc.createElement('ol');
+      notes.append(list);
+    }
+    const item = doc.createElement('li');
+    if (bullet[1]) item.value = Number(bullet[1]);
+    const body = bullet[2];
+    const lead = /^[^。！？：]{2,32}[。！？：](?=\s*\S)/.exec(body)?.[0];
+    if (lead) {
+      const title = doc.createElement('strong');
+      title.textContent = lead;
+      item.append(title, body.slice(lead.length));
+    } else item.textContent = body;
+    list.append(item);
+  }
+}
+
 /**
  * @param {{ api?: ShellApi, root?: Document | HTMLElement,
  *   notify?: (message: string, kind: 'ok' | 'err') => void }} [options]
@@ -10,17 +44,21 @@ export function initAppUpdates({ api = window.halo, root = document, notify = ()
   /** @type {HTMLButtonElement} */
   const dismiss = root.querySelector('#appUpdateDismiss');
   /** @type {HTMLButtonElement} */
+  const later = root.querySelector('#appUpdateLater');
+  /** @type {HTMLButtonElement} */
   const skip = root.querySelector('#appUpdateSkip');
   /** @type {HTMLButtonElement} */
   const install = root.querySelector('#appUpdateInstall');
   const version = root.querySelector('#appUpdateVersion');
   const current = root.querySelector('#appUpdateCurrentVersion');
+  /** @type {HTMLElement} */
   const notes = root.querySelector('#appUpdateReleaseNotes');
   const error = root.querySelector('#appUpdateError');
 
   /** @type {AppUpdateState} */
   let state = { status: 'idle' };
   let promptedVersion = '';
+  let renderedNotes = '';
   let pending = 0;
   let generation = 0;
 
@@ -30,7 +68,7 @@ export function initAppUpdates({ api = window.halo, root = document, notify = ()
   for (const name of ['keydown', 'focusin', 'pointerdown']) {
     dialog.addEventListener(name, event => event.stopPropagation());
   }
-  dismiss.onclick = () => dialog.close();
+  dismiss.onclick = later.onclick = () => dialog.close();
 
   function showDetails() {
     if (state.status !== 'ready' || !state.version) return;
@@ -39,18 +77,23 @@ export function initAppUpdates({ api = window.halo, root = document, notify = ()
     version.textContent = `v${state.version}`;
     current.textContent = state.currentVersion ? `v${state.currentVersion}` : '—';
     const text = state.releaseNotes?.trim() || '此版本暂未提供更新说明。';
-    if (notes.textContent !== text) notes.textContent = text;
+    if (renderedNotes !== text) {
+      renderUpdateNotes(notes, text);
+      renderedNotes = text;
+    }
     if (!dialog.open || changed) {
       error.textContent = '';
-      notes.scrollTop = 0;
       if (!dialog.open) dialog.showModal();
       else dismiss.focus();
+      // Chromium ignores scrollTop assignments while the dialog has no layout.
+      notes.scrollTop = 0;
     }
   }
 
   function renderControls() {
     button.disabled = !!pending || ['checking', 'downloading', 'preparing', 'installing'].includes(state.status);
     button.setAttribute('aria-busy', String(button.disabled));
+    later.disabled = !!pending;
     skip.disabled = install.disabled = !!pending || state.status !== 'ready' || !state.version;
   }
 

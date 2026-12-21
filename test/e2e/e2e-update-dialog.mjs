@@ -9,6 +9,8 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { updateNotes } from '../../src/main/update-notes.mjs';
+import { bundledReleases } from '../../src/renderer/js/release-history-data.mjs';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -111,34 +113,77 @@ async function verify({ BrowserWindow, ipcMain }) {
   };
   const dialog = 'document.querySelector("#appUpdateDialog").open';
   const button = 'document.querySelector("#appUpdateButton")';
+  const notes = 'document.querySelector("#appUpdateReleaseNotes")';
   const status = value => until(button + '.dataset.updateStatus === ' + JSON.stringify(value));
   const closed = () => until('!' + dialog);
   const opened = () => until(dialog + ' && document.querySelector("#appUpdateDialog").matches(":modal")');
   const paint = () => evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
-  const screenshot = async name => {
+  const screenshot = async (name, crop = false) => {
     await paint();
+    await until('document.querySelector("#appUpdateDialog").getAnimations().every(a => a.playState !== "running")');
     const image = await wc.capturePage();
     assert.ok(!image.isEmpty());
     await fs.writeFile(path.join(output, name + '.png'), image.toPNG());
+    if (crop) {
+      const bounds = await evaluate(`(() => {
+        const r = document.querySelector("#appUpdateDialog").getBoundingClientRect();
+        const x = Math.floor(r.x), y = Math.floor(r.y);
+        return { x, y, width: Math.ceil(r.right) - x, height: Math.ceil(r.bottom) - y };
+      })()`);
+      const panel = await wc.capturePage(bounds);
+      assert.ok(!panel.isEmpty());
+      await fs.writeFile(path.join(output, name + '-dialog.png'), panel.toPNG());
+    }
   };
-  const click = async id => {
-    await paint();
+  const actionPoint = async id => {
     const point = await evaluate(`(() => {
       const node = document.getElementById(${JSON.stringify(id)});
       const rect = node.getBoundingClientRect();
+      if (rect.left < 0 || rect.right > innerWidth || rect.top < 0 || rect.bottom > innerHeight) return null;
       const x = Math.floor(rect.x + rect.width / 2), y = Math.floor(rect.y + rect.height / 2);
       if (node.disabled || !node.contains(document.elementFromPoint(x, y))) return null;
       return { x, y };
     })()`);
     assert.ok(point, id + ' must be enabled and reachable');
+    return point;
+  };
+  const click = async id => {
+    await paint();
+    const point = await actionPoint(id);
     for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
   };
-  const repeatReady = async () => {
+  const checkNotes = async text => {
+    const rows = await evaluate(`[...${notes}.querySelectorAll(':scope > p, :scope > ol > li')]
+      .map(el => ({ tag: el.localName, text: el.textContent, value: el.value }))`);
+    const lines = text.split('\n').filter(Boolean);
+    assert.equal(rows.length, lines.length);
+    lines.forEach((line, index) => {
+      const marker = /^(?:[-•]|(\d+)\.) /.exec(line);
+      assert.equal(rows[index].tag, marker ? 'li' : 'p');
+      assert.equal(rows[index].text, line.slice(marker?.[0].length || 0));
+      if (marker?.[1]) assert.equal(rows[index].value, Number(marker[1]));
+    });
+  };
+  const checkLayout = async longText => {
+    await paint();
+    const result = await evaluate(`(() => {
+      const panel = document.querySelector('#appUpdateDialog'), rect = panel.getBoundingClientRect();
+      const scrollers = [panel, ...panel.querySelectorAll('*')].filter(node =>
+        /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1);
+      return { fits: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight &&
+        panel.scrollWidth <= panel.clientWidth + 1 && panel.scrollHeight <= panel.clientHeight + 1 &&
+        ${notes}.scrollWidth <= ${notes}.clientWidth + 1, scrollers: scrollers.map(node => node.id) };
+    })()`);
+    assert.ok(result.fits, 'The dialog fits the viewport without clipping or horizontal scrolling');
+    if (longText) assert.deepEqual(result.scrollers, ['appUpdateReleaseNotes'], 'Only release notes scroll');
+    for (const id of ['appUpdateDismiss', 'appUpdateSkip', 'appUpdateLater', 'appUpdateInstall']) await actionPoint(id);
+  };
+  const repeatReady = async (visible = false) => {
     const events = await evaluate('window.fixtureEvents');
     send(state);
     await until('window.fixtureEvents > ' + events);
     await paint();
-    assert.equal(await evaluate(dialog), false, 'Duplicate ready must not reopen a deferred update');
+    assert.equal(await evaluate(dialog), visible, 'Duplicate ready must preserve the dialog visibility');
   };
 
   await win.loadFile(path.join(renderer, 'index.html'));
@@ -163,32 +208,73 @@ async function verify({ BrowserWindow, ipcMain }) {
   await until('document.activeElement.id === "appUpdateDismiss"');
   for (const [id, expected] of Object.entries({
     appUpdateVersion: 'v' + ready.version, appUpdateCurrentVersion: 'v' + ready.currentVersion,
-    appUpdateReleaseNotes: ready.releaseNotes,
   })) assert.equal(await evaluate('document.getElementById("' + id + '").textContent.trim()'), expected);
-  await screenshot('ready');
+  await checkNotes(ready.releaseNotes);
+  await checkLayout(false);
+  await screenshot('ready', true);
   for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Escape' });
   await closed();
   await repeatReady();
   await click('appUpdateButton'); await opened();
   await click('appUpdateDismiss'); await closed();
+
+  const release = bundledReleases.find(item => item.version === '1.0.37');
+  const sample = { ...ready, currentVersion: '1.0.36', version: release.version, releaseNotes: '' };
+  send(sample); await opened();
+  await checkNotes('此版本暂未提供更新说明。');
+  const content = updateNotes({ version: release.version, releaseNotes: release.body });
+  send({ ...sample, releaseNotes: content });
+  await until(notes + '.querySelector("li strong")?.textContent === "文件树改为按需加载。"');
+  await checkNotes(content);
+  await checkLayout(false);
+  await screenshot('release-1.0.37', true);
+  await click('appUpdateLater'); await closed();
+  await repeatReady();
+  await evaluate('document.documentElement.dataset.theme = "dark"');
+  await click('appUpdateButton'); await opened();
+  await checkNotes(content);
+  await screenshot('release-1.0.37-dark', true);
+  win.setContentSize(520, 720);
+  await until('innerWidth <= 530');
+  wc.setZoomFactor(1.5);
+  await until('innerWidth < 360');
+  await checkLayout(true);
+  await screenshot('zoomed-dark');
+  wc.setZoomFactor(1);
+  await until('innerWidth >= 510');
+  await click('appUpdateLater'); await closed();
   assert.deepEqual(actions, [], 'Showing or dismissing a release must not install or skip');
 
   const long = { ...ready, version: '2.0.2', releaseNotes: '<img src=x onerror="window.injected=true">\n' +
     'a'.repeat(220) + '\n' + Array.from({ length: 80 }, (_, i) => (i + 1) + '. 长更新说明应在弹窗内滚动。').join('\n') };
-  win.setContentSize(520, 720);
-  await until('innerWidth <= 530');
-  await evaluate('document.documentElement.dataset.theme = "dark"');
   send(long);
   await opened();
-  const notes = 'document.querySelector("#appUpdateReleaseNotes")';
-  assert.equal(await evaluate(notes + '.textContent'), long.releaseNotes);
+  await checkNotes(long.releaseNotes);
   assert.equal(await evaluate('!window.injected && !' + notes + '.querySelector("img,script")'), true);
-  assert.equal(await evaluate(notes + '.scrollWidth <= ' + notes + '.clientWidth + 1'), true);
+  await checkLayout(true);
+  for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'Tab' });
+  await until('document.activeElement === ' + notes);
+  await evaluate(notes + '.addEventListener("scrollend", () => { window.pageScrolled = true; }, {once:true})');
+  for (const type of ['keyDown', 'keyUp']) wc.sendInputEvent({ type, keyCode: 'PageDown' });
+  await until('window.pageScrolled && ' + notes + '.scrollTop > 0');
+  const readingPosition = await evaluate(notes + '.scrollTop');
+  assert.ok(readingPosition > 0);
+  await repeatReady(true);
+  assert.equal(await evaluate(notes + '.scrollTop'), readingPosition, 'Duplicate ready preserves reading position');
   await evaluate(notes + '.scrollTop = ' + notes + '.scrollHeight');
   await until(notes + '.scrollTop > 0');
   await screenshot('narrow-dark');
+  await click('appUpdateLater'); await closed();
+  await click('appUpdateButton'); await opened();
+  assert.equal(await evaluate(notes + '.scrollTop'), 0, 'Reopening should start at the top of the notes');
+  win.setContentSize(760, 420);
+  await until('innerWidth >= 750 && innerHeight <= 430');
+  await checkLayout(true);
+  await screenshot('short-dark');
   await click('appUpdateSkip');
   await until(dialog + ' && document.querySelector("#appUpdateError").innerText.includes("无法保存")');
+  await checkLayout(true);
+  await screenshot('short-error');
   await click('appUpdateSkip'); await status('skipped'); await closed();
   await click('appUpdateButton'); await status('checking');
   send(long); await opened();

@@ -42,6 +42,7 @@ export function renderGitStatusBadges(container, summary) {
   if (!container) return;
   const doc = container.ownerDocument;
   container.replaceChildren();
+  container.removeAttribute('aria-label');
   if (!summary || summary.error || !summary.hasRepository) {
     container.hidden = true;
     container.title = summary?.error ? `仓库状态异常：${summary.error}` : '';
@@ -51,16 +52,20 @@ export function renderGitStatusBadges(container, summary) {
   const ahead = Number(summary.ahead) || 0;
   const behind = Number(summary.behind) || 0;
   const conflicts = Number(summary.conflicts) || 0;
-  const makePill = (cls, text) => {
+  // A local change or push can coexist with an incoming update. Keep the
+  // exact counts and all status details in the tooltip and accessible name.
+  const paired = behind > 0 && (conflicts > 0 || filesCount > 0 || ahead > 0);
+  const makePill = (cls, label, short, count) => {
     const span = doc.createElement('span');
     span.className = `git-badge ${cls}`;
-    span.textContent = text;
+    const value = count > 999 ? '1k+' : count;
+    span.textContent = (paired ? short : label + ' ') + value;
     return span;
   };
-  if (conflicts > 0) container.append(makePill('is-conflict', `冲突 ${conflicts}`));
-  else if (filesCount > 0) container.append(makePill('is-dirty', `待提交 ${filesCount}`));
-  else if (ahead > 0) container.append(makePill('is-ahead', `待推送 ${ahead}`));
-  if (behind > 0) container.append(makePill('is-behind', `待更新 ${behind}`));
+  if (conflicts > 0) container.append(makePill('is-conflict', '冲突', '! ', conflicts));
+  else if (filesCount > 0) container.append(makePill('is-dirty', '待提交', '改 ', filesCount));
+  else if (ahead > 0) container.append(makePill('is-ahead', '待推送', '↑', ahead));
+  if (behind > 0) container.append(makePill('is-behind', '待更新', '↓', behind));
 
   if (!container.childNodes.length) {
     container.hidden = true;
@@ -85,7 +90,7 @@ const LOCAL_STATUS_POLL_MS = 8000;
 const REMOTE_STATUS_POLL_MS = 60000;
 
 /** @param {RepositoryPanelOptions} [options] */
-export function initGitRepositories({ root = document, api = window.halo, onOpenProject, onClone, onChanged, renderLocalProjects, modalMotion } = {}) {
+export function initGitRepositories({ root = document, api = window.halo, onOpenProject, onClone, onChanged, onRemoveLocal, renderLocalProjects, modalMotion } = {}) {
   /** @returns {HTMLElement} */
   const get = id => root.querySelector(`#${id}`);
   /** @returns {HTMLButtonElement} */
@@ -250,18 +255,41 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     try { await call('gitRepositoryOpenFolder', { account: repo.account || account, fullName: repo.fullName }); }
     catch (error) { if (alive) { elements.message.textContent = error.message; elements.message.classList.add('error'); } }
   }
-  async function removeLocalRepository(repo) {
-    if (!repo || mutating) return;
-    elements.message.textContent = ''; elements.message.classList.remove('error');
-    try {
-      await call('gitRepositoryRemoveLocal', { account: repo.account || account, fullName: repo.fullName });
-      if (!alive) return;
-      localStatuses.delete(gitStatusKey(repo.account, repo.fullName));
-      await loadLocalRepositories();
-      await onChanged?.(repo.localPath);
-    } catch (error) {
-      if (alive) { elements.message.textContent = error.message; elements.message.classList.add('error'); }
-    }
+  /** @param {LocalRepository} repo */
+  function confirmRemoval(repo) {
+    if (mutating || dialog.open || !onRemoveLocal) return;
+    const { account, fullName, localPath, folderId } = repo;
+    const request = ++dialogSeq;
+    view = dialog.dataset.view = 'remove';
+    back.hidden = true;
+    title.textContent = '移除本地仓库？';
+    const details = summary([['仓库', fullName], ['本地目录', localPath]]);
+    const note = node('p', 'git-remove-note', '整个文件夹将移到回收站，包括未提交的文件和未推送的提交。GitHub 上的仓库不受影响。');
+    const actions = node('div', 'git-repo-actions');
+    const cancel = button('gitRemoveCancel', '取消', closeDialog);
+    const confirm = button('gitRemoveConfirm', '移到回收站', async () => {
+      if (mutating || request !== dialogSeq) return;
+      operationControls(true); dialogMessage(); confirm.textContent = '正在移除…';
+      try {
+        await onRemoveLocal({ account, fullName, expectedPath: localPath, expectedId: folderId });
+        if (!alive) return;
+        localStatuses.delete(gitStatusKey(account, fullName));
+        if (loadedAccount === account) {
+          const row = repositories.find(item => item.fullName === fullName);
+          if (row) row.localPath = '';
+        }
+        await loadLocalRepositories();
+      } catch (error) {
+        dialogMessage(error.message, true);
+        return;
+      } finally {
+        operationControls(false); confirm.textContent = '移到回收站';
+      }
+      closeDialog();
+    }, 'mini-btn danger');
+    actions.append(cancel, confirm);
+    body.replaceChildren(details, note, actions);
+    dialogMessage(); openDialog(); cancel.focus();
   }
   function renderAccounts() {
     remote.account.textContent = account || '未登录';
@@ -300,7 +328,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
           getStatus: getLocalStatus,
           onRefresh: repo => void refreshSingleRepository(repo),
           onOpenFolder: repo => void openFolderSilent(repo),
-          onRemove: repo => void removeLocalRepository(repo),
+          onRemove: onRemoveLocal && confirmRemoval,
         });
         Promise.resolve(result).catch(failed);
       } catch (error) { failed(error); }

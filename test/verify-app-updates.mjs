@@ -158,6 +158,14 @@ console.log('PASS version-bound update decisions, skip across restarts, manual r
 console.log('PASS automatic check/download without install, deduplication, offline/retry, all-task guard, wait/cancel, close-before-cleanup, visible wizard and terminal task detection');
 function updateUI(api = {}) {
   const controls = new Map();
+  const noteNode = tag => ({
+    tag, children: [], ownerDocument: { createElement: noteNode },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren() { this.children = []; },
+    get textContent() { return this.children.map(n => typeof n === 'string' ? n : n.textContent).join(''); },
+    set textContent(text) { this.children = [text]; },
+  });
+  controls.set('#appUpdateReleaseNotes', noteNode('div'));
   const root = { querySelector(selector) {
     if (!controls.has(selector)) {
       const classes = new Set();
@@ -220,13 +228,17 @@ function updateUI(api = {}) {
   const skipping = get('Skip').onclick();
   const releaseNotes = '- 修复问题\n- <img src=x onerror=alert(1)>';
   publish({ ...ready, revision: 3, releaseNotes });
-  assert.equal(get('ReleaseNotes').textContent, releaseNotes);
+  const [list] = get('ReleaseNotes').children;
+  assert.equal(list.tag, 'ol');
+  assert.deepEqual(list.children.map(item => item.textContent), ['修复问题', '<img src=x onerror=alert(1)>']);
+  assert.equal(get('Later').disabled, true);
   assert.equal(get('Install').disabled, true);
   await get('Install').onclick();
   assert.deepEqual(installed, []);
   skip.resolve({ ok: false, error: '保存失败' });
   await skipping;
   assert.equal(get('Skip').disabled, false);
+  assert.equal(get('Later').disabled, false);
   assert.equal(get('Error').textContent, '保存失败');
   assert.equal(dialog.open, true);
   await get('Skip').onclick();

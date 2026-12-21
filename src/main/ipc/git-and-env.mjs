@@ -1,10 +1,13 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { generateGitCommitMessage } from "../git-commit-message.mjs";
+import { affectedByMove } from "../workspace-path.mjs";
 
 export function registerGitAndEnvIpc({
   handle, app, dialog, shell, getMainWin, store, bridge,
   environment, environmentRepair, githubAuth, gitRepositories, cloudflare,
+  switchSession, terminalSessions, pauseTreeWatcher,
 }) {
   handle("halo:environment-status", () => environment.status());
   handle('halo:github-status', () => githubAuth.status());
@@ -13,7 +16,36 @@ export function registerGitAndEnvIpc({
   handle('halo:git-local-repositories', input => gitRepositories.local(input));
   handle('halo:git-local-statuses', input => gitRepositories.localStatuses(input));
   handle('halo:git-repository-rename-local', input => gitRepositories.renameLocal(input));
-  handle('halo:git-repository-remove-local', input => gitRepositories.removeLocal(input));
+  handle('halo:git-repository-remove-local', input => switchSession(async () => {
+    /** @type {Awaited<ReturnType<import('../pi-bridge.mjs').PiBridge['removeProject']>>} */
+    let workspace;
+    const result = await gitRepositories.removeLocal(input, async (cwd, recheck) => {
+      const protectedPaths = [os.homedir(), path.join(os.homedir(), '.pi', 'agent'), process.env.PI_CODING_AGENT_DIR,
+        bridge.sessionDir, app.getAppPath(), app.getPath('userData'), process.execPath, process.env.SystemRoot];
+      for (const name of ['desktop', 'documents', 'downloads', 'appData', 'temp']) {
+        try { protectedPaths.push(app.getPath(name)); } catch { /* Optional shell folders can be unavailable. */ }
+      }
+      if (protectedPaths.some(dir => affectedByMove(cwd, dir))) {
+        throw Error('无法移除系统目录或应用所在的文件夹');
+      }
+      workspace = await bridge.removeProject(cwd, { removeFiles: async () => {
+        if ([...terminalSessions()].some(session => affectedByMove(cwd, session.cwd))) {
+          throw Error('此文件夹仍有终端在使用，请先关闭相关终端再移除');
+        }
+        recheck();
+        const resume = affectedByMove(cwd, bridge.cwd) ? pauseTreeWatcher() : null;
+        try {
+          await shell.trashItem(cwd);
+          if (fs.lstatSync(cwd, { throwIfNoEntry: false })) throw Error('目录仍然存在');
+        }
+        catch {
+          resume?.();
+          throw Error('无法将文件夹移到回收站。请检查文件占用、目录权限和回收站是否可用，再重试。');
+        }
+      } });
+    });
+    return { ...result, ...workspace };
+  }));
   handle('halo:git-file-preview', input => gitRepositories.filePreview(input));
   handle('halo:git-repository-open-folder', async input => {
     const local = await gitRepositories.local({ account: input?.account });

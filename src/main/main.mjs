@@ -642,10 +642,6 @@ function bootstrap() {
   });
   handle("halo:server-reorder", (ids) => servers.reorder(ids));
   handle("halo:server-remove", (id) => switchSession(() => bridge.removeServer(id)));
-  registerGitAndEnvIpc({
-    handle, app, dialog, shell, getMainWin: () => mainWin, store, bridge,
-    environment, environmentRepair, githubAuth, gitRepositories, cloudflare,
-  });
   registerMediaAndProxyIpc({
     handle, dialog, session, getMainWin: () => mainWin,
     videoSettings, videoConfirmations, video, videoHistory, videoPricing,
@@ -750,6 +746,16 @@ function bootstrap() {
   };
 
   let terminals;
+  registerGitAndEnvIpc({
+    handle, app, dialog, shell, getMainWin: () => mainWin, store, bridge,
+    environment, environmentRepair, githubAuth, gitRepositories, cloudflare,
+    switchSession, terminalSessions: () => terminals?.sessions.values() || [],
+    pauseTreeWatcher: () => {
+      const root = watchedRoot;
+      disarmTreeWatcher();
+      return () => { if (root && !treeWatcher) armTreeWatcher(path.resolve(root), false); };
+    },
+  });
   handle("halo:pick-project", async (currentPath) => {
     const res = await dialog.showOpenDialog(mainWin, {
       title: "选择项目目录",

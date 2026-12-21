@@ -269,10 +269,68 @@ try {
   const renamedBatch = await noAuthRepos.localStatuses({ refreshRemote: false });
   assert.equal(renamedBatch.statuses[emptyKey].filesCount, 1, 'Renamed file in porcelain v2 counts as 1 file without double counting');
 
-  // removeLocal unmaps without deleting files on disk.
-  const removed = repositories.removeLocal({ account: 'octocat', fullName: 'octocat/empty' });
-  assert.equal(removed.removed, true);
-  assert.ok(fs.existsSync(newProject), 'Removing local mapping must never delete files on disk');
+  // Only the confirmed, exclusively mapped checkout may reach the trash adapter.
+  const local = (await noAuthRepos.local()).repositories.find(row => row.fullName === 'octocat/empty');
+  const target = { account: 'octocat', fullName: local.fullName, expectedPath: local.localPath, expectedId: local.folderId };
+  const saved = store.data.githubRepositories[emptyKey];
+  const refreshing = Promise.withResolvers(), resume = Promise.withResolvers();
+  const duringFetch = new GitRepositories({ auth, store, fetchImpl, runGit: async (args, options) => {
+    if (args.includes('fetch')) { refreshing.resolve(); await resume.promise; return ''; }
+    return runGit(args, options);
+  } });
+  const refresh = duringFetch.status({ ...target, refreshRemote: true });
+  await Promise.race([refreshing.promise, refresh.then(() => assert.fail('Expected an active fetch'))]);
+  try { await assert.rejects(duringFetch.removeLocal(target, async () => assert.fail('Must not recycle during fetch')), /刷新仓库/); }
+  finally { resume.resolve(); await refresh; }
+  const beforeRemoval = operations.length;
+  const refuse = async (input = target) => {
+    const snapshot = structuredClone(store.data.githubRepositories);
+    let attempted = false;
+    await assert.rejects(noAuthRepos.removeLocal(input, async () => { attempted = true; }));
+    assert.equal(attempted, false, 'Rejected removal must never invoke the trash adapter');
+    assert.deepEqual(store.data.githubRepositories, snapshot);
+  };
+  await refuse({ ...target, expectedPath: undefined });
+  await refuse({ ...target, expectedPath: cwd });
+  await refuse({ ...target, expectedId: 'stale' });
+  const alias = path.join(root, 'linked-project');
+  await fs.promises.symlink(bound.cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const localPath of [path.parse(bound.cwd).root, fresh, alias]) {
+    store.data.githubRepositories[emptyKey] = { ...saved, localPath };
+    const row = (await noAuthRepos.local()).repositories.find(item => item.fullName === target.fullName);
+    await refuse({ ...target, expectedPath: row.localPath, expectedId: row.folderId });
+  }
+  store.data.githubRepositories[emptyKey] = saved;
+  await fs.promises.unlink(alias);
+  await raw(['remote', 'set-url', 'origin', githubRepositoryURL('octocat/demo')], { cwd: newProject });
+  await refuse();
+  await raw(['remote', 'set-url', 'origin', githubRepositoryURL(target.fullName)], { cwd: newProject });
+  for (const localPath of [bound.cwd, path.join(bound.cwd, 'node_modules')]) {
+    store.data.githubRepositories['second-user:octocat/empty'] = { localPath };
+    await refuse();
+    delete store.data.githubRepositories['second-user:octocat/empty'];
+  }
+  await noAuthRepos.exclusive(bound.cwd, () => refuse());
+  let failedTrash;
+  await assert.rejects(noAuthRepos.removeLocal(target, async folder => { failedTrash = folder; throw Error('Trash unavailable'); }));
+  assert.equal(failedTrash, bound.cwd);
+  assert.deepEqual(store.data.githubRepositories[emptyKey], saved);
+  assert.ok(fs.existsSync(newProject), 'Trash failure must never fall back to permanent deletion');
+
+  const recycled = path.join(root, 'recycled');
+  const removed = await noAuthRepos.removeLocal(target, async folder => {
+    assert.equal(folder, await fs.promises.realpath(newProject));
+    await refuse(); // A second removal while the first is pending must be blocked.
+    noAuthRepos.renameLocal({ account: 'octocat', fullName: 'octocat/demo', name: 'Concurrent rename' });
+    await fs.promises.rename(folder, recycled);
+  });
+  assert.equal(removed.removed, true); assert.equal(removed.localPath, bound.cwd);
+  assert.equal(fs.existsSync(newProject), false);
+  assert.equal(await fs.promises.readFile(path.join(recycled, 'branch-renamed.txt'), 'utf8'), 'branch content');
+  assert.ok(fs.existsSync(path.join(recycled, '.git', 'HEAD')));
+  assert.equal(store.data.githubRepositories[emptyKey], undefined);
+  assert.equal(store.data.githubRepositories[demoKey].displayName, 'Concurrent rename');
+  assert.equal(operations.slice(beforeRemoval).some(args => args.some(value => ['push', 'fetch', 'pull', 'ls-remote'].includes(value))), false);
   assert.equal((await repositories.local({})).repositories.some(r => r.fullName === 'octocat/empty'), false);
 
   console.log('PASS offline GitHub pagination/cache, clone/bind, selected-only commit, push/retry, ff-only pull, dirty/diverged safety, literal paths, batch statuses, unpushed branch refresh, removeLocal and token isolation');

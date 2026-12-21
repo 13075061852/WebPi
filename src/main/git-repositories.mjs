@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { affectedByMove } from './workspace-path.mjs';
 
 const ACCOUNT = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const REPO = /^[a-zA-Z0-9_.-]{1,100}$/;
@@ -131,8 +132,10 @@ function parseStatusV2Summary(text) {
 }
 
 function samePath(a, b) { return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b; }
+function folderId(stat) { return stat.dev + ':' + stat.ino; }
 
 export class GitRepositories {
+  #refreshes = new Set();
   /**
    * @param {{
    *   auth?: Pick<import('./github-auth.mjs').GitHubAuth, 'status' | 'credential' | 'invalidate'>,
@@ -199,18 +202,49 @@ export class GitRepositories {
     this.store.set('githubRepositories', { ...this.mappings(), [key]: { ...saved, displayName } });
     return { displayName };
   }
-  /** @param {RepositoryRequest} [options] */
-  removeLocal({ account, fullName } = {}) {
+  /**
+   * @param {RepositoryRequest & {expectedPath: string, expectedId: string}} input
+   * @param {(cwd: string, recheck: () => void) => Promise<void>} trashItem
+   */
+  async removeLocal({ account, fullName, expectedPath, expectedId }, trashItem) {
     if (typeof account !== 'string' || !ACCOUNT.test(account)) throw Error('请选择有效的 GitHub 账户');
     fullName = githubRepositoryName(fullName);
-    const key = this.mappingKey(account, fullName), current = this.mappings(), saved = current[key];
-    if (!saved?.localPath) throw Error('本地仓库不存在');
-    const opKey = process.platform === 'win32' ? saved.localPath.toLowerCase() : saved.localPath;
-    if (this.operations.has(opKey)) throw Error('该仓库正在执行操作，请等待完成后重试');
-    const next = { ...current };
-    delete next[key];
-    this.store.set('githubRepositories', next);
-    return { removed: true, localPath: saved.localPath };
+    const key = this.mappingKey(account, fullName), saved = this.mappings()[key]?.localPath;
+    // The renderer may only confirm the path it displayed, never supply a deletion target.
+    if (typeof saved !== 'string' || !path.isAbsolute(saved) || !expectedPath) throw Error('请重新确认本地仓库目录');
+    const cwd = path.resolve(saved);
+    if (typeof expectedPath !== 'string' || !samePath(cwd, expectedPath) || !samePath(cwd, await this.directory(saved))) {
+      throw Error('仓库目录已变化或包含链接，请刷新后重试');
+    }
+    if (cwd === path.parse(cwd).root || cwd.startsWith('\\\\')) throw Error('无法将磁盘根目录或网络目录移到回收站');
+    return this.exclusive(cwd, async () => {
+      const recheck = () => {
+        const now = fs.lstatSync(cwd, { bigint: true });
+        if (this.mappings()[key]?.localPath !== saved || !now.isDirectory() || folderId(now) !== expectedId ||
+            !samePath(cwd, fs.realpathSync.native(cwd))) throw Error('仓库目录已变化，请刷新后重试');
+        if ([...this.#refreshes].some(item => samePath(item.cwd, cwd))) throw Error('正在刷新仓库状态，请稍后重试');
+        if (Object.entries(this.mappings()).some(([id, repo]) => id !== key && affectedByMove(cwd, repo?.localPath))) {
+          throw Error('此文件夹还关联了其他仓库，请先检查这些仓库的目录');
+        }
+      };
+      recheck();
+      const gitDir = path.join(cwd, '.git');
+      if (!fs.lstatSync(gitDir, { throwIfNoEntry: false })?.isDirectory() || fs.existsSync(path.join(gitDir, 'worktrees'))) {
+        throw Error('此目录不是独立的 Git 仓库，无法安全移除');
+      }
+      const root = (await this.git(account, ['rev-parse', '--show-toplevel'], { cwd })).trim();
+      const origin = (await this.optionalGit(account, ['config', '--local', '--get', 'remote.origin.url'], { cwd })).trim();
+      if (!root || !samePath(cwd, await this.directory(root)) || remoteName(origin).toLowerCase() !== fullName.toLowerCase()) {
+        throw Error('本地目录与所选 GitHub 仓库不匹配，已停止移除');
+      }
+      recheck();
+      await trashItem(cwd, recheck);
+      // Other repositories may have changed while the OS was moving the folder.
+      const next = { ...this.mappings() };
+      if (next[key]?.localPath === saved) delete next[key];
+      this.store.set('githubRepositories', next, { bestEffort: true });
+      return { removed: true, localPath: cwd };
+    });
   }
   savePath(account, fullName, localPath, repository = {}) {
     const key = this.mappingKey(account, fullName), previous = this.mappings()[key] || {};
@@ -229,14 +263,15 @@ export class GitRepositories {
       let fullName;
       try { fullName = githubRepositoryName(saved.fullName || key.slice(separator + 1)); } catch { return null; }
       if (typeof saved.localPath !== 'string' || !path.isAbsolute(saved.localPath)) return null;
-      let localPath;
+      let localPath, stat;
       try {
         localPath = await fs.promises.realpath(saved.localPath);
-        if (!(await fs.promises.stat(localPath)).isDirectory()) return null;
+        stat = await fs.promises.stat(localPath, { bigint: true });
+        if (!stat.isDirectory()) return null;
       } catch { return null; }
       const cached = this.cache.get(owner)?.repositories.find(row => row.fullName.toLowerCase() === fullName.toLowerCase());
       const metadata = { ...cached, ...saved };
-      return { account: owner, id: metadata.id, name: fullName.split('/')[1], displayName: saved.displayName || '', fullName, localPath,
+      return { account: owner, id: metadata.id, name: fullName.split('/')[1], displayName: saved.displayName || '', fullName, localPath, folderId: folderId(stat),
         description: String(metadata.description || ''), private: metadata.private !== false, url: `https://github.com/${fullName}`,
         defaultBranch: String(metadata.defaultBranch || 'main'), canPush: typeof metadata.canPush === 'boolean' ? metadata.canPush : undefined, archived: metadata.archived === true };
     }))).filter(Boolean);
@@ -371,6 +406,14 @@ export class GitRepositories {
     delete result.hasAb;
     return result;
   }
+  // A fetch writes to .git. Count concurrent refreshes without blocking ordinary
+  // repository actions behind speculative sidebar polling.
+  async #duringRefresh(cwd, work) {
+    if (this.operations.has(process.platform === 'win32' ? cwd.toLowerCase() : cwd)) throw Error('该仓库正在执行操作，请等待完成后重试');
+    const entry = { cwd };
+    this.#refreshes.add(entry);
+    try { return await work(); } finally { this.#refreshes.delete(entry); }
+  }
   async localStatuses({ account = '', refreshRemote = false } = {}) {
     if (typeof account !== 'string' || (account && !ACCOUNT.test(account))) throw Error('请选择有效的 GitHub 账户');
     const pendingKey = `${account.toLowerCase()}:${refreshRemote ? 'remote' : 'local'}`;
@@ -399,10 +442,12 @@ export class GitRepositories {
               const remote = (await this.optionalGit(repo.account, ['config', '--get', 'remote.origin.url'], { cwd: repo.localPath, timeout: 5000 })).trim();
               if (remote && remoteName(remote).toLowerCase() === repo.fullName.toLowerCase()) {
                 try {
-                  await this.validateTransport(repo.account, repo.fullName, repo.localPath);
-                  await this.networkGit(repo.account, repo.fullName,
-                    ['fetch', '--no-tags', githubRepositoryURL(repo.fullName), `+refs/heads/${summary.branch}:refs/remotes/origin/${summary.branch}`],
-                    { cwd: repo.localPath, timeout: 15000 });
+                  await this.#duringRefresh(repo.localPath, async () => {
+                    await this.validateTransport(repo.account, repo.fullName, repo.localPath);
+                    await this.networkGit(repo.account, repo.fullName,
+                      ['fetch', '--no-tags', githubRepositoryURL(repo.fullName), `+refs/heads/${summary.branch}:refs/remotes/origin/${summary.branch}`],
+                      { cwd: repo.localPath, timeout: 15000 });
+                  });
                   summary = await this.inspectSummary(repo.account, repo.fullName, repo.localPath);
                   summary.remoteCheckedAt = Date.now();
                 } catch (error) {
@@ -532,14 +577,16 @@ export class GitRepositories {
       // The normal view is intentionally local-only. An explicit refresh updates
       // origin/<branch> first, so its ahead/behind values describe the remote now.
       if (refreshRemote && state.hasRepository && state.hasCommits && state.branch) {
-        await this.ensureRemote(account, repository, localPath);
         let remoteBranchMissing = false;
-        try {
-          await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd: localPath });
-        } catch (error) {
-          if (error.gitRefMissing) remoteBranchMissing = true;
-          else throw error;
-        }
+        await this.#duringRefresh(state.localPath, async () => {
+          await this.ensureRemote(account, repository, localPath);
+          try {
+            await this.networkGit(account, repository.fullName, ['fetch', '--no-tags', 'origin', `+refs/heads/${state.branch}:refs/remotes/origin/${state.branch}`], { cwd: localPath });
+          } catch (error) {
+            if (error.gitRefMissing) remoteBranchMissing = true;
+            else throw error;
+          }
+        });
         state = await this.inspect(account, fullName, localPath, repository);
         if (remoteBranchMissing) state.remoteBranchMissing = true;
       }

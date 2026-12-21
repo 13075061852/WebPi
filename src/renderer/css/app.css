@@ -346,15 +346,21 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-local-refresh.is-spinning .ic { animation: spin .9s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .git-local-refresh.is-spinning .ic { animation: none; } }
 .git-local-badges {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-  width: fit-content; max-width: calc(100% - 36px);
-  margin: -1px 6px 4px 36px; padding: 1px 2px;
-  border: 0; border-radius: 6px; background: transparent; cursor: pointer;
+  display: inline-flex; flex: none; align-items: center; gap: 2px;
+  height: 26px; margin-left: 2px; border-radius: 6px;
   transition: opacity .15s;
 }
-.git-local-badges[hidden] { display: none; }
 .git-local-badges:hover { opacity: .82; }
 .git-local-badges:active { transform: none; }
+.git-local-badges:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: 1px; }
+.git-local-badges .git-badge { padding: 0 5px; font-size: 11px; }
+.git-local-badges .git-badge:not(:only-child) { padding: 0 4px; }
+/* When a repository has both activity and Git status, use the folder's slot for the spinner. */
+.project-toggle:has(.folder-running):has(+ .git-local-badges:not([hidden])) {
+  gap: 4px;
+  > .ic { display: none; }
+  > .folder-running { order: -1; min-width: 19px; gap: 2px; justify-content: center; }
+}
 .git-badge {
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px;
   border-radius: 999px; font-size: 10.5px; font-weight: 500; line-height: 1;
@@ -377,7 +383,10 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-message { flex: none; font-size: 10.5px; color: var(--txt-dim); line-height: 1.5; overflow-wrap: anywhere; }
 .git-message:empty { display: none; }
 .git-message.error, .git-dialog-feedback.error { color: var(--err); }
-.git-repository-list { display: flex; flex-direction: column; gap: 3px; min-height: 0; flex: 1; overflow-y: auto; }
+.git-repository-list { display: flex; flex-direction: column; gap: 3px; min-height: 0; flex: 1; overflow-y: auto; margin-right: -12px; }
+/* Reserve the 8px scrollbar within the existing right inset. Git scrolls
+   its inner list only, so its fixed header needs no additional gutter. */
+.side-section:not(.git-repositories), .git-repository-list { scrollbar-gutter: stable; padding-right: 4px; }
 .git-remote-repository-list { display: flex; flex-direction: column; gap: 0; min-height: 100px; max-height: min(430px, 50vh); overflow-y: auto; border: 1px solid var(--hair); border-radius: 9px; background: rgba(var(--ink-rgb), .015); }
 .git-local-row { display: flex; align-items: center; min-width: 0; border-radius: 7px; }
 .git-local-row:hover { background: rgba(var(--ink-rgb), .04); }
@@ -434,6 +443,10 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 .git-repo-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 16px; row-gap: 8px; font-size: 12px; line-height: 1.5; }
 .git-repo-summary dt { color: var(--txt-dim); }
 .git-repo-summary dd { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.git-dialog[data-view="remove"] .git-repository-panel { width: min(456px, calc(100vw - 48px)); }
+.git-dialog[data-view="remove"] .git-repo-summary { max-height: 28vh; overflow-y: auto; font-size: 13px; }
+.git-remove-note { color: var(--txt-dim); font-size: 13px; line-height: 1.6; }
+.git-dialog[data-view="remove"] .git-repo-actions { justify-content: flex-end; }
 .git-dialog[data-view="manage"] .git-repository-panel:has(.git-pending-split) { width: min(900px, calc(100vw - 48px)); }
 .git-overview { display: flex; flex-direction: column; gap: 9px; }
 .git-overview-meta { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--txt-dim); font-size: 12px; }
@@ -527,7 +540,9 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
   border-top: 1px solid var(--hair);
 }
 .side-files .side-label { flex: none; margin-bottom: 8px; margin-right: 14px; }
-.side-files .ws-tree { flex: 1; min-height: 0; padding: 0 14px 0 2px; }
+.side-files .ws-tree, #serverPorts { min-height: 0; scrollbar-gutter: stable; padding: 0 6px 0 2px; }
+.side-files .ws-tree { flex: 1; }
+#serverPorts { overflow-y: auto; padding-bottom: 12px; }
 @keyframes paneIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* Agent status is surfaced by the send button and turn status. */
@@ -742,39 +757,82 @@ body.sb-collapsed #sidebar { border-right-color: transparent; }
 }
 #appUpdateButton.update-attention:hover { background: color-mix(in srgb, var(--ok) 20%, var(--bg0)); }
 .app-update-dialog {
-  margin: auto; padding: clamp(16px, 4vw, 24px);
-  width: min(488px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px);
+  --update-pad: clamp(16px, 4vw, 24px);
+  margin: auto; padding: 0;
+  width: min(536px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px);
   background: var(--panel); color: var(--txt);
-  border: 1px solid var(--hair-2); border-radius: var(--r-lg); box-shadow: var(--shadow-lg);
-  overflow-wrap: anywhere; overscroll-behavior: contain;
+  border: 1px solid var(--hair-2); border-radius: 16px; box-shadow: var(--shadow-lg);
+  overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain;
 }
 .app-update-dialog[open] { display: flex; flex-direction: column; }
-.app-update-dialog::backdrop { background: rgb(10 12 16 / 42%); }
+.app-update-dialog::backdrop { background: rgb(10 12 16 / 36%); backdrop-filter: blur(3px); }
 .app-update-dialog > * { flex: none; }
-.app-update-dialog header { display: flex; gap: 12px; align-items: center; }
-.app-update-dialog header div { flex: 1; min-width: 0; }
-.app-update-dialog h2 { font-size: 17px; font-weight: 600; line-height: 1.4; }
-.app-update-dialog p { font-size: 12px; line-height: 1.65; color: var(--txt-dim); }
-.app-update-dialog header p { margin-top: 2px; }
-.app-update-dialog .modal-x { flex: none; align-self: flex-start; }
-.app-update-dialog h3 { margin: 20px 0 8px; font-size: 13px; font-weight: 600; }
-#appUpdateReleaseNotes {
-  flex: 0 1 auto; min-height: 4em; max-height: min(38dvh, 320px); overflow-y: auto;
-  padding: 12px 14px; border: 1px solid var(--hair); border-radius: var(--r-md);
-  background: var(--panel-2); white-space: pre-wrap; user-select: text;
-  font-size: 13px; line-height: 1.8; overscroll-behavior: contain;
+.app-update-dialog header {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: flex; gap: 12px; align-items: center; padding: 20px var(--update-pad);
+  background: linear-gradient(110deg, var(--panel), var(--panel-2)); border-bottom: 1px solid var(--hair);
 }
-#appUpdateHint { margin-top: 12px; }
-#appUpdateError { color: var(--err); margin-top: 6px; max-height: 5em; overflow-y: auto; user-select: text; }
+.app-update-dialog .update-orbit {
+  position: absolute; inset: 0 22px 0 auto; height: 100%; z-index: -1; pointer-events: none;
+  color: var(--txt-dim); opacity: .65; mask-image: linear-gradient(90deg, transparent, black 38%, black 68%, transparent);
+}
+.update-heading { flex: 1; min-width: 0; }
+.app-update-dialog h2 { font-size: 20px; font-weight: 650; line-height: 1.35; }
+.app-update-dialog .update-ready {
+  display: inline-flex; align-items: center; gap: 3px; padding: 3px 7px; margin-left: 4px;
+  vertical-align: 3px; font-size: 11.5px; font-weight: 500; line-height: 1.3;
+  border-radius: 12px; color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+.update-ready .ic { width: 13px; height: 13px; stroke-width: 2.4; }
+.app-update-dialog header p { margin-top: 4px; color: var(--txt-dim); font-size: 12px; }
+.app-update-dialog .modal-x { flex: none; align-self: flex-start; margin: -5px -6px 0 0; }
+.app-update-dialog h3 { margin: 18px var(--update-pad) 10px; font-size: 14px; font-weight: 600; }
+#appUpdateReleaseNotes {
+  flex: 0 1 auto; min-height: 2em; max-height: min(48dvh, 420px); overflow-y: auto;
+  padding: 2px var(--update-pad); user-select: text; overscroll-behavior: contain;
+  font-size: 13.5px; line-height: 1.65; color: var(--txt);
+}
+#appUpdateReleaseNotes ol { list-style: none; }
+#appUpdateReleaseNotes li { position: relative; padding-left: 36px; }
+#appUpdateReleaseNotes li::before {
+  position: absolute; left: 0; top: 1px; content: counter(list-item, decimal-leading-zero);
+  min-width: 25px; text-align: center; font: 500 11.5px/21px var(--mono);
+  border-radius: 6px; color: var(--txt-dim); background: var(--panel-2);
+}
+#appUpdateReleaseNotes strong { display: block; font-weight: 600; color: var(--txt); }
+#appUpdateReleaseNotes li:has(strong) { color: var(--txt-dim); }
+#appUpdateReleaseNotes > * + *, #appUpdateReleaseNotes li + li { margin-top: 12px; }
+#appUpdateHint, #appUpdateError { margin: 16px var(--update-pad) 0; font-size: 12px; line-height: 1.6; }
+#appUpdateHint { display: flex; align-items: flex-start; gap: 6px; color: var(--txt-dim); }
+#appUpdateHint .ic { margin-top: 2px; }
+#appUpdateError { color: var(--err); margin-top: 6px; max-height: 4.8em; overflow-y: auto; user-select: text; }
 #appUpdateError:empty { display: none; }
-.app-update-dialog footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 20px; }
-.app-update-dialog footer .mini-btn { font-size: 13px; min-height: 36px; padding: 7px 16px; border-radius: 8px; }
+.app-update-dialog footer {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin-top: 16px; padding: 14px var(--update-pad); border-top: 1px solid var(--hair);
+}
+.app-update-dialog footer .mini-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  font-size: 13px; min-height: 36px; padding: 7px 14px; border-radius: 8px;
+}
+#appUpdateSkip { margin-right: auto; margin-left: -8px; padding-inline: 8px; border-color: transparent; }
+#appUpdateSkip:hover { background: var(--panel-2); }
+#appUpdateInstall { font-weight: 600; }
 .app-update-dialog button:disabled { opacity: .55; cursor: default; }
-.app-update-dialog :focus-visible { outline: 2px solid var(--txt-dim); outline-offset: 2px; }
+.app-update-dialog :focus-visible { outline: 2px solid var(--txt-dim); outline-offset: 1px; }
+#appUpdateReleaseNotes:focus-visible { outline-offset: -2px; }
+@media (max-width: 480px), (max-height: 480px) {
+  .app-update-dialog header { padding-block: 13px; gap: 9px; }
+  .app-update-dialog header img { width: 38px; height: 38px; }
+  .app-update-dialog .update-orbit { display: none; }
+  .app-update-dialog h2 { font-size: 17px; }
+  .app-update-dialog h3 { margin-block: 12px 7px; }
+  #appUpdateHint { margin-top: 10px; }
+  .app-update-dialog footer { padding-block: 10px; margin-top: 10px; }
+}
 @media (max-width: 420px) {
-  .app-update-dialog header { gap: 8px; }
-  .app-update-dialog h2 { font-size: 15px; }
-  .app-update-dialog footer .mini-btn { flex: 1 1 100px; padding-inline: 8px; }
+  .app-update-dialog footer { gap: 5px; }
+  .app-update-dialog footer .mini-btn { padding-inline: 9px; gap: 4px; }
 }
 .model-dot {
   width: 8px; height: 8px; border-radius: 50%; flex: none;
@@ -3911,11 +3969,23 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
   font-weight: 600;
 }
 .server-conversation-empty { padding: 8px; font-size: 10px; color: var(--txt-faint); }
-.server-group-menu { position: relative; }
-.server-group-menu summary { cursor: pointer; list-style: none; width: 25px; text-align: center; color: var(--txt-dim); }
-.server-group-menu > div { position: absolute; top: 24px; right: 0; z-index: 10; padding: 5px; width: 110px; background: var(--panel); border: 1px solid var(--hair); border-radius: 8px; box-shadow: 0 6px 18px #0002; }
+.server-group-menu summary { cursor: pointer; list-style: none; width: 25px; text-align: center; color: var(--txt-dim); display: grid; place-items: center; height: 25px; border-radius: 5px; }
+.server-group-menu summary:hover, .server-group-menu[open] summary { background: var(--hair); }
+/* All three lists share one open details group. Anchor its top-layer panel to
+   the trigger so the list's scrollport never clips or expands for the menu. */
+.server-group-menu[open] summary { anchor-name: --sidebar-actions; }
+.server-group-menu:not([open]) > div { display: none; }
+.server-group-menu > div {
+  position: fixed; position-anchor: --sidebar-actions; inset: auto; margin: 0;
+  right: anchor(right); top: calc(anchor(bottom) + 4px);
+  width: 126px; padding: 5px; overflow-y: auto; overscroll-behavior: contain;
+  color: var(--txt); background: var(--panel); border: 1px solid var(--hair);
+  border-radius: 8px; box-shadow: 0 6px 18px #0002;
+}
+.server-group-menu > div.above { top: auto; bottom: calc(anchor(top) + 4px); }
 .server-group-menu > div button { display: block; width: 100%; height: auto; padding: 7px; text-align: left; font-size: 11px; }
 .server-group-menu > div button:hover { background: var(--bg1); }
+.server-group-menu > div .server-group-remove { color: var(--err); }
 .server-group.connected .server-group-toggle .ic { color: var(--ok); }
 .server-group.connected .server-group-toggle::after {
   content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
@@ -3925,7 +3995,6 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .project-group.missing .project-toggle { color: var(--txt-dim); }
 .project-group.missing .project-new:disabled { opacity: .35; cursor: not-allowed; }
 .proj-missing-row { display: flex; align-items: center; margin: -1px 6px 4px 36px; }
-#serverPorts { min-height: 0; overflow-y: auto; padding: 0 14px 12px 2px; }
 #sideFilesTitle { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .port-meta { font-size: 10px; color: var(--txt-faint); padding: 0 0 8px; }
 .port-row { padding: 9px 10px; margin-bottom: 5px; border-radius: 9px; background: var(--panel-2); }
@@ -3933,13 +4002,6 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .port-row b { font-size: 13px; font-variant-numeric: tabular-nums; }
 .port-row span { font-size: 9px; color: var(--txt-dim); }
 .port-row small { display: block; margin-top: 5px; font-size: 10px; color: var(--txt-dim); overflow-wrap: anywhere; }
-/* Closed menus must not overlay adjacent server rows. */
-.server-group-menu:not([open]) > div { display: none; }
-.server-group-menu[open] { z-index: 40; }
-.server-group-menu summary { display: grid; place-items: center; height: 25px; border-radius: 5px; }
-.server-group-menu summary:hover, .server-group-menu[open] summary { background: var(--hair); }
-.server-group-menu > div { min-width: 126px; top: 29px; }
-.server-group-menu > div .server-group-remove { color: var(--err); }
 .server-group-toggle[draggable="true"] { cursor: grab; }
 .server-group-toggle[draggable="true"]:active { cursor: grabbing; }
 .server-group.dragging { opacity: .4; }

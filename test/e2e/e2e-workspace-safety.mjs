@@ -38,7 +38,14 @@ const until = (expression, label) => waitUntil(() => ui(expression), label);
 const idle = "document.querySelector('#conversationWaiting').hidden && !document.querySelector('#btnSend').disabled";
 const hasOriginal = "document.querySelector('#messages').textContent.includes('项目 A 的历史')";
 const draft = "({text:document.querySelector('#input').value, files:[...document.querySelectorAll('#attachRow .attach-chip')].map(n=>n.title).filter(Boolean), images:document.querySelectorAll('#attachRow img').length})";
-const select = name => ui(`[...document.querySelectorAll('#projList .project-toggle')].find(n=>n.textContent.includes('${name}')).click()`);
+const group = name => `[...document.querySelectorAll('#projList .project-group')].find(g=>g.querySelector('.project-toggle span').textContent===${JSON.stringify(name)})`;
+const session = () => ui("window.halo.getState().then(r=>r.data.sessionId)");
+async function toggleFolder(name, expanded) {
+  await ui(`(()=>{const button=${group(name)}.querySelector('.project-toggle');button.scrollIntoView({block:'nearest'});button.click()})()`);
+  await until(`(()=>{const g=${group(name)}, list=g.querySelector('.project-conversations');
+    return g.querySelector('.project-toggle').getAttribute('aria-expanded')==='${expanded}' &&
+      list.hidden===${!expanded} && !list.getAnimations().length})()`, 'Folder state did not update for '+name);
+}
 const shot = async name => {
   const snap = await app.send('Page.captureScreenshot', {format:'png'});
   fs.writeFileSync(path.join(fixture, name + '.png'), Buffer.from(snap.result.data, 'base64'));
@@ -78,18 +85,31 @@ try {
     document.querySelector('#input').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:dt}))})()`);
   await until("document.querySelectorAll('#attachRow .attach-chip').length===2", 'Drop failed');
   const original = await ui(draft);
-  const sourceSession = await ui("window.halo.getState().then(r=>r.data.sessionId)");
+  const sourceSession = await session();
   assert.deepEqual(original, {text:'draft-A', files:[file], images:1});
   // Simulate a removable drive disappearing after the project list has loaded.
   fs.rmdirSync(missing);
-  await select('Unavailable');
+  await toggleFolder('Unavailable', false);
+  assert.equal(await ui("document.querySelector('#toasts').textContent.includes('不存在')"), false, 'Folding must not attempt a switch');
+  // Explicitly enter the unavailable workspace through the top switcher.
+  await ui(`document.querySelector('#chatWorkspace').click();
+    [...document.querySelectorAll('.chat-ws-target')].find(n=>n.querySelector('.chat-ws-target-name').textContent==='Unavailable').click()`);
+  await press('Enter',13);
   await until("document.querySelector('#toasts').textContent.includes('不存在')", 'Missing folder did not fail');
   assert.ok(await ui(hasOriginal), 'A failed switch must leave the old history intact');
   assert.deepEqual(await ui(draft), original);
   await shot('unavailable-preserved');
   await ui("document.querySelector('#toasts').replaceChildren()");
-  await select('Project-B');
-  await until(`${idle} && document.querySelector('#messages').textContent.includes('会话编号')`, 'Project B not selected');
+  for (const expanded of [false, true]) {
+    await toggleFolder('Project-B', expanded);
+    assert.equal(await session(), sourceSession);
+    assert.ok(await ui(`${hasOriginal} && ${idle}`), 'Folding must leave the active conversation in place');
+    assert.deepEqual(await ui(draft), original);
+  }
+  const chosen = await ui(`(()=>{const row=${group('Project-B')}.querySelectorAll('.project-conversation-name')[1];
+    row.scrollIntoView({block:'nearest'});row.click();return row.dataset.conversationFile})()`);
+  await until(`window.halo.getState().then(r=>r.data.sessionFile===${JSON.stringify(chosen)} && ${idle} &&
+    document.querySelector('#messages').textContent.includes('会话编号'))`, 'Specific Project B conversation not selected');
   assert.deepEqual(await ui(draft), {text:'',files:[],images:0});
   const stale = await ui(`Promise.all(['prompt','followUp','steer'].map(method=>window.halo[method]('stale submission',{},${JSON.stringify(sourceSession)}))
     .concat(window.halo.abort(${JSON.stringify(sourceSession)}),window.halo.compact(undefined,${JSON.stringify(sourceSession)})))`);
@@ -143,7 +163,7 @@ try {
   await shot('history-search');
   await ui("document.querySelector('.chat-session-item').click()");
   await until(`window.halo.getState().then(r=>r.data.sessionFile===${JSON.stringify(last)} && ${idle})`, 'Hidden conversation could not be opened');
-  await select('Project-A');
+  await ui(`${group('Project-A')}.querySelector('.project-conversation-name').click()`);
   await until(`${idle} && ${hasOriginal}`, 'Project A not selected');
   assert.deepEqual(await ui(draft), original);
   await shot('restored-A');
@@ -204,7 +224,6 @@ try {
     input.value = ${JSON.stringify(text)};
     input.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
-  const session = () => ui("window.halo.getState().then(r=>r.data.sessionId)");
   const retainedSession = await session();
   const savedDraft = await ui(draft);
   const history = await ui("document.querySelector('#messages').textContent");

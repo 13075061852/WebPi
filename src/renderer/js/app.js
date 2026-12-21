@@ -194,6 +194,11 @@ document.addEventListener("DOMContentLoaded", () => {
   initServerUI();
   gitRepositoriesUI = initGitRepositories({ api: window.halo, context: () => S.state, modalMotion,
     onOpenProject: openGitProject,
+    onRemoveLocal: async target => {
+      if (S.switchingSession) throw Error('正在切换会话，请稍后重试');
+      if (fileEditor.hasUnsavedIn(target.expectedPath)) throw Error('此仓库有文件尚未保存，请先保存再移除');
+      await removeWorkspaceItem(() => window.halo.gitRepositoryRemoveLocal(target), null, true);
+    },
     renderLocalProjects: (container, repositories, onManage, actions = {}) => {
       const projects = repositories.map(repository => ({
         cwd: repository.localPath, sessions: [],
@@ -3809,7 +3814,7 @@ async function openGitProject(cwd) {
 }
 
 /* ---- 项目：一个项目 = 一个文件夹，各自记住上一个对话 ---- */
-function addConversationFold(toggle, children, collapsed, key, name, onChange = () => {}, toggleWithName = true) {
+function addConversationFold(toggle, children, collapsed, key, name, onChange = () => {}) {
   const fold = document.createElement('button');
   fold.className = 'conversation-fold';
   fold.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>';
@@ -3851,7 +3856,7 @@ function addConversationFold(toggle, children, collapsed, key, name, onChange = 
     animation.onfinish = finish;
   };
   fold.addEventListener('click', toggleExpanded);
-  if (toggleWithName) toggle.addEventListener('click', toggleExpanded);
+  toggle.addEventListener('click', toggleExpanded);
   toggle.before(fold);
   return sync;
 }
@@ -3891,7 +3896,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
   }
   for (const p of list) {
     const group = document.createElement("div"); group.className = "project-group server-group" + (p.active ? " current" : "") + (p.missing ? " missing" : "");
-    group.innerHTML = '<div class="project-group-head server-group-head"><button class="project-toggle server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="项目操作">···</summary><div><button class="project-remove server-group-remove" title="移除项目（不删除文件）">移除项目</button></div></details><button class="project-new server-group-new" title="新建对话"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg></button></div><div class="project-conversations server-conversations"></div>';
+    group.innerHTML = '<div class="project-group-head server-group-head"><button class="project-toggle server-group-toggle"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg><span></span></button><details class="server-group-menu" name="server-actions"><summary title="项目操作">···</summary><div popover="manual"><button class="project-remove server-group-remove" title="移除项目（不删除文件）">移除项目</button></div></details><button class="project-new server-group-new" title="新建对话"><svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/><path d="M17.5 3.5a2 2 0 0 1 2.83 2.83L12.2 14.5l-3.2.8.8-3.2Z"/></svg></button></div><div class="project-conversations server-conversations"></div>';
     $(".project-toggle span", group).textContent = p.name;
     const toggle = $(".project-toggle", group), children = $(".project-conversations", group);
     toggle.title = p.cwd;
@@ -3900,8 +3905,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
     if (p.repository) {
       group.dataset.repository = p.repository.fullName;
       group.dataset.account = p.repository.account || '';
-      toggle.title = p.repository.fullName + '\n' + p.cwd;
-      toggle.addEventListener('click', () => void openGitProject(p.cwd).catch(error => toast(error.message, 'err')));
+      toggle.title = [p.name, p.repository.fullName, p.cwd].join('\n');
       const badges = document.createElement('button');
       badges.type = 'button';
       badges.className = 'git-local-badges';
@@ -3909,7 +3913,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       badges.hidden = true;
       renderGitStatusBadges(badges, getStatus?.(p.repository));
       badges.addEventListener('click', event => { event.stopPropagation(); closeServerMenus(); onManage?.(p.repository); });
-      $('.project-group-head', group).after(badges);
+      toggle.after(badges);
       const manage = $(".project-remove", group);
       manage.classList.remove('project-remove', 'server-group-remove'); manage.classList.add('git-repository-manage');
       manage.textContent = '仓库操作'; manage.title = '同步或推送仓库';
@@ -3929,7 +3933,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       }
       if (onRemove) {
         const removeBtn = document.createElement('button');
-        removeBtn.className = 'git-repository-remove server-group-remove'; removeBtn.textContent = '移除仓库'; removeBtn.title = '从列表移除仓库（不删除本地文件）';
+        removeBtn.className = 'git-repository-remove server-group-remove'; removeBtn.textContent = '移除仓库…'; removeBtn.title = '移除仓库并将本地文件夹移到回收站';
         removeBtn.addEventListener('click', () => { closeServerMenus(); onRemove(p.repository); });
         menuList.append(removeBtn);
       }
@@ -3946,10 +3950,6 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
         missingRow.append(pill);
         $('.project-group-head', group).after(missingRow);
       }
-      toggle.addEventListener('click', () => {
-        if (p.missing) { toast('项目目录不存在，可能已被移动或删除', 'err'); return; }
-        if (!S.switchingSession && (S.state?.serverId || normPath(S.state?.cwd) !== normPath(p.cwd))) void switchProject(p.cwd);
-      });
       toggle.draggable = true;
       toggle.addEventListener('dragstart', e => {
         draggedProjectCwd = normPath(p.cwd); closeServerMenus();
@@ -4039,14 +4039,16 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
     box.appendChild(group);
   }
 }
-async function removeWorkspaceItem(remove, serverId = null) {
+async function removeWorkspaceItem(remove, serverId = null, reportInDialog = false) {
   if (S.switchingSession) return;
   closeServerMenus();
   const seq = ++S.sessionSwitchSeq;
   S.switchingSession = true;
   setConversationWaiting(true);
+  let removed = false;
   try {
     const r = await remove();
+    removed = r?.ok;
     if (seq !== S.sessionSwitchSeq) return;
     if (!r?.ok) throw Error(r?.error || "移除失败");
     if (serverId && browsingServerId === serverId) browsingServerId = null;
@@ -4058,6 +4060,7 @@ async function removeWorkspaceItem(remove, serverId = null) {
     await Promise.all([loadTree(true), loadSessions(), loadResources(), loadProjects(), refreshServers()]);
     saveWorkspace();
   } catch (e) {
+    if (reportInDialog && !removed) throw e;
     if (seq === S.sessionSwitchSeq) toast(e?.message || "移除失败", "err");
   } finally {
     if (seq === S.sessionSwitchSeq) finishSessionSwitch();

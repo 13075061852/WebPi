@@ -17,11 +17,12 @@ type GitHubStatus = { available: boolean; accounts: string[]; selectedAccount: s
 type CloudflareStatus = { authorized: boolean; email: string; accounts: { id: string; name: string }[] };
 
 type GitTarget = { account: string; fullName: string };
+type GitRemoval = GitTarget & { expectedPath: string; expectedId: string };
 type GitRepository = {
   fullName: string; name: string; description: string; localPath: string; defaultBranch: string;
   private: boolean; archived: boolean; canPush?: boolean; account?: string; displayName?: string;
 };
-type LocalRepository = GitRepository & GitTarget;
+type LocalRepository = GitRepository & GitTarget & { folderId: string };
 type GitSummary = GitTarget & {
   localPath: string; branch: string; detached: boolean; ahead: number; behind: number; dirty: boolean;
   hasRepository: boolean; hasCommits: boolean; hasUpstream: boolean; conflicts: number;
@@ -42,7 +43,7 @@ interface RepositoryApi {
     statuses: Record<string, GitSummary & { filesCount: number }>;
   }>;
   gitRepositoryRenameLocal(input: GitTarget & { name: string }): PanelReply<{ displayName: string }>;
-  gitRepositoryRemoveLocal(input: GitTarget): PanelReply<{ removed: boolean; localPath: string }>;
+  gitRepositoryRemoveLocal(input: GitRemoval): PanelReply<{ removed: boolean; localPath: string; switched: boolean; state: AppState }>;
   gitRepositoryOpenFolder(input: GitTarget): PanelReply<boolean>;
   gitRepositoryStatus(input: GitTarget): PanelReply<GitStatus>;
   gitRepositoryRefreshStatus(input: GitTarget): PanelReply<GitStatus>;
@@ -75,6 +76,7 @@ type RepositoryPanelOptions = {
   modalMotion?: Pick<ReturnType<typeof import('./modal-motion.mjs').createModalMotion>, 'open' | 'close'>;
   onOpenProject?: (cwd: string) => void | Promise<void>;
   onClone?: (cwd: string) => void | Promise<void>;
+  onRemoveLocal?: (target: GitRemoval) => Promise<void>;
   onChanged?: (cwd: string) => void | Promise<void>;
   renderLocalProjects?: (container: HTMLElement, repositories: LocalRepository[], onManage: RepositoryAction, actions: {
     getStatus?: (repo: LocalRepository) => (GitSummary & { filesCount: number }) | null;

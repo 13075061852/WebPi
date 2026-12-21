@@ -89,5 +89,9 @@ export function createFileEditor({ api, body, status, notify }) {
     }
   });
   update();
-  return { select, detach, open, hasDraft: path => drafts.has(key(path)), draftContent: path => drafts.get(key(path))?.content };
+  function hasUnsavedIn(directory) {
+    const prefix = key(directory).replace(/\/$/, '').toLowerCase() + '/';
+    return [...drafts].some(([file, draft]) => file.toLowerCase().startsWith(prefix) && (dirty(draft) || draft.saving));
+  }
+  return { select, detach, open, hasUnsavedIn, hasDraft: path => drafts.has(key(path)), draftContent: path => drafts.get(key(path))?.content };
 }

@@ -77,6 +77,8 @@ try {
   } finally { bridge.serverTargets.delete(sc.sessionId); }
   assert.equal(bridge.isProjectBusy(c), true, 'Removing the remote marker restores the active local guard');
   await assert.rejects(bridge.removeProject(a), /任务进行中/, 'Active background project cannot be removed while busy');
+  const forbidden = { removeFiles: async () => assert.fail('Must not recycle a busy or shared folder') };
+  await assert.rejects(bridge.removeProject(a, forbidden), /任务进行中/);
   await bridge.openSession(sa.sessionFile);
   assert.equal(bridge.session, sa, 'The original running runtime remains available');
 
@@ -117,6 +119,21 @@ try {
   assert.equal((await bridge.projectsList()).length, 0);
   assert.equal(bridge.cwd, path.join(fixture.dir, 'workspace').replaceAll('\\', '/'));
   for (const dir of [a, b, c]) assert.ok(fs.existsSync(dir), 'Removing a project must preserve its files');
+  const child = path.join(b, 'child');
+  fs.mkdirSync(child);
+  await bridge.addProject(child);
+  await bridge.addProject(b);
+  await bridge.addProject(a);
+  await assert.rejects(bridge.removeProject(b, forbidden), /其他项目/);
+  await bridge.removeProject(child);
+  const active = bridge.session;
+  const recycle = cwd => bridge.removeProject(cwd, { removeFiles: () => fs.promises.rename(cwd, cwd + '-recycled') });
+  assert.equal((await recycle(b)).switched, false);
+  assert.equal(bridge.session, active, 'Recycling a background project keeps the active session');
+  assert.equal((await recycle(a)).switched, true);
+  assert.equal(bridge.cwd, path.join(fixture.dir, 'workspace').replaceAll('\\', '/'));
+  assert.equal((await bridge.projectsList()).length, 0);
+  assert.ok(fs.existsSync(sa.sessionFile), 'Recycling a checkout preserves independent conversation files');
   console.log('PASS folder selection, two background tasks, canonical busy guards, remote exclusion, cancellation, startup ordering and workspace recovery');
 } finally {
   releases.forEach(release => release());

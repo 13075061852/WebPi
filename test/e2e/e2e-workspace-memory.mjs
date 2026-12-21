@@ -34,8 +34,44 @@ const norm = s => String(s || '').replaceAll('\\', '/').toLowerCase();
 let app;
 let projectName = 'project-a';
 let repositoryName = 'project-b';
+async function clickElement(expression) {
+  const point = await app.evaluate(`(()=>{const el=${expression};
+    const r=el.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+    return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+  })()`);
+  assert.ok(point, 'Visible click target: ' + expression);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await app.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+}
+async function checkFolder(list, currentFile) {
+  const heading = `document.querySelector('${list} .project-toggle')`;
+  const before = await app.evaluate('window.halo.getState().then(r=>r.data)');
+  assert.equal(norm(before.sessionFile), norm(currentFile));
+  await waitUntil(() => app.evaluate(`!document.querySelector('.side-section.active').getAnimations().length && !document.querySelector('.modal.show')`), 'Sidebar ready');
+  await app.evaluate("document.querySelector('#input').focus()");
+  await app.send('Input.insertText', { text: '保留这条草稿' });
+  for (const expanded of [false, true]) {
+    if (!expanded) await clickElement(heading + ".querySelector('span')");
+    else {
+      await app.evaluate(heading + '.focus()');
+      for (const type of ['keyDown', 'keyUp']) await app.send('Input.dispatchKeyEvent', {
+        type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}),
+      });
+    }
+    await waitUntil(() => app.evaluate(`${heading}.getAttribute('aria-expanded')==='${expanded}' &&
+      document.querySelector('${list} .project-conversations').hidden===${!expanded} &&
+      !document.querySelector('${list} .project-conversations').getAnimations().length`), 'Folder toggle ' + list + ' expanded=' + expanded);
+    const after = await app.evaluate('window.halo.getState().then(r=>r.data)');
+    assert.equal(after.cwd, before.cwd);
+    assert.equal(after.sessionFile, before.sessionFile);
+    assert.equal(await app.evaluate("document.querySelector('#input').value"), '保留这条草稿');
+  }
+}
 try {
   app = await launchElectronApp({ fixture, profile, env });
+  await app.send('Page.bringToFront');
+  await app.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 1, mobile: false });
   await app.evaluate("document.querySelector('.nav-item[data-tab=git]').click()");
   await waitUntil(() => app.evaluate(`!![...document.querySelectorAll('.project-conversation-name')].find(n=>n.dataset.conversationFile===${JSON.stringify(fileB)})`), 'Conversation list incomplete');
   async function assertSeparated() {
@@ -62,11 +98,16 @@ try {
   assert.equal(localRepository.fullName, 'fixture/project-b');
   assert.equal(localRepository.name, 'project-b');
   assert.equal(norm(localRepository.localPath), norm(b));
-  await app.evaluate("document.querySelector('#gitRepositoryList .project-toggle').click()");
-  await waitUntil(() => app.evaluate(`window.halo.getState().then(r=>r.data.cwd.replaceAll('\\\\','/').toLowerCase()===${JSON.stringify(norm(b))})`), 'Repository did not open');
+  await checkFolder('#gitRepositoryList', fileA);
   await assertSeparated();
-  await app.evaluate(`[...document.querySelectorAll('.project-conversation-name')].find(n=>n.dataset.conversationFile===${JSON.stringify(fileB)}).click()`);
+  await clickElement(`[...document.querySelectorAll('#gitRepositoryList .project-conversation-name')].find(n=>n.dataset.conversationFile===${JSON.stringify(fileB)})`);
   await waitUntil(() => app.evaluate(`document.querySelector('#messages').textContent.includes('项目 B 先前选择的对话')`), 'Selected conversation did not render');
+  assert.equal(norm(await app.evaluate('window.halo.getState().then(r=>r.data.cwd)')), norm(b));
+  await app.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false });
+  await app.evaluate("document.querySelector('.nav-item[data-tab=chat]').click()");
+  await checkFolder('#projList', fileB);
+  const folded = await app.send('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(fixture, 'project-browsing.png'), Buffer.from(folded.result.data, 'base64'));
   await app.evaluate("document.querySelector('.nav-item[data-tab=git]').click()");
   const beforeClose = await app.evaluate("JSON.parse(localStorage.getItem('halo-workspace'))");
   assert.equal(norm(beforeClose.session), norm(fileB), JSON.stringify(beforeClose));

@@ -36,7 +36,6 @@ fs.writeFileSync(path.join(profile, 'halo-settings.json'), JSON.stringify({
 const app = await launchElectronApp({ fixture, profile, env });
 const ui = app.evaluate;
 const until = (expression, label) => waitUntil(() => ui(expression), label);
-const select = name => ui(`[...document.querySelectorAll('#projList .project-toggle')].find(n=>n.textContent.includes('${name}')).click()`);
 const shot = async name => {
   const snap = await app.send('Page.captureScreenshot', {format:'png'});
   fs.writeFileSync(path.join(fixture, name + '.png'), Buffer.from(snap.result.data, 'base64'));
@@ -127,8 +126,14 @@ try {
   await until('!!'+row('external.txt'),'watch');
   fs.writeFileSync(path.join(a,'.new-hidden'),'hidden');
   await until('!!'+row('.new-hidden'),'hidden watch');
-  await select('Project-B');
+  // Project B is empty. Folding it in the drawer must leave A's tree and attachment alone.
+  const other = `[...document.querySelectorAll('#projList .project-group')].find(g=>g.querySelector('.project-toggle span').textContent==='Project-B')`;
+  await ui(`${other}.querySelector('.project-toggle').click()`);
+  await until(`${other}.querySelector('.project-conversations').hidden`, 'Empty project did not fold');
+  assert.ok(await ui(`!!${row('external.txt')} && !${row('other.md')} && !!document.querySelector('#attachRow .attach-chip')`));
+  await ui(`${other}.querySelector('.project-new').click()`);
   await until('!!'+row('other.md'),'switch');
+  await until(`${other}.querySelector('.project-toggle').getAttribute('aria-expanded')==='true'`, 'New chat did not expand its project');
   assert.ok(await ui('!'+row('README.md')));
   assert.equal(await ui("document.querySelectorAll('#wsTree .fname').length"),200);
   await ui(more+'.click()');
