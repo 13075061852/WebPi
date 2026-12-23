@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import sharp from 'sharp';
 import { createDesktopControl, desktopControlTool } from '../src/main/desktop-control.mjs';
+import { createDesktopAppOpener } from '../src/main/desktop-app.mjs';
 import { createDesktopPointer, pointerActions } from '../src/main/desktop-pointer.mjs';
+import { desktopActivity } from '../src/shared/desktop-activity.mjs';
 
 const editor = { hwnd: 1001, title: 'Notepad - secret.txt', processName: 'notepad', processId: process.pid + 1,
   className: 'Notepad', width: 800, height: 600, isForeground: true };
@@ -39,7 +41,7 @@ function virtualPointer(state) {
 function fixture(capture) {
   const calls = [];
   const state = {
-    session: 'S1', foreground: editor.hwnd, focus: 21, rect, marked: null, covered: false,
+    session: 'S1', foreground: editor.hwnd, focus: 21, rect, marked: null, covered: false, starts: [],
     cursor: { x: -885, y: 52 }, keys: new Set(), events: [], frames: [], destination,
     list: [
       { ...editor, hwnd: 1003, processId: process.pid },
@@ -49,6 +51,11 @@ function fixture(capture) {
   };
   const desktop = createDesktopControl({
     platform: 'win32', getSessionId: () => state.session,
+    now: () => state.time ?? performance.now(),
+    openApp: createDesktopAppOpener({
+      getSystemDirectory: () => 'C:\\Windows\\System32',
+      start: async (exe, args) => { state.starts.push({ exe, args }); state.list = [editor]; },
+    }),
     createPointer: () => virtualPointer(state),
     ...(capture ? { createCapture: () => bounds => capture(bounds, state) } : {}),
     createKeyboard: () => async ({ args, hwnd, signal, validate }) => {
@@ -61,14 +68,26 @@ function fixture(capture) {
     },
     createWindow: () => ({
       focus: () => state.focus,
+      inputStamp: () => state.stamp ?? 1234,
+      activate: ({ hwnd }, stamp, launched) => {
+        assert.equal(stamp, 1234);
+        (state.activations ??= []).push({ hwnd, launched });
+        if (state.activate) state.activate(hwnd);
+        else state.foreground = hwnd;
+      },
       title: hwnd => state.list.find(win => win.hwnd === hwnd)?.title,
       read: win => win.hwnd === state.gone ? null : {
         isForeground: win.hwnd === state.foreground, rect: win.hwnd === second.hwnd ? state.destination : state.rect,
-        frame: visible, hidden: state.hidden,
+        frame: visible, hidden: state.hidden || win.hwnd === state.cloaked || win.hwnd === state.minimized,
+        minimized: win.hwnd === state.minimized,
       },
       placement: (win, args, signal) => state.place(win, args, signal),
-      show: (hwnd, frame) => { state.marked = { hwnd, frame }; },
-      hide: () => { state.marked = null; },
+      show: (hwnd, frame, status) => { state.marked = { hwnd, frame }; state.status = status; },
+      hide: () => { state.marked = state.status = null; },
+      suspendStatus: area => {
+        state.suspended = area;
+        return () => { state.suspended = null; };
+      },
       hit: (hwnd, x, y) => { state.hit = { hwnd, x, y }; return !state.covered && state.blocked !== hwnd; },
     }),
     run: async (args, signal) => {
@@ -77,7 +96,6 @@ function fixture(capture) {
       switch (args[0]) {
         case 'list-windows': return state.list;
         case 'inspect': return state.inspect ? state.inspect(signal, hwnd, args) : { windows: [{ hwnd, elements: [] }] };
-        case 'focus': state.foreground = hwnd; return {};
         case 'screenshot': {
           state.output = args.at(-1);
           const bounds = hwnd === second.hwnd ? state.destination : state.rect;
@@ -90,7 +108,8 @@ function fixture(capture) {
       }
     },
   });
-  const request = (action, options, signal) => desktop.control(state.session, { action, hwnd: editor.hwnd, ...options }, signal);
+  const request = (action, options, signal) => desktop.control(state.session,
+    { action, ...(action === 'open' ? {} : { hwnd: editor.hwnd }), ...options }, signal);
   async function call(action, options, signal) {
     const reply = await request(action, options, signal);
     return JSON.parse(reply.content[0].text);
@@ -116,19 +135,32 @@ function fixture(capture) {
   assert.equal(state.marked.hwnd, 1002);
   await call('focus', { hwnd: 1002 });
   assert.deepEqual(calls, [['list-windows'], ['inspect', '-w', '1001', '--depth', '5'],
-    ['inspect', '-w', '1002', '--depth', '5'], ['focus', '-w', '1002']]);
+    ['inspect', '-w', '1002', '--depth', '5']]);
+  assert.deepEqual(state.activations, [{ hwnd: 1002, launched: undefined }]);
   state.gone = 1002;
   await assert.rejects(call('inspect', { hwnd: 1002 }), /重新 list/);
   assert.equal(state.marked, null);
   state.gone = null;
   await assert.rejects(call('inspect', { hwnd: 1002 }), /list/);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   state.list = [...Array.from({ length: 65 }, (_, i) => ({ ...second, hwnd: i + 2000 })),
     { ...second, hwnd: 1200, className: 'Progman', processName: 'explorer' }, editor];
   const listed = await call('list');
   assert.equal(listed[0].hwnd, editor.hwnd);
   assert.deepEqual(listed[1], { hwnd: 1200, desktop: true, processName: 'explorer', isForeground: false });
   await assert.rejects(call('inspect', { hwnd: 2064 }), /list/);
+  desktop.revoke();
+}
+
+// Hidden shell windows and destroyed handles must not displace restorable apps.
+{
+  const { call, state, desktop } = fixture();
+  state.list.push({ ...second, hwnd: 1010 }, { ...second, hwnd: 1011 });
+  state.cloaked = 1010;
+  state.gone = 1011;
+  state.minimized = second.hwnd;
+  assert.deepEqual((await call('list')).map(win => win.hwnd), [editor.hwnd, second.hwnd]);
+  await assert.rejects(call('focus', { hwnd: state.cloaked }), /list/);
   desktop.revoke();
 }
 
@@ -258,6 +290,170 @@ const firstClick = { action: 'click', x: 32, y: 27 };
 const nextClick = { action: 'click', x: 122, y: 88 };
 const clickSteps = [firstClick, nextClick];
 
+// The very first tool call can find the foreground editor and provide a usable
+// frame. Neither arbitrary launch targets nor preselected crops are accepted.
+{
+  const { call, request, state, calls, desktop } = fixture(virtualCapture);
+  const properties = desktopControlTool(() => {}).parameters.properties;
+  assert.ok(properties.action.enum.includes('open'));
+  assert.deepEqual(properties.app.enum, ['paint', 'notepad', 'calculator']);
+  assert.equal(properties.activity.type, 'string');
+  assert.equal(properties.steps.items.properties.activity.type, 'string');
+  for (const options of [{}, { app: 'cmd' }, { app: 'C:\\somewhere\\notepad.exe' }, { app: 'notepad', region },
+    { app: 'notepad', hwnd: editor.hwnd }, { app: 'notepad', args: ['file.txt'] }]) {
+    await assert.rejects(call('open', options), /open|应用/);
+  }
+  assert.deepEqual(calls, []);
+  let suspended;
+  state.duringCapture = () => { suspended = state.suspended; };
+  const first = await request('open', { app: 'notepad', activity: '查看记事本' });
+  const opened = details(first);
+  assert.equal(opened.hwnd, editor.hwnd);
+  assert.equal(opened.app, 'notepad');
+  assert.equal(opened.launched, false);
+  assert.ok(opened.focused && opened.observed && opened.clickable);
+  assert.ok(!first.content[0].text.includes(editor.title));
+  await checkImage(first, 0);
+  assert.deepEqual(state.starts, []);
+  assert.deepEqual(calls, [['list-windows']]);
+  assert.deepEqual(suspended, rect);
+  assert.equal(state.suspended, null);
+  assert.equal(state.status.label, '查看记事本');
+  await call('click', firstClick);
+  assert.deepEqual(state.events, [2, 4]);
+  await assert.rejects(call('focus', { hwnd: second.hwnd }), /list/);
+  desktop.revoke();
+}
+
+// Never use the host launcher. Its injected stand-in simulates an editor
+// becoming visible after start. A repeated request must reuse that window.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  state.list = [];
+  assert.equal((await call('open', { app: 'notepad' })).launched, true);
+  assert.equal((await call('open', { app: 'notepad' })).launched, false);
+  assert.deepEqual(state.starts, [{ exe: 'C:\\Windows\\System32\\notepad.exe', args: [] }]);
+  assert.equal(state.status.label, '打开记事本');
+  desktop.revoke();
+}
+
+// A failed restore is a single, non-clickable result, not another launch.
+{
+  const { call, state, calls, desktop } = fixture(virtualCapture);
+  state.foreground = second.hwnd;
+  state.minimized = editor.hwnd;
+  state.list = [{ ...editor, isForeground: false, isMinimized: true }];
+  const attempts = [];
+  state.place = (win, args) => { attempts.push([win.hwnd, args.windowAction]); throw Error('restore failed'); };
+  const reply = await call('open', { app: 'notepad' });
+  assert.equal(reply.hwnd, editor.hwnd);
+  assert.deepEqual([reply.focused, reply.observed, reply.clickable], [false, false, false]);
+  assert.deepEqual(attempts, [[editor.hwnd, 'restore']]);
+  assert.deepEqual(state.starts, []);
+  assert.deepEqual(calls, [['list-windows']]);
+  assert.equal(state.status, null);
+  assert.ok(!state.captures);
+  desktop.revoke();
+}
+
+// Activation can finish asynchronously. Read the live foreground
+// handle instead of resending the command or treating the reply as success.
+{
+  const { call, state, calls, desktop } = fixture(virtualCapture);
+  state.foreground = second.hwnd;
+  state.activate = hwnd => {
+    setTimeout(() => { state.foreground = hwnd; }, 25);
+  };
+  await call('list');
+  const result = await call('focus', { observeAfter: true });
+  assert.ok(result.focused && result.observed && result.clickable);
+  assert.deepEqual(calls, [['list-windows']]);
+  assert.deepEqual(state.activations, [{ hwnd: editor.hwnd, launched: undefined }]);
+  assert.deepEqual(state.captures, [rect]);
+  desktop.revoke();
+}
+
+// A new app may be created in the background, and lose focus again during
+// first paint. Don't take a screenshot of the window that replaced it.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  state.list = [];
+  state.foreground = second.hwnd;
+  state.activate = hwnd => {
+    state.foreground = hwnd;
+    setTimeout(() => { state.foreground = second.hwnd; }, 10);
+  };
+  const reply = await call('open', { app: 'notepad' });
+  assert.deepEqual(state.activations, [{ hwnd: editor.hwnd, launched: true }]);
+  assert.ok(reply.launched && !reply.focused && !reply.clickable && !reply.observed);
+  assert.ok(!state.captures);
+  assert.equal(state.marked, null);
+  desktop.revoke();
+}
+
+// Never hand back a clickable screenshot if the user took over mid-capture.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  state.duringCapture = () => { state.stamp = 1235; };
+  const reply = await call('open', { app: 'notepad' });
+  assert.equal(reply.hwnd, editor.hwnd);
+  assert.ok(!reply.observed && !reply.clickable);
+  assert.match(reply.message, /用户接管/);
+  assert.equal(state.marked, null);
+  await assert.rejects(call('click', firstClick), /截图/);
+  desktop.revoke();
+}
+
+// Let the real refresh timer tick with an injected clock. Waiting between
+// calls should not leave a completed action on screen or trigger extra I/O.
+{
+  const { call, state, calls, desktop } = fixture(virtualCapture);
+  state.time = 0;
+  await call('open', { app: 'notepad' });
+  state.time = 7300;
+  await sleep(150);
+  assert.match(state.status.label, /等待下一步.*7 秒/);
+  const prepare = (sessionId, hwnd, activity, fields = { strokes: [] }) => desktop.observe('pi:event', { sessionId, event: {
+    type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0,
+      partial: { content: [{ name: 'desktop_control', arguments: { action: 'draw', hwnd, activity, ...fields } }] } },
+  } });
+  prepare('S2', editor.hwnd, '另一个会话');
+  prepare('S1', second.hwnd, '另一个窗口');
+  prepare('S1', editor.hwnd, '还没写', {});
+  prepare('S1', editor.hwnd, '私密内容', { action: 'type' });
+  await sleep(150);
+  assert.match(state.status.label, /等待下一步/);
+  prepare('S1', editor.hwnd, '绘制轮廓');
+  await sleep(150);
+  assert.equal(state.status.label, '准备绘制轮廓');
+  prepare('S1', editor.hwnd, '填写王小明', { action: 'batch', steps: [] });
+  await sleep(150);
+  assert.equal(state.status.label, '准备连续操作');
+  assert.deepEqual(calls, [['list-windows']]);
+  await call('type', { text: 'private value', activity: '输入 private value' });
+  assert.equal(state.status.label, '输入文字');
+  desktop.observe('pi:event', { sessionId: 'S1', event: { type: 'agent_settled' } });
+  assert.equal(state.status, null);
+}
+
+// Neither an outer label nor a different step can expose an input value.
+// A safe override is still useful even when the batch caption is rejected.
+{
+  const activity = '填写王小明';
+  const batch = { action: 'batch', activity, steps: [
+    firstClick, { action: 'type', text: '王小明' }, { ...nextClick, activity },
+  ] };
+  assert.equal(desktopActivity(batch), '连续操作');
+  assert.equal(desktopActivity(batch, batch.steps[0]), '点击目标位置');
+  assert.equal(desktopActivity(batch, batch.steps[1]), '输入文字');
+  assert.equal(desktopActivity({ ...batch, activity: '新增联系人' }, batch.steps[2]), '点击目标位置');
+  assert.equal(desktopActivity(batch, { ...firstClick, activity: '选择姓名栏' }), '选择姓名栏');
+  assert.equal(desktopActivity({ action: 'open', app: 'notepad', activity: '打开 C:/Docs/工资表.xlsx' }), '打开记事本');
+  for (const field of ['selector', 'verifyText', 'waitFor']) {
+    assert.equal(desktopActivity({ action: 'click', activity: '点击 NoteInput', [field]: 'noteinput' }), '点击目标位置');
+  }
+}
+
 // Both native and fallback crops must use image-local coordinates, including
 // at the last pixel of the crop on the left monitor.
 await Promise.all([false, true].map(async fallback => {
@@ -294,18 +490,50 @@ await Promise.all([false, true].map(async fallback => {
   desktop.revoke();
 }
 
+// An out-of-crop click cannot be silently translated. The first corrected
+// input can reuse the image. A supplied region requests the follow-up crop.
+{
+  const { call, request, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  const shot = await call('screenshot', { region });
+  assert.match(shot.coordinates, /0–179.*0–119.*117, 46/);
+  await assert.rejects(call('click', { x: region.x + nextClick.x, y: region.y + nextClick.y }),
+    /原图仍可用.*0–179.*0–119.*117, 46/);
+  assert.deepEqual(state.events, []);
+  assert.deepEqual(state.captures, [area]);
+  const next = await request('click', { ...nextClick, region });
+  assert.equal(details(next).observed, true);
+  assert.deepEqual(details(next).region, region);
+  await checkImage(next, 2, region);
+  assert.deepEqual(state.captures, [area, area]);
+  assert.deepEqual(state.cursor, { x: area.x + nextClick.x, y: area.y + nextClick.y });
+  await call('click', firstClick);
+  assert.deepEqual(state.events, [2, 4, 2, 4]);
+  assert.deepEqual(state.cursor, { x: area.x + firstClick.x, y: area.y + firstClick.y });
+  desktop.revoke();
+}
+
 // A batch rechecks the actual target neighborhoods within the observed crop.
 // Only the initial and final observation may include the whole relevant view.
 {
   const { call, state, desktop, calls } = fixture(virtualCapture);
-  const pressed = [];
-  state.beforeMouse = flags => { if (flags === 2 || flags === 0x800) pressed.push({ ...state.cursor }); };
+  const pressed = [], captions = [];
+  state.beforeMouse = flags => {
+    if (flags !== 2 && flags !== 0x800) return;
+    pressed.push({ ...state.cursor });
+    captions.push(state.status);
+  };
   await call('list');
   await call('screenshot', { region });
-  const reply = await call('batch', { steps: [firstClick, { ...nextClick, action: 'scroll', deltaY: 1 }] });
+  const reply = await call('batch', { activity: '查看便笺',
+    steps: [firstClick, { ...nextClick, action: 'scroll', activity: '浏览下一段', deltaY: 1 }] });
   assert.ok(reply.performed && reply.observed);
   assert.equal(reply.completed, 2);
   assert.deepEqual(pressed, clickSteps.map(({ x, y }) => ({ x: area.x + x, y: area.y + y })));
+  assert.deepEqual(captions.map(({ label, point, index, total }) => [label, point, index, total]), [
+    ['查看便笺', pressed[0], 1, 2], ['浏览下一段', pressed[1], 2, 2],
+  ]);
+  assert.deepEqual(state.status, captions[1]);
   assert.deepEqual(state.events, [2, 4, [0x800, -120]]);
   assert.ok(state.captures.some(crop => crop.width < region.width && crop.height < region.height &&
     crop.x + crop.width / 2 === pressed[0].x && crop.y + crop.height / 2 === pressed[0].y));
@@ -549,12 +777,45 @@ await Promise.all(['abort', 'switch'].map(async cause => {
   };
   await assert.rejects(call('batch', { steps: clickSteps }, controller.signal), /停止|切换|abort/i);
   assert.deepEqual(state.events, [2, 4]);
+  assert.equal(state.status, null);
   assert.ok(!state.keys.size && !state.marked);
   await assert.rejects(call('inspect'), /list/);
   desktop.revoke();
 }));
 
 const strokes = ['M 20 20 Q 40 60 60 20', 'E 110 60 20 12'];
+// Planning a drawing can outlast a click's lease. After 73 seconds only a
+// pixel-identical view permits drawing. After two minutes it cannot be reused.
+await Promise.all(['same', 'changed', 'expired', 'click', 'timeout', 'takeover'].map(async scenario => {
+  const { call, state, desktop } = fixture(virtualCapture);
+  state.time = 0;
+  await call('list');
+  await call('screenshot', { region });
+  state.time = scenario === 'expired' ? 120_001 : 73_000;
+  if (scenario === 'changed') state.red = 1;
+  if (scenario === 'timeout') state.duringCapture = () => { state.time = 120_001; };
+  if (scenario === 'takeover') state.duringCapture = () => { state.cursor = { x: 300, y: 15 }; };
+  if (scenario === 'same') {
+    const captions = [];
+    state.beforeMouse = flag => { if (flag === 2) captions.push(state.status); };
+    const result = await call('draw', { strokes, activity: '绘制大象轮廓' });
+    assert.equal(result.strokeCount, 2);
+    assert.deepEqual(captions.map(({ label, index, total }) => [label, index, total]), [
+      ['绘制大象轮廓', 1, 2], ['绘制大象轮廓', 2, 2],
+    ]);
+    assert.deepEqual(captions[0].point, { x: area.x + 20, y: area.y + 20 });
+    assert.deepEqual(state.events, [2, 4, 2, 4]);
+  } else {
+    if (scenario === 'click') await assert.rejects(call('click', firstClick), /截图/);
+    else if (scenario === 'takeover') await assert.rejects(call('draw', { strokes }), /介入/);
+    else await assert.rejects(call('draw', { strokes }), scenario === 'changed' ? /画面已变化/ : /截图/);
+    assert.deepEqual(state.events, []);
+    assert.deepEqual(state.frames, []);
+  }
+  assert.deepEqual(state.captures, ['expired', 'click'].includes(scenario) ? [area] : [area, area]);
+  desktop.revoke();
+}));
+
 // Validate the entire drawing before touching the mouse, even if the mistake
 // is on the final stroke. An inspect result alone is not a drawable frame.
 {
@@ -915,6 +1176,7 @@ for (const stop of ['revoke', 'abort']) {
   if (stop === 'revoke') await call('revoke');
   else controller.abort();
   assert.equal(running.aborted, true);
+  assert.equal(state.status, null);
   assert.equal(state.marked, null);
   pending.resolve({});
   await assert.rejects(operation, /停止/);
@@ -944,4 +1206,4 @@ for (const stop of ['revoke', 'abort']) {
   assert.doesNotMatch(angleXssHtml, /<a /, 'Angle-bracket links must still enforce URL allowlist');
 }
 
-console.log('PASS desktop_control regional PNGs, batch input, control refs, waitFor, interruptions, gestures, drawing, drag verification, window tracking and markdown URLs');
+console.log('PASS desktop_control open, activity, timed frame checks, regional PNGs, batch input, control refs, waitFor, interruptions, gestures, drawing, drag verification, window tracking and markdown URLs');

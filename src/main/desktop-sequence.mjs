@@ -5,14 +5,16 @@ import { comparePatch, createFrameSampler, regionRect } from './desktop-observat
 const actions = ['click', 'double_click', 'hover', 'scroll', 'type', 'key'];
 const pace = ['auto', 'fast', 'normal', 'careful'];
 const integer = { type: 'integer' };
+const activity = { type: 'string', maxLength: 32, description: '显示在目标窗口上的本步动作短句，如“绘制大象轮廓”“给耳朵上色”。不要写推理过程、输入值、路径或隐私信息。' };
 export const sequenceProperties = {
+  activity,
   region: { type: 'object', description: '截图或回看时只取窗口内这一块。区域相对整窗，下一次操作的 x/y 相对返回图片。', required: ['x','y','width','height'],
     additionalProperties: false, properties: { x: integer, y: integer, width: integer, height: integer } },
   pace: { type: 'string', enum: pace, description: 'batch 默认 auto，稳定目标快速执行。需看清或有风险的动作请单独操作并选 careful。' },
   steps: { type: 'array', minItems: 1, maxItems: 12,
     description: 'batch 用同一前台窗口最近30秒截图，默认回看。点位用 x/y 或本次 inspect 的 ref。滚动、Enter、Escape 须放在末尾。换字段优先点击，Tab 后无法确认焦点切换会停下。布局改变时分批。', items: {
       type: 'object', required: ['action'], additionalProperties: false,
-      properties: { action: { type: 'string', enum: actions }, x: integer, y: integer,
+      properties: { action: { type: 'string', enum: actions }, x: integer, y: integer, activity,
         ref: { type: 'string', maxLength: 16 }, deltaX: integer, deltaY: integer,
         key: { type: 'string', enum: batchKeys }, text: { type: 'string', maxLength: 500 },
         waitFor: { type: 'string', maxLength: 150, description: '本步后须与某个可见控件的完整名称或值一致，忽略首尾空白。超时即停。' },
@@ -20,9 +22,9 @@ export const sequenceProperties = {
     } },
 };
 
-function plan(args, frame, resolve) {
+function plan(args, frame, resolve, now) {
   if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 12) throw Error('批量操作需要 1 到 12 步');
-  if (!frame || performance.now() - frame.at >= 30_000) throw Error('请先获取最新的前台截图');
+  if (!frame || now() - frame.at >= 30_000) throw Error('请先获取最新的前台截图');
   const area = regionRect(frame.rect, frame.region);
   return Array.from(args.steps, (item, index) => {
     const invalid = () => Error('批量操作第 ' + (index + 1) + ' 步参数无效');
@@ -34,7 +36,7 @@ function plan(args, frame, resolve) {
     const input = step.action === 'type' || step.action === 'key';
     const fields = input ? [step.action === 'type' ? 'text' : 'key'] : ['x','y','ref'];
     if (step.action === 'scroll') fields.push('deltaX','deltaY');
-    if (Object.keys(step).some(key => !['action','waitFor','pace',...fields].includes(key))) throw invalid();
+    if (Object.keys(step).some(key => !['action','activity','waitFor','pace',...fields].includes(key))) throw invalid();
     if (input) {
       validateBatchInput(step);
       if (['enter', 'escape'].includes(step.key) && index !== args.steps.length - 1) throw invalid();
@@ -60,8 +62,9 @@ function plan(args, frame, resolve) {
 
 // A plan is validated before any input. Never replay a step that may have
 // already reached an app. All observations and control refs are single-use.
-export async function runSequence({ args, frame, hwnd, pointer, input, signal, validate, resolve, capture, hasText, focus }) {
-  const steps = plan(args, frame, resolve);
+export async function runSequence({ args, frame, hwnd, pointer, input, signal, validate, resolve, capture, hasText, focus, onStep,
+  now = () => performance.now() }) {
+  const steps = plan(args, frame, resolve, now);
   const timingsMs = [];
   const started = performance.now();
   let cursor = pointer.checkpoint(), completed = 0, attempted = 0;
@@ -109,6 +112,7 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     for (const { step, point } of steps) {
       const start = performance.now();
       check(point);
+      onStep?.(step, completed + 1, steps.length, point);
       const requested = step.pace ?? args.pace ?? 'auto';
       const speed = requested === 'auto' ?
         (step.waitFor || step.action === 'double_click' || step.action === 'hover' ? 'normal' : 'fast') : requested;

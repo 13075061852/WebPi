@@ -24,6 +24,7 @@ for (const p of [workspace, agentDir, userData]) fs.mkdirSync(p, { recursive: tr
 const calls = [], sockets = new Set();
 let child, ws, output = '';
 let fixture, hwnd, drag, drawing, batch, sawBorder = false, capturePad, trajectory, ink;
+const activityFrames = new Map();
 const batchText = 'Hello 星环 Test 2026!';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const server = http.createServer(async (req, res) => {
@@ -50,7 +51,9 @@ const server = http.createServer(async (req, res) => {
   if (completed === 7 && fixture) {
     const win = fixture.state()[0];
     if (win.focused) ink = capturePad(win, win.padX - 205, win.padY - 80, 410, 160);
+    captureActivity(win, 'draw');
   }
+  if (completed === 8 && fixture) captureActivity(fixture.state()[0], 'batch');
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const chunk = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   if (action) {
@@ -59,6 +62,12 @@ const server = http.createServer(async (req, res) => {
     // real provider parser and agent loop, rather than invoking tools directly.
     for (let offset = 0; offset < action.arguments.length; offset += 137) {
       chunk({ tool_calls: [{ index: 0, function: { arguments: action.arguments.slice(offset, offset + 137) } }] });
+      if (fixture && completed === 6 && offset === 0) {
+        // Observe the tool's public activity while the provider still has
+        // strokes left to send, before any of them have been executed.
+        await sleep(300);
+        captureActivity(fixture.state()[0], 'prepare');
+      }
       if (offset % (137 * 32) === 0) await sleep(1);
     }
     chunk({}, 'tool_calls');
@@ -67,8 +76,17 @@ const server = http.createServer(async (req, res) => {
 });
 server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
 
+// Capture the user-visible activity strip from the disposable form, separate
+// from the model's post-action image and the underlying drawing surface.
+function captureActivity(win, name) {
+  const border = fixture.border(hwnd, child.pid);
+  if (!win.focused || !border) return;
+  const strip = capturePad(win, border.x - win.x, border.y - win.y, border.width, Math.min(border.height, 180));
+  activityFrames.set(name, strip);
+}
+
 // Observe pixels from the real running app, including the extracted release.
-// Sample only the fixture's pad while it owns a live OLE drag.
+// Only sample the fixture's pad and status while it owns a live OLE drag.
 async function observeDrag() {
   let frame;
   await until(() => {
@@ -84,6 +102,7 @@ async function observeDrag() {
     }
     if (pointer < 80 || origin < 40 || destination < 40) return false;
     frame = snap;
+    captureActivity(win, 'drag');
     return true;
   }, 'visible pointer and both drag markers');
   return frame;
@@ -166,10 +185,10 @@ try {
     fixture = await startDesktopTarget(dir);
     const target = fixture.state()[0];
     hwnd = target.hwnd;
-    drag = { action: 'drag', hwnd, x: target.padX - 150, y: target.padY,
+    drag = { action: 'drag', activity: '拖动便笺到接收区', hwnd, x: target.padX - 150, y: target.padY,
       toX: target.padX + 150, toY: target.padY, durationMs: 1200, verifyText: 'Received 1' };
     const at = (x, y) => (target.padX + x) + ' ' + (target.padY + y);
-    drawing = { action: 'draw', hwnd, observeAfter: true, strokes: [
+    drawing = { action: 'draw', activity: '绘制两段曲线和椭圆', hwnd, observeAfter: true, strokes: [
       'M ' + at(-165, 30) + ' Q ' + at(-100, -90) + ' ' + at(-35, 30),
       'M ' + at(-5, 25) + ' C ' + at(15, -95) + ' ' + at(65, 95) + ' ' + at(85, -25),
       'E ' + at(145, 0) + ' 32 45',
@@ -177,13 +196,13 @@ try {
     // The fixture uses physical pixels with AutoScale disabled. Anchor the
     // field at client y=61 to the measured Apply center at client y=107.
     const { buttonX, buttonY } = target;
-    batch = { action: 'batch', hwnd, observeAfter: true,
+    batch = { action: 'batch', activity: '填写图画说明', hwnd, observeAfter: true,
       region: { x: buttonX - 56, y: buttonY - 64, width: 320, height: 88 },
       steps: [
         { action: 'click', x: buttonX + 160, y: buttonY - 46 },
         { action: 'key', key: 'ctrl+a' },
         { action: 'type', text: batchText },
-        { action: 'click', x: buttonX, y: buttonY },
+        { action: 'click', activity: '确认图画说明', x: buttonX, y: buttonY },
       ] };
   }
   // This promise includes a real PowerShell launch with a fresh isolated HOME.
@@ -223,10 +242,14 @@ try {
     const desktop = calls[0].tools.find(t => t.function.name === 'desktop_control')?.function;
     assert.ok(desktop?.parameters.properties.action.enum.includes('drag'));
     assert.ok(desktop?.parameters.properties.action.enum.includes('draw'));
+    assert.ok(desktop?.parameters.properties.action.enum.includes('open'));
     const message = toolResults.find(m => m.tool_call_id === 'tool-2');
     const windows = JSON.parse(typeof message?.content === 'string' ? message.content : message?.content[0]?.text);
     assert.ok(Array.isArray(windows), 'WinApp CLI must enumerate windows with an isolated Windows user directory');
     if (fixture) {
+      const properties = desktop.parameters.properties;
+      assert.equal(properties.activity?.type, 'string');
+      assert.equal(properties.steps.items.properties.activity?.type, 'string');
       assert.ok(windows.some(win => win.hwnd === hwnd));
       assert.ok(JSON.stringify(toolResults.find(m => m.tool_call_id === 'tool-3')?.content || '').includes('NoteInput'));
       assert.ok(sawBorder, 'Pi desktop tool must mark its target until the agent settles');
@@ -274,6 +297,25 @@ try {
       const crop = await sharp(Buffer.from(image.split(',')[1], 'base64')).png().toFile(`test/results/${mode}-desktop-batch.png`);
       assert.deepEqual([crop.width, crop.height], [batch.region.width, batch.region.height]);
       console.log(`PASS ${mode} SDK batch, Unicode echo, Apply and regional screenshot (${summary.completed} steps)`);
+      const labels = new Set();
+      for (const stage of ['drag', 'prepare', 'draw', 'batch']) {
+        const strip = activityFrames.get(stage);
+        assert.ok(strip, 'Missing activity strip for ' + stage);
+        let chip = 0;
+        const strokes = [];
+        for (let i = 0; i < strip.buffer.length; i += 4) {
+          // Antialiased navy text on the light status strip. The fixture
+          // records BGRA, and saveCapture swaps red and blue in place.
+          const red = strip.buffer[i + 2], green = strip.buffer[i + 1], blue = strip.buffer[i];
+          if (red === 0x20 && green === 0x5a && blue === 0xd0) chip++;
+          if (red >= 23 && red < 84 && Math.abs(green - red - 21) < 8 && Math.abs(blue - green - 38) < 14) strokes.push(i);
+        }
+        await saveCapture(strip, 'status-' + stage);
+        assert.ok(chip > 250 && strokes.length > 32, 'Activity label must be legible for ' + stage);
+        labels.add(strokes.join(','));
+      }
+      assert.equal(labels.size, 4, 'The visible label must change with each SDK action');
+      console.log(`PASS ${mode} visible activity changes across drag, drawing and batch confirmation`);
       await until(() => !fixture.border(hwnd, child.pid), 'desktop border removed by real agent_settled');
       console.log('PASS Pi desktop inspect, real drag with receipt and automatic border cleanup without revoke');
     }
@@ -281,6 +323,10 @@ try {
   }
   await sleep(300);
   assert.ok(await evaluate('document.querySelector("#messages").textContent.includes("BUNDLED_PI_READY")'), 'Streamed response should render');
+  if (fixture) {
+    const captions = await evaluate('Array.from(document.querySelectorAll("#messages .tool-arg"), node => node.title)');
+    for (const tool of [drag, drawing, batch]) assert.ok(captions.includes(tool.activity), 'Missing tool description: ' + tool.activity);
+  }
   const cliPath = useElectron
     ? path.resolve('node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')
     : path.join(path.dirname(exe), 'resources/app.asar.unpacked/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');

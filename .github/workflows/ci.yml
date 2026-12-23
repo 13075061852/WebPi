@@ -97,6 +97,8 @@ jobs:
               'test/verify-installer-process.mjs',
               'test/verify-terminal-memory.mjs',
               'test/verify-desktop-control.mjs',
+              'test/verify-desktop-app.mjs',
+              'test/verify-desktop-status.mjs',
               'test/verify-desktop-keyboard.mjs',
               'test/verify-desktop-pace.mjs',
               'test/verify-desktop-targets.mjs',

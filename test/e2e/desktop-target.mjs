@@ -54,8 +54,33 @@ export async function startDesktopTarget(dir) {
       command('minimize0');
       await until(() => state()[0].state === 'Minimized', 'initial fixture minimize');
       command('restore0');
+      await until(() => state()[0].state === 'Normal', 'initial fixture restore');
+    }
+    if (foreground() !== state()[0].hwnd) {
+      // Form.ContainsFocus can be true while Windows still has another
+      // foreground process. Click only the test window's empty text field.
+      const { createDesktopPointer } = await import('../../src/main/desktop-pointer.mjs');
+      const { createDesktopWindow } = await import('../../src/main/desktop-window.mjs');
+      const native = createDesktopWindow();
+      const win = state()[0], pid = new Uint32Array(1);
+      const from = { x: win.x + win.buttonX, y: win.y + win.buttonY - 46 };
+      command('pin0');
+      await until(() => style(win.hwnd, -20) & 8, 'visible fixture field');
+      const validate = () => {
+        assert.ok(owner(win.hwnd, pid) && pid[0] === fixture.pid && native.hit(win.hwnd, from.x, from.y),
+          'Refusing to activate an obscured or replaced fixture');
+      };
+      await createDesktopPointer().perform({ args: { action: 'click' }, from, validate, signal: AbortSignal.timeout(2000) });
+      command('unpin0');
+      await until(() => !(style(win.hwnd, -20) & 8), 'restore fixture z-order');
     }
     await until(() => state()[0].focused && foreground() === state()[0].hwnd, 'initial visible fixture focus');
+    // Keep the second fixture next in the activation order so minimizing
+    // the primary later does not send focus back to a user's application.
+    command('focus1');
+    await until(() => state()[1].focused && foreground() === state()[1].hwnd, 'visible secondary fixture');
+    command('focus0');
+    await until(() => state()[0].focused && foreground() === state()[0].hwnd, 'active primary fixture');
     return { state, command, border, stop };
   } catch (error) {
     await stop();

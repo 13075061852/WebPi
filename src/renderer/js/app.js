@@ -52,6 +52,7 @@ import { createPackagePanel, createPackageState } from './package-panel.mjs';
 import { createSettingsModels } from './settings-models.mjs';
 import { createBuiltinPanel } from './builtin-panel.mjs';
 import { matchesSkillQuery } from '../../shared/builtin-skill-info.mjs';
+import { desktopActivity } from '../../shared/desktop-activity.mjs';
 import { createUsagePanel } from './usage-panel.mjs';
 import { createWorkspaceMenu } from './workspace-menu.mjs';
 import { collectConversationImages } from './image-gallery.mjs';
@@ -1474,7 +1475,8 @@ function toolDesc(toolName, args = {}) {
     case "video_subtitles": return a.output || a.input || a.action || "";
     case "web_search": return a.query || (Array.isArray(a.queries) ? a.queries.join(" · ") : "") || "";
     case "office_document": return a.title || a.path || a.output || a.htmlFile || a.action || "";
-    case "browser": case "preview_control": case "desktop_control": return a.url || a.action || "";
+    case "desktop_control": return desktopActivity(a);
+    case "browser": case "preview_control": return a.url || a.action || "";
     default: return Object.entries(a).filter(([, v]) => v !== undefined && v !== null && v !== "")
       .slice(0, 2).map(([k, v]) => `${k}: ${trunc(Array.isArray(v) ? v.join(", ") : String(v), 60)}`).join("  ·  ");
   }

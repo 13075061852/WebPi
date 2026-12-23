@@ -46,7 +46,7 @@ npm run test:workspace-memory # 重启后项目与对话恢复
 npm run test:workspace-endurance # 8 个并发流式任务、跨项目切换、草稿与重启，用本机模拟模型
 npm run test:terminal-memory # 终端恢复、暂停记录和确认清除
 npm run test:terminal-input-history # 真实键盘回显、命令历史与迁移
-npm run test:desktop-control # Windows 交互桌面，两个临时窗口，实测鼠标轨迹、滚动、跨窗口 OLE 拖放、中途取消和窗口管理
+npm run test:desktop-control # Windows 交互桌面，两个临时窗口，实测常规与小窗的操作提示、截图隔离、鼠标轨迹、滚动、跨窗口 OLE 拖放、中途取消和窗口管理
 node test/e2e/e2e-bundled-pi.mjs --electron --desktop-target # 本地模型夹具通过真实 Pi 检查拖放、轨迹、分笔绘制、连续点击、中英混输和局部截图
 node test/e2e/verify-stream-render.mjs  # 流式 markdown 增量渲染与全量渲染等价性
 node test/tools/bench-stream-render.mjs # Node 模拟 DOM 写入量与耗时，不含布局和绘制

@@ -41,7 +41,10 @@ function timings(samples) {
 async function verify(dir) {
   assert.equal(process.platform, 'win32');
   const { default: koffi } = await import('koffi');
-  const foreground = koffi.load('user32.dll').func('uintptr_t GetForegroundWindow()');
+  const user = koffi.load('user32.dll');
+  const foreground = user.func('uintptr_t GetForegroundWindow()');
+  const atPoint = user.func('uintptr_t WindowFromPoint(int64_t)');
+  const ancestor = user.func('uintptr_t GetAncestor(uintptr_t, uint)');
   const snippet = await createFixtureCapture(electron.nativeImage);
   const { command, border, state, stop } = await startDesktopTarget(dir);
   const [a, b] = state().map(win => win.hwnd);
@@ -87,8 +90,35 @@ async function verify(dir) {
     return desktop.control('test', { action, hwnd, ...extra }, signal);
   };
   const data = reply => JSON.parse(reply.content[0].text);
-  async function capture(hwnd, file) {
-    const shot = await call('screenshot', hwnd);
+  // Compare pixels seen by the user with the clean screenshot sent to the model.
+  // Both views are clipped to the DWM rectangle of the disposable form.
+  function captureStatus(hwnd, file) {
+    const win = state().find(item => item.hwnd === hwnd);
+    const frame = border(hwnd);
+    assert.ok(frame && win.focused && foreground() === hwnd);
+    const image = snippet(win, frame.x - win.x, frame.y - win.y, frame.width, frame.height);
+    const pixels = image.toBitmap();
+    fs.writeFileSync('test/results/desktop-status-' + file + '.png', image.toPNG());
+    let blue = 0, x = 0, y = 0;
+    const ink = [];
+    const rows = Math.min(180, frame.height);
+    for (let i = 0; i < rows * frame.width; i++) {
+      const rgb = pixels.readUInt32LE(i * 4) & 0xffffff;
+      if (rgb === 0x205ad0) { blue++; x += i % frame.width; y += Math.floor(i / frame.width); }
+      // Count dark strokes of #172c52 on #f5f9ff, including antialiased glyphs.
+      const red = pixels[i * 4 + 2], green = pixels[i * 4 + 1], navy = pixels[i * 4];
+      if (red >= 23 && red < 84 && Math.abs(green - red - 21) < 8 && Math.abs(navy - green - 38) < 14) ink.push(i);
+    }
+    assert.ok(blue > 250 && ink.length > 32, 'Missing AI indicator or activity text in ' + file);
+    // Probe the visible label itself. Clicking the title bar as a test would
+    // drag the form and could invalidate the remaining gesture coordinates.
+    const screenX = frame.x + Math.round(x / blue), screenY = frame.y + Math.round(y / blue);
+    const hit = atPoint((BigInt(screenY) << 32n) | BigInt(screenX >>> 0));
+    assert.equal(ancestor(hit, 2 /* GA_ROOT */), hwnd, 'AI label must be click-through');
+    return ink;
+  }
+  async function capture(hwnd, file, activity) {
+    const shot = await call('screenshot', hwnd, { activity });
     assert.ok(data(shot).clickable);
     const image = electron.nativeImage.createFromBuffer(Buffer.from(shot.content[1].data, 'base64'));
     const win = state().find(item => item.hwnd === hwnd);
@@ -102,6 +132,12 @@ async function verify(dir) {
     }
     fs.mkdirSync('test/results', { recursive: true });
     fs.writeFileSync('test/results/desktop-' + file + '.png', crop.toPNG());
+    let badgePixels = 0;
+    for (let i = 0; i < bytes.length; i += 4) {
+      if ((bytes.readUInt32LE(i) & 0xffffff) === 0x205ad0) badgePixels++;
+    }
+    assert.ok(badgePixels < 40, 'AI status must not be burned into model screenshots');
+    captureStatus(hwnd, file);
     return { x: win.buttonX, y: win.buttonY };
   }
   try {
@@ -120,7 +156,7 @@ async function verify(dir) {
     await until(() => state()[0].text === 'Review notes 0123', 'real keyboard echo');
     // Warm up native libraries and verify the border before sampling the full
     // screenshot tool, including PNG encoding and base64 response construction.
-    const point = await capture(a, 'normal');
+    const point = await capture(a, 'normal', '检查便笺中的内容');
     const fixture = state()[0];
     const samples = [], priorShots = memoryShots;
     for (let i = 0; i < 7; i++) {
@@ -148,14 +184,16 @@ async function verify(dir) {
       await call('screenshot');
       return data(await call(name, a, { ...pad(0), ...args }));
     };
-    await action('hover', { holdMs: 840 });
+    await action('hover', { activity: '查看拖放区域', holdMs: 840 });
     await until(() => state()[0].hoverWaits > 0, 'hover');
+    const hoverStatus = captureStatus(a, 'hover');
     await action('double_click');
     await until(() => state()[0].doubles === 1, 'double click');
     await action('right_click');
     await until(() => state()[0].rights === 1, 'right click');
-    await action('long_press', { holdMs: 610 });
+    await action('long_press', { activity: '长按便笺以准备移动', holdMs: 610 });
     await until(() => state()[0].holdMs >= 570, 'hold duration');
+    assert.notDeepEqual(hoverStatus, captureStatus(a, 'hold'), 'Activity should change with the gesture');
     await action('scroll', { deltaY: 2, deltaX: -1 });
     await until(() => state()[0].wheelY === -240 && state()[0].wheelX === -120, 'horizontal/vertical wheels');
     console.log('PASS hover, double click, right click, long press, vertical and horizontal wheel deltas');
@@ -232,7 +270,7 @@ async function verify(dir) {
     await until(() => state()[1].focused && !!border(b) && !border(a), 'only second window marked');
     await call('fill', b, { selector: 'NoteInput', text: 'Quick note' });
     await until(() => state()[1].text === 'Quick note', 'second window input');
-    const small = await capture(b, 'short');
+    const small = await capture(b, 'short', '核对新便笺的标题和收到的内容');
     await call('click', b, small);
     await until(() => state()[1].clicks === 1, 'small window click');
     await assert.rejects(call('type', a, { text: 'must not send' }), /失焦/);
@@ -243,6 +281,15 @@ async function verify(dir) {
     await call('inspect', b);
     desktop.observe('pi:event', { sessionId: 'test', event: { type: 'agent_settled' } });
     assert.equal(border(b), null);
+    assert.equal(foreground(), b);
+    const clean = state()[1];
+    const pixels = snippet(clean, 12, 2, clean.width - 24, 96).toBitmap();
+    let stale = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if ((pixels.readUInt32LE(i) & 0xffffff) === 0x205ad0) stale++;
+    }
+    assert.ok(stale < 40, 'The AI status label must disappear when the agent settles');
+    console.log('PASS visible, click-through activity on regular and short windows, clean model images and cleanup');
     await call('list');
     await call('focus');
     assert.ok(border(a));

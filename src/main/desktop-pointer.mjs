@@ -93,7 +93,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
   }
 
   async function perform({ args, from, to, signal, validate, strokes = [], pace = 'normal',
-    expectedPoint = undefined, reuseOverlay = false, beforePress = undefined }) {
+    expectedPoint = undefined, reuseOverlay = false, beforePress = undefined, onStroke = undefined }) {
     if (typeof pace !== 'string' || !Object.hasOwn(speeds, pace)) throw Error('鼠标操作速度无效');
     const speed = speeds[pace];
     const action = args.action;
@@ -171,9 +171,10 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     async function paint() {
       // Render the cursor at display rate, but keep every geometric sample.
       // One tool call can contain many separate, individually paired strokes.
-      for (const stroke of strokes) {
+      for (const [index, stroke] of strokes.entries()) {
         const start = stroke[0];
         if (start !== from) {
+          onStroke?.(index + 1, start);
           validate('drawing', start);
           await travel(start, Math.min(100, 20 + distance(point, start) / 5));
           draw('aim');

@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createFocusReader } from './desktop-keyboard.mjs';
+import { createDesktopStatus } from './desktop-status.mjs';
 
 // Load only on first desktop use. All geometry, including WinApp coordinates,
 // is in physical screen pixels. Never use the invisible resize margin as the
@@ -10,6 +11,11 @@ export function createDesktopWindow() {
   const user = koffi.load('user32.dll');
   const dwm = koffi.load('dwmapi.dll');
   const foreground = user.func('uintptr_t GetForegroundWindow()');
+  const setForeground = user.func('int SetForegroundWindow(uintptr_t)');
+  const showAsync = user.func('int ShowWindowAsync(uintptr_t, int)');
+  const enabled = user.func('int IsWindowEnabled(uintptr_t)');
+  const input = user.func('int GetLastInputInfo(void*)');
+  const stamp = new Uint32Array([8, 0]);
   const owner = user.func('uint GetWindowThreadProcessId(uintptr_t, void*)');
   const className = user.func('int GetClassNameW(uintptr_t, void*, int)');
   const windowText = user.func('int GetWindowTextW(uintptr_t, void*, int)');
@@ -32,9 +38,10 @@ export function createDesktopWindow() {
     if (!length || name.toString('utf16le', 0, length * 2) !== target.className || !bounds(hwnd, pixels)) return null;
     const rect = toRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const hidden = !!minimized(hwnd) || (attribute(hwnd, 14, cloaked, 4) === 0 && !!cloaked[0]);
+    const iconic = !!minimized(hwnd);
+    const hidden = iconic || (attribute(hwnd, 14, cloaked, 4) === 0 && !!cloaked[0]);
     const frame = attribute(hwnd, 9, pixels, 16) === 0 ? toRect() : rect;
-    return { rect, frame, hidden, isForeground: !hidden && foreground() === hwnd };
+    return { rect, frame, hidden, minimized: iconic, isForeground: !hidden && foreground() === hwnd };
   }
   function hit(hwnd, x, y) {
     // POINT is passed by value on Windows x64. Preserve negative monitor origins.
@@ -47,7 +54,24 @@ export function createDesktopWindow() {
     const length = windowText(hwnd, text, text.length / 2);
     return text.toString('utf16le', 0, length * 2);
   }
-  return { read, hit, title, focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
+  function inputStamp() {
+    return input(stamp) ? stamp[1] : undefined;
+  }
+  function activate(win, started, launched) {
+    // WinApp UI focus targets controls in an already active window. Ask
+    // Windows to switch applications instead, then verify the live HWND.
+    const state = read(win);
+    const { hwnd } = win;
+    if (!state || state.hidden || state.isForeground || !enabled(hwnd) ||
+        started === undefined || inputStamp() !== started) return;
+    if (setForeground(hwnd) || !launched || foreground() === hwnd) return;
+    // A new Store app can be created behind its launcher. Ask its UI thread
+    // to restore it once, without changing existing windows or injecting keys.
+    if (inputStamp() === started && read(win) && showAsync(hwnd, 7 /* SW_SHOWMINNOACTIVE */)) {
+      showAsync(hwnd, 9 /* SW_RESTORE */);
+    }
+  }
+  return { read, hit, title, activate, inputStamp, focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
     ...createBorder(user, koffi.load('gdi32.dll')) };
 }
 
@@ -123,8 +147,8 @@ function createPlacement(user, read, minimized, ancestor) {
   };
 }
 
-// A single native layered window. No renderer, keyboard focus, taskbar entry
-// or hit testing. Keep it immediately above the target, below covering apps.
+// Keep the border immediately above the target. The much smaller status
+// strip can then update independently without repainting the full desktop.
 function createBorder(user, gdi) {
   const create = user.func('uintptr_t CreateWindowExW(uint, str16, str16, uint, int, int, int, int, uintptr_t, uintptr_t, uintptr_t, uintptr_t)');
   const destroy = user.func('int DestroyWindow(uintptr_t)');
@@ -143,9 +167,12 @@ function createBorder(user, gdi) {
   const color = gdi.func('uint SetDCBrushColor(uintptr_t, uint)');
   const fill = user.func('int FillRect(uintptr_t, void*, uintptr_t)');
   const outline = user.func('int FrameRect(uintptr_t, void*, uintptr_t)');
+  const strip = createDesktopStatus({ user, gdi, create, destroy, above, topmost, position, update,
+    createDC, select, free, deleteDC });
   let handle = 0, last;
 
   function hide() {
+    strip.hide();
     if (handle) destroy(handle);
     handle = 0;
     last = undefined;
@@ -176,10 +203,11 @@ function createBorder(user, gdi) {
     }
   }
 
-  function show(hwnd, frame) {
+  function show(hwnd, frame, status = undefined) {
     const { x, y, width, height } = frame;
     if (width < 10 || height < 10 || width * height > 40_000_000) throw Error('目标窗口尺寸异常');
-    const stroke = Math.min(4, Math.max(2, Math.round((dpi(hwnd) || 96) / 48)));
+    const scale = Math.max(1, Math.min(4, (dpi(hwnd) || 96) / 96));
+    const stroke = Math.min(4, Math.round(2 * scale));
     if (!handle) {
       // WS_EX_NOACTIVATE | LAYERED | TOOLWINDOW | TRANSPARENT, WS_POPUP
       handle = create(0x080800a0, 'STATIC', '', 0x80000000, x, y, width, height, 0, 0, 0, 0);
@@ -191,14 +219,16 @@ function createBorder(user, gdi) {
     }
     const previous = above(hwnd, 3 /* GW_HWNDPREV */);
     const resize = last?.width !== width || last?.height !== height || last?.stroke !== stroke;
-    if (!resize && last.x === x && last.y === y && previous === handle) return;
-    if (resize) paint(width, height, stroke);
-    // SWP_NOACTIVATE | SHOWWINDOW | NOOWNERZORDER, optionally NOZORDER.
-    const insertAfter = previous && !pinned && topmost(previous) ? 0 : previous;
-    if (!position(handle, insertAfter, x, y, width, height, 0x250 | (previous === handle ? 4 : 0))) {
-      throw Error('无法定位桌面操作边框');
+    if (resize || last.x !== x || last.y !== y || previous !== handle) {
+      if (resize) paint(width, height, stroke);
+      // SWP_NOACTIVATE | SHOWWINDOW | NOOWNERZORDER, optionally NOZORDER.
+      const insertAfter = previous && !pinned && topmost(previous) ? 0 : previous;
+      if (!position(handle, insertAfter, x, y, width, height, 0x250 | (previous === handle ? 4 : 0))) {
+        throw Error('无法定位桌面操作边框');
+      }
+      last = { ...frame, stroke };
     }
-    last = { ...frame, stroke };
+    strip.show(handle, frame, scale, pinned, status);
   }
-  return { show, hide };
+  return { show, hide, suspendStatus: strip.suspend };
 }
