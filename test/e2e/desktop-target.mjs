@@ -19,6 +19,7 @@ export async function until(condition, label) {
 export async function startDesktopTarget(dir) {
   const { default: koffi } = await import('koffi');
   const user = koffi.load('user32.dll');
+  const foreground = user.func('uintptr_t GetForegroundWindow()');
   const previous = user.func('uintptr_t GetWindow(uintptr_t, uint)');
   const owner = user.func('uint GetWindowThreadProcessId(uintptr_t, void*)');
   const style = user.func('int GetWindowLongW(uintptr_t, int)');
@@ -47,6 +48,14 @@ export async function startDesktopTarget(dir) {
   }
   try {
     await until(() => fs.existsSync(statePath) && state().length === 2, 'two native target windows');
+    // A hidden launcher can leave both fixtures behind the previous app.
+    // Establish focus during setup only. Never reclaim it during a gesture.
+    if (foreground() !== state()[0].hwnd) {
+      command('minimize0');
+      await until(() => state()[0].state === 'Minimized', 'initial fixture minimize');
+      command('restore0');
+    }
+    await until(() => state()[0].focused && foreground() === state()[0].hwnd, 'initial visible fixture focus');
     return { state, command, border, stop };
   } catch (error) {
     await stop();

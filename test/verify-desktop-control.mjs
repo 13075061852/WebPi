@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
+import sharp from 'sharp';
 import { createDesktopControl, desktopControlTool } from '../src/main/desktop-control.mjs';
 import { createDesktopPointer, pointerActions } from '../src/main/desktop-pointer.mjs';
 
@@ -38,7 +39,7 @@ function virtualPointer(state) {
 function fixture(capture) {
   const calls = [];
   const state = {
-    session: 'S1', foreground: editor.hwnd, rect, marked: null, covered: false,
+    session: 'S1', foreground: editor.hwnd, focus: 21, rect, marked: null, covered: false,
     cursor: { x: -885, y: 52 }, keys: new Set(), events: [], frames: [], destination,
     list: [
       { ...editor, hwnd: 1003, processId: process.pid },
@@ -50,7 +51,16 @@ function fixture(capture) {
     platform: 'win32', getSessionId: () => state.session,
     createPointer: () => virtualPointer(state),
     ...(capture ? { createCapture: () => bounds => capture(bounds, state) } : {}),
+    createKeyboard: () => async ({ args, hwnd, signal, validate }) => {
+      assert.equal(hwnd, editor.hwnd);
+      assert.equal(signal.aborted, false);
+      validate();
+      state.events.push([args.action, args.key ?? args.text]);
+      state.onInput?.(args);
+      return { performed: true, action: args.action };
+    },
     createWindow: () => ({
+      focus: () => state.focus,
       title: hwnd => state.list.find(win => win.hwnd === hwnd)?.title,
       read: win => win.hwnd === state.gone ? null : {
         isForeground: win.hwnd === state.foreground, rect: win.hwnd === second.hwnd ? state.destination : state.rect,
@@ -68,11 +78,13 @@ function fixture(capture) {
         case 'list-windows': return state.list;
         case 'inspect': return state.inspect ? state.inspect(signal, hwnd, args) : { windows: [{ hwnd, elements: [] }] };
         case 'focus': state.foreground = hwnd; return {};
-        case 'screenshot':
+        case 'screenshot': {
           state.output = args.at(-1);
-          fs.writeFileSync(state.output, 'test-image');
+          const bounds = hwnd === second.hwnd ? state.destination : state.rect;
+          fs.writeFileSync(state.output, await png(bounds, state.events.length));
           state.duringCapture?.();
-          return { hwnd, processId: editor.processId, width: rect.width, height: rect.height };
+          return { hwnd, processId: editor.processId, width: bounds.width, height: bounds.height };
+        }
         case 'invoke': case 'set-value': case 'send-keys': return state.input?.(signal) ?? {};
         default: assert.fail('Unexpected CLI command: ' + args[0]);
       }
@@ -120,12 +132,14 @@ function fixture(capture) {
   desktop.revoke();
 }
 
-// Exactly one CLI call per input. Reserved prefixes must never become options or response files.
+// Unicode keyboard input needs no CLI. Reserved prefixes must never become options or response files.
 {
   const { call, calls, state, desktop } = fixture();
   await call('list');
   await call('type', { text: '@file x\\y\t\n' });
-  await call('type', { text: '中文', inputMode: 'keyboard' });
+  await call('type', { text: '中文 Halo 2026!', inputMode: 'keyboard' });
+  assert.deepEqual(state.events, [['type', '中文 Halo 2026!']]);
+  assert.match((await call('type', { text: '中文\nHalo', inputMode: 'keyboard' })).warnings[0], /定向输入/);
   await call('key', { key: 'ctrl+a' });
   await call('fill', { selector: 'Note', text: 'abc' });
   await call('invoke', { selector: 'Apply' });
@@ -139,7 +153,7 @@ function fixture(capture) {
   assert.deepEqual(calls, [
     ['list-windows'],
     ['send-keys', 'text=@file\\sx\\\\y\\t\\n', '-w', '1001', '--via', 'post-message'],
-    ['send-keys', '中文', '--verbatim', '-w', '1001', '--via', 'send-input'],
+    ['send-keys', '中文\nHalo', '--verbatim', '-w', '1001', '--via', 'post-message'],
     ['send-keys', 'ctrl+a', '-w', '1001', '--via', 'send-input'],
     ['set-value', 'Note', 'abc', '-w', '1001'],
     ['invoke', 'Apply', '-w', '1001', '--action', 'invoke'],
@@ -182,22 +196,24 @@ function fixture(capture) {
   desktop.revoke();
 }
 
-// A PNG header plus a distinct payload for each completed input lets us detect
-// a stale pre-action screenshot. No native capture is used by this fixture.
-async function virtualCapture(bounds, state) {
-  (state.captures ??= []).push({ ...bounds });
-  state.duringCapture?.();
-  const header = Buffer.alloc(24);
-  header.write('89504e470d0a1a0a0000000d49484452', 'hex');
-  header.writeUInt32BE(bounds.width, 16);
-  header.writeUInt32BE(bounds.height, 20);
-  return Buffer.concat([header, Buffer.from('frame-' + state.events.length)]);
+// Real PNGs exercise decoding and small-patch comparisons. Mark a refreshed
+// frame with the event count, without consulting a physical display.
+function png({ width, height }, red) {
+  return sharp({ create: { width, height, channels: 3, background: { r: red, g: 80, b: 160 } } })
+    .png({ compressionLevel: 1 }).toBuffer();
 }
 
-function checkImage(reply, label) {
+async function virtualCapture(bounds, state) {
+  (state.captures ??= []).push({ ...bounds });
+  state.duringCapture?.(bounds);
+  return png(bounds, state.red ?? state.events.length);
+}
+
+async function checkImage(reply, red, { width, height } = rect) {
   const image = reply.content.find(item => item.type === 'image');
   assert.equal(image?.mimeType, 'image/png');
-  assert.equal(Buffer.from(image.data, 'base64').toString('utf8', 24), label);
+  const { data, info } = await sharp(Buffer.from(image.data, 'base64')).raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual([info.width, info.height, ...data.subarray(0, 3)], [width, height, red, 80, 160]);
 }
 
 // Foreground capture skips the CLI. A background window cannot be read from
@@ -205,7 +221,7 @@ function checkImage(reply, label) {
 {
   const { call, calls, state, desktop, request } = fixture(virtualCapture);
   await call('list');
-  checkImage(await request('screenshot'), 'frame-0');
+  await checkImage(await request('screenshot'), 0);
   assert.deepEqual(state.captures, [rect]);
   assert.deepEqual(calls, [['list-windows']]);
   assert.equal((await call('screenshot', { hwnd: second.hwnd })).clickable, false);
@@ -234,6 +250,309 @@ for (const failure of ['unavailable', 'wrongSize']) {
   assert.equal(fs.existsSync(state.output), false);
   desktop.revoke();
 }
+
+const details = reply => JSON.parse(reply.content[0].text);
+const region = { x: 117, y: 46, width: 180, height: 120 };
+const area = { ...region, x: rect.x + region.x, y: rect.y + region.y };
+const firstClick = { action: 'click', x: 32, y: 27 };
+const nextClick = { action: 'click', x: 122, y: 88 };
+const clickSteps = [firstClick, nextClick];
+
+// Both native and fallback crops must use image-local coordinates, including
+// at the last pixel of the crop on the left monitor.
+await Promise.all([false, true].map(async fallback => {
+  const { call, request, state, calls, desktop } = fixture(fallback
+    ? async () => { throw Error('native capture unavailable'); } : virtualCapture);
+  await call('list');
+  const shot = await request('screenshot', { region });
+  assert.deepEqual(details(shot).region, region);
+  assert.equal(details(shot).clickable, true);
+  await checkImage(shot, 0, region);
+  if (fallback) assert.equal(calls.at(-1)[0], 'screenshot');
+  else assert.deepEqual(state.captures, [area]);
+  await call('click', { x: region.width - 1, y: region.height - 1 });
+  assert.deepEqual(state.cursor, { x: area.x + region.width - 1, y: area.y + region.height - 1 });
+  assert.deepEqual(state.events, [2, 4]);
+  desktop.revoke();
+}));
+
+// A valid window coordinate can still lie outside the most recent crop.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  for (const invalid of [{ x: -1 }, { width: 0 }, { x: 700 }, { y: 500 }, { height: 3.5 }]) {
+    await assert.rejects(call('screenshot', { region: { ...region, ...invalid } }), /区域|截图|范围/);
+  }
+  assert.ok(!state.captures?.length);
+  for (const invalid of [{ x: region.width, y: 1 }, { x: 1, y: region.height }]) {
+    await call('screenshot', { region });
+    await assert.rejects(call('click', invalid), /坐标|截图|区域/);
+  }
+  await call('screenshot', { region });
+  await assert.rejects(call('batch', { steps: [firstClick, { action: 'click', x: region.width, y: 1 }] }));
+  assert.deepEqual(state.events, []);
+  desktop.revoke();
+}
+
+// A batch rechecks the actual target neighborhoods within the observed crop.
+// Only the initial and final observation may include the whole relevant view.
+{
+  const { call, state, desktop, calls } = fixture(virtualCapture);
+  const pressed = [];
+  state.beforeMouse = flags => { if (flags === 2 || flags === 0x800) pressed.push({ ...state.cursor }); };
+  await call('list');
+  await call('screenshot', { region });
+  const reply = await call('batch', { steps: [firstClick, { ...nextClick, action: 'scroll', deltaY: 1 }] });
+  assert.ok(reply.performed && reply.observed);
+  assert.equal(reply.completed, 2);
+  assert.deepEqual(pressed, clickSteps.map(({ x, y }) => ({ x: area.x + x, y: area.y + y })));
+  assert.deepEqual(state.events, [2, 4, [0x800, -120]]);
+  assert.ok(state.captures.some(crop => crop.width < region.width && crop.height < region.height &&
+    crop.x + crop.width / 2 === pressed[0].x && crop.y + crop.height / 2 === pressed[0].y));
+  assert.deepEqual(calls, [['list-windows']]);
+  desktop.revoke();
+}
+
+// UIA returns screen coordinates. Inspect and observe once, then click both
+// cached controls with a native shortcut and Unicode input between them.
+{
+  const { call, request, state, calls, desktop } = fixture(virtualCapture);
+  const properties = desktopControlTool(() => {}).parameters.properties;
+  assert.ok(properties.action.enum.includes('batch'));
+  assert.equal(properties.steps.type, 'array');
+  assert.equal(properties.region.type, 'object');
+  state.inspect = () => ({ windows: [{ hwnd: editor.hwnd, elements: [{ type: 'Group', children: [
+    { type: 'Edit', name: 'Note', x: -850, y: 90, width: 180, height: 30 },
+    { type: 'Button', name: 'Apply', x: -650, y: 140, width: 80, height: 28 },
+  ] }] }] });
+  const pressed = [];
+  state.beforeMouse = flags => { if (flags === 2) pressed.push({ ...state.cursor }); };
+  await call('list');
+  const inspected = await request('inspect', { observeAfter: true });
+  const tree = details(inspected);
+  assert.ok(tree.observed && tree.clickable);
+  await checkImage(inspected, 0);
+  const [edit, apply] = tree.windows[0].elements[0].children;
+  assert.ok(edit.ref && apply.ref && edit.ref !== apply.ref);
+  const text = '批量输入 🌗';
+  const steps = [
+    { action: 'click', ref: edit.ref }, { action: 'key', key: 'ctrl+a' },
+    { action: 'type', text }, { action: 'click', ref: apply.ref },
+  ];
+  const reply = await request('batch', { steps });
+  const result = details(reply);
+  assert.ok(result.performed && result.observed && result.clickable, JSON.stringify(result));
+  assert.equal(result.completed, steps.length);
+  assert.equal(result.timingsMs.length, steps.length);
+  assert.ok(result.timingsMs.every(ms => Number.isFinite(ms) && ms >= 0));
+  assert.deepEqual(pressed, [{ x: -760, y: 105 }, { x: -610, y: 154 }]);
+  assert.deepEqual(state.events, [2, 4, ['key', 'ctrl+a'], ['type', text], 2, 4]);
+  await checkImage(reply, state.events.length);
+  assert.deepEqual(calls.map(args => args[0]), ['list-windows', 'inspect']);
+  // A fresh screenshot after the batch must not revive UIA references.
+  await assert.rejects(call('batch', { steps }), /引用|inspect/);
+  assert.equal(state.events.length, 6);
+  const earlier = await call('inspect', { observeAfter: true });
+  const old = earlier.windows[0].elements[0].children[0].ref;
+  await call('inspect', { observeAfter: true });
+  await assert.rejects(call('batch', { steps: [{ action: 'click', ref: old }] }), /引用|inspect/);
+  assert.equal(state.events.length, 6);
+  desktop.revoke();
+}
+
+// A ref belongs to the exact inspect + image pair. A separate screenshot
+// replaces that baseline, even at the same HWND, size and absolute location.
+{
+  const { call, state, desktop, request } = fixture(virtualCapture);
+  const button = { type: 'Button', x: -840, y: 80, width: 90, height: 30 };
+  state.inspect = () => ({ windows: [{ hwnd: editor.hwnd, elements: [button] }] });
+  const getRef = tree => tree.windows[0].elements[0].ref;
+  const use = ref => call('batch', { steps: [{ action: 'click', ref }] });
+  await call('list');
+  assert.equal(getRef(await call('inspect')), undefined);
+  const paired = await request('inspect', { observeAfter: true });
+  const ref = getRef(details(paired));
+  assert.ok(ref);
+  await checkImage(paired, 0);
+  state.red = 255;
+  await checkImage(await request('screenshot'), 255);
+  await assert.rejects(use(ref), /引用|inspect/);
+
+  const old = getRef(await call('inspect', { observeAfter: true }));
+  assert.ok(old);
+  assert.equal(getRef(await call('inspect')), undefined);
+  await assert.rejects(use(old), /引用|inspect|观察|截图/);
+  state.foreground = second.hwnd;
+  const background = await request('inspect', { observeAfter: true });
+  assert.ok(!details(background).observed && !background.content.some(item => item.type === 'image'));
+  assert.deepEqual(state.events, []);
+  assert.equal(state.frames.length, 0);
+  desktop.revoke();
+}
+
+// Names and provider-supplied ref fields are not identities. A duplicated
+// label must not redirect a click to the first matching element.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  const control = { type: 'Button', name: 'Apply', ref: '__proto__', x: -800, y: 80, width: 90, height: 30 };
+  state.inspect = () => ({ windows: [{ hwnd: editor.hwnd, elements: [
+    control, { ...control, x: -600 }, { ...control, isEnabled: false },
+  ] }] });
+  await call('list');
+  const tree = await call('inspect', { observeAfter: true });
+  const [first, secondButton, disabled] = tree.windows[0].elements;
+  assert.ok(first.ref && secondButton.ref && first.ref !== secondButton.ref);
+  assert.notEqual(first.ref, control.ref);
+  assert.notEqual(secondButton.ref, control.ref);
+  assert.equal(disabled.ref, undefined);
+  const result = await call('batch', { steps: [{ action: 'click', ref: secondButton.ref }] });
+  assert.equal(result.completed, 1);
+  assert.deepEqual(state.cursor, { x: -555, y: 95 });
+  assert.deepEqual(state.events, [2, 4]);
+  desktop.revoke();
+}
+
+// waitFor must not treat text in another window or an offscreen child as a
+// receipt. The first click stays a single click while waiting for the second.
+{
+  const { call, request, state, desktop } = fixture(virtualCapture);
+  const probes = [];
+  state.inspect = (_signal, hwnd) => {
+    probes.push({ hwnd, events: [...state.events] });
+    return { windows: [
+      { hwnd: second.hwnd, elements: [{ name: 'Ready' }] },
+      { hwnd: editor.hwnd, elements: [
+        { name: 'Not Ready' }, { name: 'Ready', isVisible: false }, { isVisible: false, children: [{ value: 'Ready' }] },
+        { children: [{ name: ' Ready ', isOffscreen: probes.length === 1 }] },
+      ] },
+    ] };
+  };
+  await call('list');
+  await call('screenshot');
+  const reply = await request('batch', { steps: [{ ...firstClick, waitFor: 'Ready' }, nextClick], observeAfter: false });
+  assert.ok(details(reply).performed);
+  assert.equal(details(reply).completed, 2);
+  assert.ok(!reply.content.some(item => item.type === 'image'));
+  assert.deepEqual(probes, Array(2).fill({ hwnd: editor.hwnd, events: [2, 4] }));
+  assert.deepEqual(state.events, [2, 4, 2, 4]);
+  await assert.rejects(call('batch', { steps: clickSteps }), /截图|观察/);
+  desktop.revoke();
+}
+
+// Even a late "Ready" from an unresponsive inspector cannot authorize Enter.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  state.inspect = async signal => {
+    await sleep(2050);
+    assert.ok(signal.aborted);
+    return { windows: [{ hwnd: editor.hwnd, elements: [{ name: 'Ready' }] }] };
+  };
+  await call('list');
+  await call('screenshot');
+  const result = await call('batch', { steps: [{ ...firstClick, waitFor: 'Ready' }, { action: 'key', key: 'enter' }] });
+  assert.ok(!result.performed && result.completed === 1 && result.timingsMs[0] >= 2000);
+  assert.match(result.stoppedReason, /未看到/);
+  assert.deepEqual(state.events, [2, 4]);
+  desktop.revoke();
+}
+
+// A same-window field change must not redirect text. Only an explicit
+// focus action can acquire a new target for the next keyboard operation.
+await Promise.all(['stale', 'redirected', 'tab', 'unconfirmed'].map(async cause => {
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  await call('screenshot');
+  if (cause === 'stale') state.focus++;
+  if (cause === 'redirected' || cause === 'tab') state.onInput = () => state.focus++;
+  const key = cause === 'tab' || cause === 'unconfirmed' ? 'tab' : 'ctrl+a';
+  const result = await call('batch', { steps: [{ action: 'key', key }, { action: 'type', text: 'test' }] });
+  assert.equal(result.performed, cause === 'tab', cause);
+  assert.equal(result.completed, cause === 'stale' ? 0 : cause === 'tab' ? 2 : 1);
+  assert.equal(state.events.some(event => event[0] === 'type'), cause === 'tab');
+  desktop.revoke();
+}));
+
+// Reject invalid sequences before sending even the first valid click.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  const batch = steps => call('batch', { steps });
+  await assert.rejects(batch(clickSteps), /list/);
+  await call('list');
+  await assert.rejects(batch(clickSteps), /截图|观察/);
+  for (const invalid of [
+    [], Array(13).fill(firstClick), [firstClick, null], [firstClick, { action: 'drag' }],
+    [firstClick, {}], [firstClick, Object.create(null)], [firstClick, Object.create(nextClick)],
+    [firstClick, Object.assign(Object.create({ x: 122, y: 88 }), { action: 'click' })],
+    [firstClick, , nextClick], [firstClick, { ...nextClick, constructor: 'click' }],
+    [firstClick, JSON.parse('{"action":"click","x":12,"y":31,"__proto__":{}}')],
+    [firstClick, { action: 'click', ref: '__proto__' }], [firstClick, { action: 'constructor' }],
+    [firstClick, { action: 'click', ref: 'unknown' }], [firstClick, { action: 'click', x: 2 }],
+    [firstClick, { ...nextClick, ref: 'ambiguous' }], [firstClick, { ...nextClick, waitFor: ' ' }],
+    [firstClick, { ...nextClick, action: 'scroll', deltaY: 11 }], [{ action: 'key', key: 'enter' }, nextClick],
+    [{ ...firstClick, action: 'scroll', deltaY: 1 }, nextClick],
+    [firstClick, { action: 'type', text: 'a' + '\u0301'.repeat(40) }],
+    [firstClick, { action: 'type', text: 'bad\ninput' }], [firstClick, { action: 'key', key: 'alt+f4' }],
+  ]) {
+    await call('screenshot');
+    await assert.rejects(batch(invalid), Error, 'Expected rejection before input: ' + JSON.stringify(invalid));
+    assert.deepEqual(state.events, [], 'No earlier step may run before a malformed step is rejected');
+  }
+  await call('screenshot');
+  state.foreground = second.hwnd;
+  await assert.rejects(batch(clickSteps), /截图|前台|焦点|失焦|观察/);
+  state.foreground = editor.hwnd;
+  await call('screenshot');
+  state.gone = editor.hwnd;
+  await assert.rejects(batch(clickSteps), /窗口|list/);
+  assert.deepEqual(state.events, []);
+  assert.equal(state.frames.length, 0);
+  desktop.revoke();
+}
+
+// A changed target is a partial result. Never replay an earlier click or
+// silently continue typing into a different window.
+await Promise.all(['before', 'aim', 'pixels', 'focus', 'move', 'cover'].map(async cause => {
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  await call('screenshot');
+  if (cause === 'before') state.red = 255;
+  state.onDraw = frame => {
+    if (cause === 'aim' && frame.phase === 'aim') state.red = 255;
+    if (frame.phase !== 'click') return;
+    if (cause === 'pixels') state.red = 255;
+    if (cause === 'focus') state.foreground = second.hwnd;
+    if (cause === 'move') state.rect = { ...rect, y: rect.y + 1 };
+    if (cause === 'cover') state.covered = true;
+  };
+  const result = await call('batch', { steps: [...clickSteps, { action: 'type', text: 'not sent' }] });
+  assert.equal(result.performed, false, cause);
+  const noInput = cause === 'before' || cause === 'aim';
+  assert.equal(result.completed, noInput ? 0 : 1, cause);
+  assert.equal(result.timingsMs.length, result.completed);
+  assert.ok(result.stoppedReason, cause);
+  assert.deepEqual(state.events, noInput ? [] : [2, 4], cause);
+  assert.ok(!state.keys.size);
+  desktop.revoke();
+}));
+
+// User cancellation and session switches must reject the pending request
+// instead of returning a successful or resumable sequence to the model.
+await Promise.all(['abort', 'switch'].map(async cause => {
+  const { call, state, desktop } = fixture(virtualCapture);
+  const controller = new AbortController();
+  await call('list');
+  await call('screenshot');
+  state.onDraw = frame => {
+    if (frame.phase !== 'down') return;
+    if (cause === 'abort') controller.abort();
+    else state.session = 'S2';
+  };
+  await assert.rejects(call('batch', { steps: clickSteps }, controller.signal), /停止|切换|abort/i);
+  assert.deepEqual(state.events, [2, 4]);
+  assert.ok(!state.keys.size && !state.marked);
+  await assert.rejects(call('inspect'), /list/);
+  desktop.revoke();
+}));
 
 const strokes = ['M 20 20 Q 40 60 60 20', 'E 110 60 20 12'];
 // Validate the entire drawing before touching the mouse, even if the mistake
@@ -292,7 +611,7 @@ await Promise.all(['draw', 'click'].map(async action => {
     assert.deepEqual(presses.slice(0, 2), [{ x: -880, y: 60 }, { x: -840, y: 60 }]);
     assert.deepEqual(presses[2], presses[3], 'the ellipse must close before lifting');
   } else assert.deepEqual(state.events, [2, 4]);
-  checkImage(reply, action === 'draw' ? 'frame-4' : 'frame-2');
+  await checkImage(reply, state.events.length);
   assert.deepEqual(state.captures, [rect, rect]);
   const click = () => call('click', { x: 65, y: 80 });
   await click();
@@ -367,6 +686,18 @@ await Promise.all(['takeover', 'revoke', 'move', 'focus', 'cover'].map(async cau
 }
 
 const drag = { x: 15, y: 12, toHwnd: second.hwnd, toX: 32, toY: 31, holdMs: 5, durationMs: 180, dwellMs: 5 };
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  await call('screenshot', { region });
+  const local = await call('drag', { ...drag, toHwnd: editor.hwnd });
+  assert.deepEqual(local.from, { x: area.x + drag.x, y: area.y + drag.y });
+  assert.deepEqual(local.to, { x: area.x + drag.toX, y: area.y + drag.toY });
+  await call('screenshot', { region });
+  await call('draw', { strokes: ['M 20 20 L 50 25'] });
+  assert.deepEqual(state.cursor, { x: area.x + 50, y: area.y + 25 });
+  desktop.revoke();
+}
 async function observeBoth(call) {
   assert.deepEqual((await call('inspect', { selector: 'Item' })).origin, rect);
   assert.deepEqual((await call('inspect', { hwnd: second.hwnd })).origin, destination);
@@ -564,7 +895,7 @@ await Promise.all([
     await sleep(160);
     return { warnings: [] };
   };
-  await assert.rejects(call('type', { text: 'stale', inputMode: 'keyboard' }), /先重新观察/);
+  await assert.rejects(call('type', { text: 'stale', inputMode: 'window' }), /先重新观察/);
   assert.equal(inputSignal.aborted, true);
   assert.equal(state.marked, null);
   await assert.rejects(call('inspect'), /list/);
@@ -613,4 +944,4 @@ for (const stop of ['revoke', 'abort']) {
   assert.doesNotMatch(angleXssHtml, /<a /, 'Angle-bracket links must still enforce URL allowlist');
 }
 
-console.log('PASS desktop_control virtual gestures, multi-stroke drawing, capture fallback, observeAfter, drag verification, cancellation, window tracking and markdown URLs');
+console.log('PASS desktop_control regional PNGs, batch input, control refs, waitFor, interruptions, gestures, drawing, drag verification, window tracking and markdown URLs');

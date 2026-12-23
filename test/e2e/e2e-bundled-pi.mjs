@@ -15,6 +15,7 @@ import { createFixtureCapture, startDesktopTarget, until } from './desktop-targe
 const useElectron = process.argv.includes('--electron');
 const mode = useElectron ? 'source' : 'packaged';
 const desktopExpected = process.platform === 'win32';
+const desktopTarget = process.argv.includes('--desktop-target');
 const exe = path.resolve(useElectron ? 'node_modules/electron/dist/electron.exe' : process.env.HALO_PACKAGED_EXE || 'dist/win-unpacked/Pi Halo.exe');
 const fileContent = 'bundled-pi-ok\n' + '中文与转义 " \\ 🍉\n'.repeat(2048);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-bundled-pi-'));
@@ -22,7 +23,8 @@ const workspace = path.join(dir, 'workspace'), agentDir = path.join(dir, 'agent'
 for (const p of [workspace, agentDir, userData]) fs.mkdirSync(p, { recursive: true });
 const calls = [], sockets = new Set();
 let child, ws, output = '';
-let fixture, hwnd, drag, drawing, sawBorder = false, capturePad, trajectory, ink;
+let fixture, hwnd, drag, drawing, batch, sawBorder = false, capturePad, trajectory, ink;
+const batchText = 'Hello 星环 Test 2026!';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const server = http.createServer(async (req, res) => {
   if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) { res.writeHead(404); res.end(); return; }
@@ -35,7 +37,8 @@ const server = http.createServer(async (req, res) => {
     : completed === 3 && fixture ? { name: 'desktop_control', arguments: JSON.stringify({ action: 'inspect', hwnd }) }
     : completed === 4 && fixture ? { name: 'desktop_control', arguments: JSON.stringify(drag) }
     : completed === 5 && fixture ? { name: 'desktop_control', arguments: JSON.stringify({ action: 'focus', hwnd, observeAfter: true }) }
-    : completed === 6 && fixture ? { name: 'desktop_control', arguments: JSON.stringify(drawing) } : null;
+    : completed === 6 && fixture ? { name: 'desktop_control', arguments: JSON.stringify(drawing) }
+    : completed === 7 && fixture ? { name: 'desktop_control', arguments: JSON.stringify(batch) } : null;
   if (completed === 4 && fixture) {
     sawBorder = !!fixture.border(hwnd, child.pid);
     trajectory = observeDrag().catch(error => ({ error }));
@@ -101,7 +104,8 @@ try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
   fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: {
-    'halo-fixture': { baseUrl, api: 'openai-completions', apiKey: 'fixture-only', models: [{ id: 'fixture', name: 'Offline fixture', contextWindow: 32000, maxTokens: 2048 }] },
+    'halo-fixture': { baseUrl, api: 'openai-completions', apiKey: 'fixture-only', models: [{ id: 'fixture', name: 'Offline fixture',
+      ...(desktopTarget ? { input: ['text', 'image'] } : {}), contextWindow: 32000, maxTokens: 2048 }] },
   } }));
   fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'halo-fixture', defaultModel: 'fixture' }));
   const agentPrompt = 'HALO_KERNEL_CUSTOM_AGENT: preserve this role verbatim.';
@@ -156,7 +160,7 @@ try {
   assert.equal(state.data.model?.provider, 'halo-fixture');
   const auth = await evaluate('window.halo.authProviders()');
   assert.equal(auth.ok, true, 'Bundled provider login implementation is available');
-  if (process.argv.includes('--desktop-target')) {
+  if (desktopTarget) {
     assert.ok(desktopExpected);
     capturePad = await createFixtureCapture();
     fixture = await startDesktopTarget(dir);
@@ -170,6 +174,17 @@ try {
       'M ' + at(-5, 25) + ' C ' + at(15, -95) + ' ' + at(65, 95) + ' ' + at(85, -25),
       'E ' + at(145, 0) + ' 32 45',
     ] };
+    // The fixture uses physical pixels with AutoScale disabled. Anchor the
+    // field at client y=61 to the measured Apply center at client y=107.
+    const { buttonX, buttonY } = target;
+    batch = { action: 'batch', hwnd, observeAfter: true,
+      region: { x: buttonX - 56, y: buttonY - 64, width: 320, height: 88 },
+      steps: [
+        { action: 'click', x: buttonX + 160, y: buttonY - 46 },
+        { action: 'key', key: 'ctrl+a' },
+        { action: 'type', text: batchText },
+        { action: 'click', x: buttonX, y: buttonY },
+      ] };
   }
   // This promise includes a real PowerShell launch with a fresh isolated HOME.
   // Hosted Windows initialization took ~29s; ordinary IPC keeps its 15s deadline.
@@ -179,7 +194,7 @@ try {
   assert.equal(result.ok, true, JSON.stringify(result));
   console.log(`PASS ${mode} write/PowerShell turn in ${Math.round(performance.now() - promptStartedAt)}ms (deadline ${promptDeadline}ms)`);
   assert.equal(fs.readFileSync(path.join(workspace, 'engine-check.txt'), 'utf8'), fileContent);
-  assert.equal(calls.length, fixture ? 8 : desktopExpected ? 4 : 3, 'Real SDK must execute all requested tools before the final answer');
+  assert.equal(calls.length, fixture ? 9 : desktopExpected ? 4 : 3, 'Real SDK must execute all requested tools before the final answer');
   assert.ok(calls[0].tools.some(t => t.function.name === 'powershell'));
   assert.ok(!calls[0].tools.some(t => t.function.name === 'bash'));
   const policy = fs.readFileSync('assets/delivery-policy.md', 'utf8');
@@ -239,6 +254,26 @@ try {
       assert.ok(painted(40, 0) && painted(145, -45) && painted(145, 45) && !painted(145, 0), 'cubic curve and ellipse');
       await saveCapture(ink, 'ink');
       console.log(`PASS ${mode} three separate strokes, curve geometry and post-action screenshot`);
+      assert.ok(desktop.parameters.properties.action.enum.includes('batch'));
+      const content = toolResults.find(m => m.tool_call_id === 'tool-7')?.content;
+      const summary = JSON.parse(typeof content === 'string' ? content : content?.[0]?.text);
+      assert.ok(summary.action === 'batch' && summary.performed && summary.completed === batch.steps.length,
+        summary.stoppedReason || 'Real SDK must complete every batch step');
+      assert.ok(summary.observed && summary.clickable, 'Expected a usable post-batch observation');
+      assert.deepEqual(summary.region, batch.region);
+      await until(() => {
+        const win = fixture.state()[0];
+        return win.text === batchText && win.clicks === 1;
+      }, 'exact mixed-language text echo and one Apply click');
+      // The OpenAI-compatible SDK attaches tool images as a user message.
+      // Decode the actual final region sent to the local provider.
+      const image = calls.at(-1).messages.flatMap(m => Array.isArray(m.content) ? m.content : [])
+        .findLast(part => part.type === 'image_url')?.image_url?.url;
+      assert.ok(image?.startsWith('data:image/png;base64,'), 'Missing post-batch PNG at provider');
+      const { default: sharp } = await import('sharp');
+      const crop = await sharp(Buffer.from(image.split(',')[1], 'base64')).png().toFile(`test/results/${mode}-desktop-batch.png`);
+      assert.deepEqual([crop.width, crop.height], [batch.region.width, batch.region.height]);
+      console.log(`PASS ${mode} SDK batch, Unicode echo, Apply and regional screenshot (${summary.completed} steps)`);
       await until(() => !fixture.border(hwnd, child.pid), 'desktop border removed by real agent_settled');
       console.log('PASS Pi desktop inspect, real drag with receipt and automatic border cleanup without revoke');
     }

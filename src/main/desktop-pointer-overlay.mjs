@@ -8,11 +8,16 @@ import { createRequire } from 'node:module';
 export function createPointerOverlay() {
   let native, cursor, origin, destination;
 
-  function hide() {
-    cursor?.dispose();
+  // Between batch steps keep just the cursor surface, never a visible window.
+  // Fall back to destruction if hiding fails.
+  function hide(reuse = false) {
+    if (!reuse || !cursor?.hide()) {
+      cursor?.dispose();
+      cursor = undefined;
+    }
     origin?.dispose();
     destination?.dispose();
-    cursor = origin = destination = undefined;
+    origin = destination = undefined;
   }
 
   function marker(layer, point, here, scale, isStart) {
@@ -209,6 +214,12 @@ function createNative() {
     }
 
     let shown = false;
+    function hide() {
+      // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | HIDEWINDOW | NOOWNERZORDER
+      if (shown && !position(handle, 0, 0, 0, 0, 0, 0x297)) return false;
+      shown = false;
+      return true;
+    }
     function show(at) {
       // Canvas.data() and ULW_ALPHA both use premultiplied alpha, but Windows
       // expects BGRA. Reuse the DIB and scratch buffer for the entire gesture.
@@ -228,7 +239,7 @@ function createNative() {
       }
       shown = true;
     }
-    return { ctx, scale, x: point.x, y: point.y, show, dispose };
+    return { ctx, scale, x: point.x, y: point.y, show, hide, dispose };
   }
   return { surface, monitor };
 }

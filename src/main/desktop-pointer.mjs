@@ -8,6 +8,11 @@ const labels = {
 };
 export const pointerActions = Object.keys(labels);
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+const speeds = {
+  normal: { travel: px => Math.min(215, 55 + px / 6), aim: 150, press: 30, done: 90 },
+  fast: { travel: px => Math.min(110, 28 + px / 10), aim: 60, press: 20, done: 30 },
+  careful: { travel: px => Math.min(380, 100 + px / 4), aim: 360, press: 50, done: 150 },
+};
 
 function windowsMouse() {
   const koffi = createRequire(import.meta.url)('koffi');
@@ -19,6 +24,7 @@ function windowsMouse() {
   const get = user.func('int GetCursorPos(void*)');
   const key = user.func('short GetAsyncKeyState(int)');
   const metric = user.func('int GetSystemMetrics(int)');
+  const getDoubleClickTime = user.func('uint GetDoubleClickTime()');
   const down = code => key(code) < 0;
   const pos = new Int32Array(2);
   function point() {
@@ -51,7 +57,9 @@ function windowsMouse() {
     if (sent === 1 && send(1, pair.subarray(40), 40) === 1) return;
     if (sent !== 2) throw Error('系统未接受取消拖拽，请检查目标窗口');
   }
-  return { point, move, mouse, down, escape, precision: () => begin(1) === 0 ? () => end(1) : undefined };
+  return { point, move, mouse, down, escape, getDoubleClickTime,
+    doubleClickSize: () => ({ width: metric(36), height: metric(37) }),
+    precision: () => begin(1) === 0 ? () => end(1) : undefined };
 }
 
 function range(value, min, max, fallback) {
@@ -63,9 +71,34 @@ function range(value, min, max, fallback) {
 // One indivisible request per gesture. Never expose an unpaired button-down
 // to the model or keep a button pressed across asynchronous tool calls.
 export function createDesktopPointer(io = windowsMouse(), overlay = createPointerOverlay()) {
-  async function perform({ args, from, to, signal, validate, strokes = [] }) {
+  let lastClick;
+  function read(expected, left, right) {
+    const point = io.point();
+    if ((expected !== undefined && distance(point, expected) !== 0) ||
+        [16, 17, 18, 27, 91, 92, 4, 5, 6].some(io.down) || io.down(1) !== left || io.down(2) !== right) {
+      throw Error('检测到鼠标或键盘介入，已停止桌面操作');
+    }
+    return point;
+  }
+  const checkpoint = (expected = undefined) => read(expected, false, false);
+  const clear = () => overlay.hide();
+
+  // Windows groups nearby button downs. Overlap the remaining exclusion
+  // interval with aiming, never delay distant clicks or an explicit pair.
+  function separation(point, right) {
+    if (!lastClick || lastClick.right !== right) return 0;
+    const { width, height } = io.doubleClickSize?.() ?? { width: 4, height: 4 };
+    if (Math.abs(point.x - lastClick.x) * 2 > width || Math.abs(point.y - lastClick.y) * 2 > height) return 0;
+    return (io.getDoubleClickTime?.() ?? 500) + 16 - (performance.now() - lastClick.time);
+  }
+
+  async function perform({ args, from, to, signal, validate, strokes = [], pace = 'normal',
+    expectedPoint = undefined, reuseOverlay = false, beforePress = undefined }) {
+    if (typeof pace !== 'string' || !Object.hasOwn(speeds, pace)) throw Error('鼠标操作速度无效');
+    const speed = speeds[pace];
     const action = args.action;
     const drag = action === 'drag', right = action === 'right_click';
+    const click = right || action === 'click' || action === 'double_click';
     const label = labels[action];
     const hold = range(args.holdMs, 0, 3000, drag ? 100 : action === 'long_press' ? 750 : 480);
     const dwell = range(args.dwellMs, 0, 2000, 180);
@@ -74,15 +107,12 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     if (action === 'scroll' && !dx && !dy) throw Error('请指定滚轮方向及格数');
     if (drag && distance(from, to) < 5) throw Error('拖拽距离太短，请检查起点与落点');
     if (action === 'long_press' && hold < 300) throw Error('长按至少需要 300 毫秒');
-    let point = io.point(), held = false, cancelledDrag = false, samples = 0, interruptError;
+    let point = io.point(), held = false, cancelledDrag = false, samples = 0, interruptError, completed = false;
     const trail = [];
     const draw = (phase, name = label) => overlay.draw({ point, trail, phase, label: name, start: drag ? from : undefined, end: to });
     function check(expected = point) {
       if (signal.aborted) throw Error('桌面操作已停止');
-      if (distance(io.point(), expected) !== 0 || [16, 17, 18, 27, 91, 92, 4].some(io.down) ||
-          io.down(1) !== (held && !right) || io.down(2) !== (held && right)) {
-        throw Error('检测到鼠标或键盘介入，已停止桌面操作');
-      }
+      read(expected, held && !right, held && right);
     }
     function release(cancelled = false) {
       if (!held) return;
@@ -177,11 +207,18 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     const restoreTimer = io.precision?.();
     signal.addEventListener('abort', interrupt, { once: true });
     try {
-      check();
+      check(expectedPoint);
       validate('start');
-      await travel(from, Math.min(215, 55 + distance(point, from) / 6));
+      // travel advances one frame immediately. Keep short fast moves visible.
+      await travel(from, speed.travel(distance(point, from)) + (pace === 'fast' ? frameMs : 0));
       draw(action === 'hover' ? 'hover' : 'aim');
-      await pause(action === 'hover' ? hold : 150);
+      const gap = click && (pace === 'fast' || reuseOverlay || expectedPoint !== undefined) ? separation(from, right) : 0;
+      await pause(action === 'hover' ? hold : Math.max(speed.aim, gap));
+      if (beforePress && (click || action === 'scroll')) {
+        validate('start');
+        check(from);
+        await beforePress();
+      }
       validate('start');
       check(from);
       if (action === 'draw') {
@@ -201,8 +238,9 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
           check(from);
           io.mouse(right ? 8 : 2);
           held = true;
+          if (click) lastClick = { ...from, right, time: performance.now() };
           draw('down');
-          await pause(drag || action === 'long_press' ? hold : 30);
+          await pause(drag || action === 'long_press' ? hold : speed.press);
           if (drag) {
             await travel(to, duration);
             draw('drag', '待松开');
@@ -214,14 +252,15 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
         }
       }
       draw(drag ? 'drop' : 'click', drag ? '已松开' : label);
-      await wait(drag ? 130 : 90, undefined, { signal });
+      await wait(drag ? 130 : speed.done, undefined, { signal });
+      completed = true;
       return { performed: true, action, ...(drag ? { from, to, samples, released: true } : {}),
         ...(action === 'draw' ? { strokeCount: strokes.length, samples, released: true } : {}) };
     } finally {
       signal.removeEventListener('abort', interrupt);
-      try { release(true); } finally { restoreTimer?.(); overlay.hide(); }
+      try { release(true); } finally { restoreTimer?.(); overlay.hide(completed && reuseOverlay); }
       if (interruptError) throw interruptError;
     }
   }
-  return { perform };
+  return { perform, checkpoint, clear };
 }

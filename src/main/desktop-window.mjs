@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createFocusReader } from './desktop-keyboard.mjs';
 
 // Load only on first desktop use. All geometry, including WinApp coordinates,
 // is in physical screen pixels. Never use the invisible resize margin as the
@@ -46,7 +47,7 @@ export function createDesktopWindow() {
     const length = windowText(hwnd, text, text.length / 2);
     return text.toString('utf16le', 0, length * 2);
   }
-  return { read, hit, title, placement: createPlacement(user, read, minimized, ancestor),
+  return { read, hit, title, focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
     ...createBorder(user, koffi.load('gdi32.dll')) };
 }
 
