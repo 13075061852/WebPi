@@ -219,10 +219,31 @@
           </button>
         </div>
         <section id="chatWelcome" aria-label="新会话欢迎区">
-          <div class="welcome-hero">
-            <h2>今天想完成什么？</h2>
-            <p class="welcome-sub">分析项目文件、撰写文档、生成图像视频，或直接构建可预览页面</p>
-          </div>
+          <h2>今天想完成什么？</h2>
+          <svg id="welcomeCat" viewBox="0 0 240 112" fill="currentColor" data-state="idle" aria-hidden="true" focusable="false">
+            <path fill="#ff5b23" d="M19.3 66.1Q20 63 21.4 65.9C27.9 79.4 29.6 80.6 41.6 80.2Q45.6 80.1 42.1 82.2C30.6 88.9 29.2 91.5 29 103.9Q28.8 108.2 26.9 104.6C20.9 92.7 18.6 91.3 5.2 91.1Q1.2 91.1 4.7 89.2C17.5 82.3 19.2 79.2 19.3 66.1Z"/>
+            <path class="cat-tail" fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round" d="M187 92C240 90 237 44 212 34C195 27 178 37 171 24Q166 14 178 9"/>
+            <path d="M85 86C104 78 117 56 151 54C181 52 205 70 205 93Q205 104 197 111H69C66 103 70 95 85 86Z"/>
+            <path stroke="var(--reading-bg)" stroke-width="1.7" fill="none" d="M149 108C151 99 165 96 175 99M161 104Q158 105 157 108"/>
+            <g class="cat-head">
+              <path d="M59 67C55 60 51 44 53 43Q55 41 72 53Q83 48 93 49C98 41 105 31 108 31Q111 31 111 60C128 83 111 100 88 101C68 102 53 88 59 67Z"/>
+              <g class="cat-eyes">
+                <path fill="var(--reading-bg)" d="M62 75C62 69 66 65 74 67C78 73 76 79 71 80Q64 82 62 75ZM83 72C85 65 92 61 99 64Q101 73 93 76Q86 78 83 72Z"/>
+                <g class="cat-pupils">
+                  <ellipse cx="69" cy="73.5" rx="3.55" ry="4.6"/>
+                  <ellipse cx="91.5" cy="69.5" rx="3.75" ry="4.6"/>
+                </g>
+              </g>
+              <path class="cat-lids" fill="none" stroke="var(--reading-bg)" stroke-width="2.4" stroke-linecap="round" d="M62 72Q68 78 75 71M84 69Q91 75 98 67"/>
+              <path fill="var(--reading-bg)" d="M74 83Q74 82 79 81T80 85L79 86Q78 87 74 83Z"/>
+              <g stroke-width="1.7" stroke-linecap="round" fill="none">
+                <path stroke="currentColor" d="M62 78L44 71M62 83L46 82"/>
+                <path stroke="var(--reading-bg)" d="M95 81Q109 77 118 78M96 85L115 89"/>
+              </g>
+            </g>
+            <path d="M105 97Q79 99 59 90C42 82 30 94 35 102C39 109 46 111 54 111H104Z"/>
+            <path d="M41 103Q39 98 43 95M48 105Q46 99 50 97M106 95C87 99 72 94 62 91M75 108Q73 102 79 100C88 98 138 104 165 77M83 108Q82 105 85 103" fill="none" stroke="var(--reading-bg)" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
         </section>
         <div id="queueRow" hidden></div>
 
@@ -230,12 +251,16 @@
           <div id="attachRow" hidden></div>
           <div class="input-shell">
             <div id="mentionMenu" hidden><div class="mention-heading"></div><div id="mentionOptions" role="listbox" aria-label="项目文件与文件夹"></div><div class="mention-help">↑↓ 选择 · Enter 插入 · Esc 关闭</div></div>
-            <textarea id="input" rows="1" placeholder="描述你要完成的任务…  Enter 发送 · Shift+Enter 换行"></textarea>
+            <textarea id="input" rows="1" aria-label="描述任务" placeholder="描述任务，或输入 @ 引用项目文件"></textarea>
             <div class="composer-bar">
               <div class="cb-left">
                 <button id="btnAttach" title="添加文件或图片" aria-label="添加文件或图片"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg></button>
                 <button id="btnDigitalHuman" class="chip" type="button" title="创建数字人视频" hidden><svg viewBox="0 0 24 24" class="ic"><circle cx="10" cy="8" r="3"/><path d="M4 20v-3a6 6 0 0 1 12 0v3M19 8v8m-3-4h6"/></svg><span>数字人视频</span></button>
                 <button id="btnModel" class="chip"><svg viewBox="0 0 24 24" class="ic"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span id="modelChipName">模型</span></button>
+                <button id="ctxQuota" class="chip quota" type="button" aria-haspopup="dialog" aria-controls="usageDetailModal" data-empty><span id="ctxQuotaText">—</span></button>
+              </div>
+              <div class="chat-stats" id="chatStats">
+                <span class="chat-stats-empty" title="当前会话暂无上下文统计">— tokens</span>
               </div>
               <div class="cb-right">
                 <button id="btnThink" class="chip" type="button" aria-haspopup="dialog" aria-controls="thinkModal" aria-label="思考强度">
@@ -247,37 +272,20 @@
                 </button>
               </div>
             </div>
-            <div class="composer-balances">
-              <div class="composer-balances-left">
-                <span id="ctxQuota" class="chip quota"><span id="ctxQuotaText">—</span></span>
-                <span class="stat-sep" aria-hidden="true">·</span>
-                <button id="ctxVideoQuota" class="chip" type="button" title="默认视频平台账户余额，点击刷新"><span class="stat-k">视频</span> <span class="stat-m">—</span></button>
-              </div>
-              <div class="chat-stats" id="chatStats">
-                <span title="当前会话暂无上下文统计">— tokens</span>
-              </div>
-            </div>
           </div>
         </footer>
 
         <section id="welcomeSuggestions" aria-label="新会话任务建议">
-          <div class="welcome-prompts">
-            <button type="button" data-starter-id="video">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg></span>
-              <span class="starter-copy"><strong>制作电影感短片</strong><small>雨夜霓虹书店 · 缓推镜头与氛围光影</small></span>
-            </button>
-            <button type="button" data-starter-id="poster">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span>
-              <span class="starter-copy"><strong>生成棚拍产品概念图</strong><small>精密机械腕表 · 微距材质与戏剧布光</small></span>
-            </button>
-            <button type="button" data-starter-id="game">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><path d="M8 7h8a4 4 0 0 1 4 3l1 6a2 2 0 0 1-3.4 1.7L15 15H9l-2.6 2.7A2 2 0 0 1 3 16l1-6a4 4 0 0 1 4-3Z"/><path d="M6 11h4m-2-2v4m7-2h.01M18 13h.01"/></svg></span>
-              <span class="starter-copy"><strong>制作星际弹幕战机游戏</strong><small>复古像素风 · 粒子爆炸与合成音效</small></span>
-            </button>
-            <button type="button" data-starter-id="website">
-              <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" class="ic"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 8h18M8 8v13M6 5.5h.01M9 5.5h.01"/></svg></span>
-              <span class="starter-copy"><strong>设计新品品牌发布页</strong><small>极简 Hi-Fi 音箱 · 多配色交互落地页</small></span>
-            </button>
+          <div class="welcome-actions">
+            <button type="button" data-starter="project"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>分析项目</button>
+            <button type="button" data-starter="document"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6M9 16h4"/></svg>撰写文档</button>
+            <button type="button" data-starter="desktop"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M12 18v3m-4 0h8M10 8l5 3-3 1-1 3Z"/></svg>操控电脑</button>
+            <button type="button" id="toggleInspiration" aria-expanded="false" aria-controls="welcomePrompts"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4q0 8-8 9 8 1 8 9 1-8 8-9-7-1-8-9ZM18 2v6m-3-3h6"/></svg>创作灵感<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          </div>
+          <div id="welcomePrompts" hidden></div>
+          <div class="welcome-hint">
+            <span>Enter 发送 · Shift+Enter 换行</span>
+            <button id="undoStarter" type="button" hidden>撤销填入</button>
           </div>
         </section>
       </div>
@@ -473,7 +481,7 @@
         <button id="pkgApply" class="mini-btn accent">立即重载</button>
       </div>
       <div class="set-pane" id="setPane-video">
-        <div class="settings-title"><h3>视频模型</h3></div>
+        <div class="settings-title"><h3>视频模型</h3><button id="openVideoUsage" type="button" class="mini-btn" aria-haspopup="dialog" aria-controls="videoUsageModal">生成记录</button></div>
         <div class="set-body">
           <div class="video-settings-layout">
           <nav id="videoProviders" class="model-providers" aria-label="视频厂家"></nav>

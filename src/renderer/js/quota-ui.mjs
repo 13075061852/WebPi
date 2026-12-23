@@ -64,6 +64,8 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     const providerPrefix = providerName ? `${providerName} · ` : "";
     const q = S.quota.provider === provider ? S.quota.data : null;
     el.classList.remove("low", "kind-plain");
+    delete el.dataset.empty;
+    delete el.dataset.windows;
     el.dataset.portal = "";
     el.style.cursor = "pointer";
     if (q?.authExpired) {
@@ -75,7 +77,7 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     if (q?.kind === "points" && !q.error) {
       el.classList.add("kind-plain");
       textEl.innerHTML = `<span class="stat-item"><span class="stat-k">${esc(q.label)}</span> <span class="stat-v">${esc((q.value ?? 0).toLocaleString())}</span></span>`;
-      el.title = `${providerPrefix}${q.label}余额（每步操作后刷新）`;
+      el.title = `${providerPrefix}${q.label}余额 ${(q.value ?? 0).toLocaleString()}（每步操作后刷新）`;
       return;
     }
     if (q?.kind === "balance" && !q.error) {
@@ -83,24 +85,27 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
       const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
       const amount = (q.value ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       textEl.innerHTML = `<span class="stat-v">${esc(sym + amount)}</span>`;
-      el.title = `${providerPrefix}${q.label}（每步操作后刷新）${q.voucher > 0 ? ` · 代金券 ${sym}${q.voucher.toLocaleString()}` : ""}`;
+      el.title = `${providerPrefix}${q.label} ${sym}${amount}（每步操作后刷新）${q.voucher > 0 ? ` · 代金券 ${sym}${q.voucher.toLocaleString()}` : ""}`;
       return;
     }
     if (q?.kind === "windows" && Array.isArray(q.windows) && q.windows.length) {
+      // A depleted add-on or code completion allowance need not block chat.
+      const chat = q.windows.filter(w => !(provider === "kimi-coding" && w.label === "加量包")
+        && !(provider === "github-copilot" && w.label === "代码补全"));
+      const tight = (chat.length ? chat : q.windows).reduce((a, b) => (b.remaining < a.remaining ? b : a));
+      el.dataset.windows = q.windows.length > 2 ? "many" : "few";
       const parts = q.windows.map((w) => {
         const pct = quotaPercent(w.remaining);
         const reset = w.resetAt ? new Date(w.resetAt * 1000).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
         return {
-          html: `<span class="stat-item"><span class="stat-k">${esc(w.label)}</span> <span class="stat-v">${esc(pct)}</span></span>`,
-          remaining: w.remaining,
+          html: `<span class="stat-item${w === tight ? " primary" : ""}"><span class="stat-k">${esc(w.label)}</span> <span class="stat-v">${esc(pct)}</span></span>`,
           title: `${w.label} 剩余 ${pct}${reset ? ` · ${reset} 重置` : ""}`,
         };
       });
-      const tight = parts.reduce((a, b) => (b.remaining < a.remaining ? b : a));
       const hasReset = provider === "openai-codex";
       const resetValid = Number.isSafeInteger(q.resetCredits) && q.resetCredits >= 0;
       const resetHtml = hasReset
-        ? `<span class="stat-item"><span class="stat-k">重置</span> ${resetValid ? `<span class="stat-v">${q.resetCredits}</span>` : `<span class="stat-m">—</span>`}</span>`
+        ? `<span class="stat-item stat-reset"><span class="stat-k">重置</span> ${resetValid ? `<span class="stat-v">${q.resetCredits}</span>` : `<span class="stat-m">—</span>`}</span>`
         : "";
       const resetTip = hasReset ? `重置卡 ${resetValid ? `${q.resetCredits} 次` : "—"}` : "";
       textEl.innerHTML = '<span class="stat-k">剩余</span>' +
@@ -136,6 +141,7 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
       return;
     }
     textEl.textContent = q?.error ? "额度 —" : "—";
+    if (!q?.error) el.dataset.empty = "";
     el.title = q?.error
       ? `${providerPrefix}额度接口暂不可用`
       : portal

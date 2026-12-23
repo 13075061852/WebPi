@@ -1,0 +1,200 @@
+/* Only the empty chat is solid. Keep palettes, wallpapers and the normal composer intact. */
+#chatWelcome, #welcomeSuggestions, #messages:empty { display: none; }
+#chat:has(#messages:empty) {
+  background: var(--reading-bg);
+  backdrop-filter: none;
+}
+#chat:has(#messages:empty) #chatHead { border-bottom-color: transparent; }
+#chatStage:has(#messages:empty) {
+  overflow-y: auto;
+  overflow-x: hidden;
+  container-type: size;
+  --welcome-gutter: 24px;
+  --welcome-width: 728px;
+}
+#chatStage:has(#messages:empty) :is(#chatWelcome, #composer, #welcomeSuggestions) {
+  width: 100%;
+  max-width: var(--welcome-width);
+  padding: 0 var(--welcome-gutter);
+  margin-inline: auto;
+  flex: none;
+}
+#chatStage:has(#messages:empty) #chatWelcome {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  /* Leave room below for suggestions without shifting the input as text is entered. */
+  margin-top: round(nearest, max(20px, 50cqh - 145px), 1px);
+  user-select: none;
+}
+#chatWelcome h2 {
+  margin: 0 0 25px 1px;
+  color: var(--txt);
+  font-size: 27px;
+  line-height: 1.37;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+#welcomeCat {
+  width: min(180px, 40%);
+  height: auto;
+  flex: none;
+  margin: 0 26px -1px 0;
+  overflow: visible;
+  pointer-events: none;
+  color: light-dark(#191919, #f4f4f3);
+}
+.cat-pupils { transform: translate(var(--look-x, -2px), var(--look-y, 1px)); }
+.cat-lids { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .cat-head { transform-origin: 111px 87px; transition: transform .3s var(--ease); }
+  .cat-pupils { transition: transform .13s ease-out; }
+  #welcomeCat[data-active] .cat-eyes { animation: cat-blink 5.8s infinite; }
+  #welcomeCat[data-active] .cat-tail { animation: cat-sway 7.2s ease-in-out infinite; }
+  #welcomeCat[data-state="watch"] .cat-head { transform: translateY(-6px) rotate(8deg); }
+  #welcomeCat[data-state="type"] .cat-head { transform: rotate(-4deg); }
+  #welcomeCat[data-state="sleep"] .cat-head { transform: translateY(5px) rotate(-8deg); }
+  #welcomeCat[data-state="sleep"] .cat-eyes, #welcomeCat[data-state="sleep"] .cat-tail { animation: none; }
+  #welcomeCat[data-state="sleep"] .cat-eyes { opacity: 0; }
+  #welcomeCat[data-state="sleep"] .cat-lids { opacity: 1; }
+}
+@keyframes cat-blink {
+  0%, 42%, 46%, 100% { clip-path: inset(0) fill-box; }
+  44% { clip-path: inset(48% 0) fill-box; }
+}
+/* Bend only the tip. The base stays planted and the outline remains vector-sharp. */
+@keyframes cat-sway {
+  24%, 62% { d: path("M187 92C240 90 237 44 212 34C195 27 178 37 171 24Q166 14 178 9"); }
+  35% { d: path("M187 92C240 90 237 43 210 34C191 28 177 38 164 27Q155 18 162 9"); }
+  48% { d: path("M187 92C240 90 237 44 214 34C200 28 183 37 179 24Q176 13 190 10"); }
+}
+
+#chatStage:has(#messages:empty) #queueRow {
+  width: min(680px, 100% - var(--welcome-gutter) * 2);
+  margin: 0 auto 10px;
+}
+#chatStage:has(#messages:empty) .input-shell {
+  margin: 0;
+  padding: 0 13px 12px;
+  border-radius: 18px;
+  background: var(--reading-bg);
+}
+#chatStage:has(#messages:empty) .input-shell:focus-within { border-color: color-mix(in srgb, var(--txt-faint) 48%, var(--reading-bg)); }
+#chatStage:has(#messages:empty) #input {
+  min-height: 87px;
+  padding: 16px 7px 8px;
+  font-size: 15px;
+  line-height: 1.7;
+  border-radius: 0;
+}
+#chatStage:has(#messages:empty) .composer-bar { padding: 0; }
+#chatStage:has(#messages:empty) .cb-left { gap: 5px; }
+#chatStage:has(#messages:empty) .cb-right { gap: 6px; }
+#chatStage:has(#messages:empty) .composer-bar .chip { height: 32px; font-size: 13px; }
+#chatStage:has(#messages:empty) #btnModel { color: var(--txt); }
+#chatStage:has(#messages:empty) #btnModel::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 3px;
+  flex: none;
+  color: var(--txt-faint);
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+#chatStage:has(#messages:empty) #btnAttach {
+  width: 32px;
+  height: 32px;
+  border-color: var(--hair);
+  color: var(--txt);
+  justify-content: center;
+}
+#chatStage:has(#messages:empty) #btnAttach .ic { width: 16px; height: 16px; }
+#chatStage:has(#messages:empty) #btnSend { width: 34px; height: 34px; }
+#chatStage:has(#messages:empty) #btnSend .ic { width: 18px; height: 18px; }
+#chatStage:has(#messages:empty) #chatStats { display: none; }
+#chatStage:has(#messages:empty) #mentionOptions { max-height: clamp(80px, 50cqh - 164px, 280px); }
+
+#chatStage:has(#messages:empty) #welcomeSuggestions {
+  display: block;
+  margin-block: 16px 28px;
+  min-height: 36px;
+}
+.welcome-actions, .welcome-hint {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#welcomeSuggestions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 10px;
+  min-height: 34px;
+  border-radius: 8px;
+  color: var(--txt-faint);
+  font-size: 13px;
+}
+#welcomeSuggestions button:is(:hover, [aria-expanded="true"]) {
+  color: var(--txt);
+  background: rgba(var(--ink-rgb), .045);
+}
+#welcomeSuggestions button:focus-visible { outline: 2px solid var(--txt-dim); }
+#welcomeSuggestions .ic { width: 16px; height: 16px; }
+#toggleInspiration { margin-left: auto; }
+#toggleInspiration .chev { width: 12px; height: 12px; }
+#toggleInspiration[aria-expanded="true"] .chev { transform: rotate(180deg); }
+#welcomePrompts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+  margin-top: 10px;
+}
+#welcomePrompts button {
+  min-height: 42px;
+  justify-content: space-between;
+  border-top: 1px solid var(--hair);
+  border-radius: 0;
+  color: var(--txt);
+  text-align: left;
+}
+#welcomePrompts button::after { content: '↖'; color: var(--txt-faint); }
+.welcome-hint { justify-content: center; font-size: 12px; color: var(--txt-faint); }
+#chatStage:has(#input:placeholder-shown) .welcome-hint,
+#chatStage:has(#input:not(:placeholder-shown)) :is(.welcome-actions, #welcomePrompts) { display: none; }
+@container chat-stage (max-width: 635px) {
+  #chatStage:has(#messages:empty) :is(#chatWelcome, #composer, #welcomeSuggestions) { --welcome-gutter: 16px; }
+  #chatStage:has(#messages:empty) .input-shell { padding: 0 10px 7px; }
+  #chatWelcome h2 { margin-bottom: 16px; font-size: 23px; }
+  #welcomeCat { margin-right: 12px; }
+  #chatStage:has(#messages:empty) #welcomeSuggestions { margin-top: 12px; }
+  .welcome-actions { gap: 8px; }
+  #welcomeSuggestions .welcome-actions > button {
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding-inline: 8px;
+    gap: 6px;
+    white-space: nowrap;
+    border: 1px solid var(--hair);
+    border-radius: 999px;
+    color: var(--txt-dim);
+  }
+  #welcomeSuggestions .welcome-actions > button:is(:hover, [aria-expanded="true"]) {
+    border-color: var(--hair-2);
+    color: var(--txt);
+  }
+  #toggleInspiration { margin-left: 0; }
+  #toggleInspiration .chev { margin-left: -3px; }
+  #welcomePrompts { column-gap: 8px; }
+}
+@container chat-stage (max-width: 455px) {
+  .welcome-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container chat-stage (max-width: 395px) {
+  #chatWelcome h2 { font-size: 20px; margin-bottom: 12px; }
+  #welcomeCat { margin-right: 6px; }
+  #welcomeSuggestions button { font-size: 12px; padding-inline: 4px; gap: 4px; }
+  #chatStage:has(#messages:empty) #input { font-size: 14px; }
+}

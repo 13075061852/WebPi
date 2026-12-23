@@ -7,6 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { recordVideoClip } from '../helpers/video-clip.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -33,6 +34,12 @@ fs.writeFileSync(jobsFile, '[]');
 const bootstrap = path.join(fixture, 'bootstrap.cjs');
 fs.writeFileSync(bootstrap, `
 const fs = require('node:fs');
+// Settings opens on the plugin catalog first. Keep that unrelated search offline.
+const { ipcMain } = require('electron');
+const register = ipcMain.handle.bind(ipcMain);
+const catalog = new Map([['halo:pkg-search', { items: [], total: 0 }], ['halo:pkg-installed', []]]);
+ipcMain.handle = (channel, handler) => register(channel, catalog.has(channel)
+  ? async () => ({ ok: true, data: catalog.get(channel) }) : handler);
 const fixtureFetch = async (input, options = {}) => {
   const url = new URL(typeof input === 'string' ? input : input.url);
   const method = options.method || 'GET';
@@ -142,18 +149,7 @@ try {
   assert.equal(await evaluate('typeof window.halo.videoHistoryPlayback'), 'function', 'Expose the production playback IPC through preload');
   await command('Page.bringToFront');
   await command('Emulation.setFocusEmulationEnabled', { enabled: true });
-  const clip = await evaluate(`(async () => {
-    const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
-    const context=canvas.getContext('2d'),stream=canvas.captureStream(15);
-    const mime=MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42001E')?'video/mp4;codecs=avc1.42001E':'video/webm';
-    const recorder=new MediaRecorder(stream,{mimeType:mime}),chunks=[];
-    recorder.ondataavailable=event=>chunks.push(event.data);
-    const finished=new Promise(resolve=>{recorder.onstop=resolve;});recorder.start();
-    for(let frame=0;frame<12;frame++) {context.fillStyle='#213b65';context.fillRect(0,0,320,180);context.fillStyle='#fff';context.font='20px sans-serif';context.fillText('VIDEO HISTORY '+frame,40,95);await new Promise(resolve=>setTimeout(resolve,70));}
-    recorder.stop();await finished;stream.getTracks().forEach(track=>track.stop());
-    const bytes=new Uint8Array(await new Blob(chunks).arrayBuffer());
-    return {data:btoa(String.fromCharCode(...bytes)),mime:mime.split(';')[0],ext:mime.includes('mp4')?'mp4':'webm'};
-  })()`);
+  const clip = await evaluate(recordVideoClip);
   const bytes = Buffer.from(clip.data, 'base64');
   assert.ok(bytes.length > 100, 'Fixture must contain actual encoded video frames');
   fs.writeFileSync(clipFile, bytes); fs.writeFileSync(mimeFile, clip.mime);
@@ -194,8 +190,16 @@ try {
   assert.equal(byId.get('already-deleted').localStatus, 'deleted');
   assert.equal(requests().length, 0, 'Listing history must not probe remote addresses or query a paid provider');
 
-  await pointerClick('#ctxVideoQuota');
+  await pointerClick('#btnSettings');
+  await waitFor(() => evaluate('document.querySelector("#settingsModal").classList.contains("show") && !document.querySelector("#settingsModal").style.opacity'), 'Settings must finish opening');
+  await pointerClick('.set-nav[data-pane="video"]');
+  await command('Emulation.setDeviceMetricsOverride', { width:520, height:720, deviceScaleFactor:1, mobile:false });
+  await sleep(350);
+  const settingsImage = await command('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(reportDir, 'video-settings-narrow.png'), Buffer.from(settingsImage.data, 'base64'));
+  await pointerClick('#openVideoUsage');
   await waitFor(() => evaluate(`!document.querySelector('#videoUsageModal').hidden&&document.querySelectorAll('#videoUsageBody .video-history-record').length===${jobs.length}`), 'Video history records did not render');
+  await command('Emulation.clearDeviceMetricsOverride');
   assert.ok((await evaluate(`document.querySelector(${JSON.stringify(row('current-local'))}).textContent`)).includes('1.144 积分'));
   assert.ok((await evaluate(`document.querySelector(${JSON.stringify(row('legacy-no-address'))}).textContent`)).includes('预估 4.5 USD'));
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(source('current-local', 'local') + ' .video-history-address')}).textContent`), localFile);
@@ -203,7 +207,7 @@ try {
   assert.match(await evaluate(`document.querySelector(${JSON.stringify(source('already-deleted', 'local') + ' .video-history-source-status')}).textContent`), /删除/);
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(source('already-deleted', 'local') + ' .video-history-play')}).disabled`), true);
   assert.equal(await evaluate(`document.querySelector(${JSON.stringify(row('legacy-no-address'))}).querySelectorAll('.video-history-play').length`), 0, 'An old record must not invent a playable address');
-  assert.equal(requests().length, 0, 'Opening the history panel must remain a local read');
+  assert.deepEqual(requests().map(item => new URL(item.url).origin), [], 'Opening the history panel must remain a local read');
   await sleep(350); // Capture the settled modal rather than its opening fade.
   const listImage = await command('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(reportDir, 'video-history-list.png'), Buffer.from(listImage.data, 'base64'));
@@ -265,6 +269,11 @@ try {
   await waitFor(() => evaluate('document.querySelector("#videoUsageModal").hidden'), 'History modal must close');
   assert.equal(await evaluate('document.querySelectorAll("#videoUsageBody .video-history-player").length'), 0, 'Closing history must remove players');
   assert.equal(await evaluate('window.__videoHistoryClosePlayer.paused&&!window.__videoHistoryClosePlayer.getAttribute("src")'), true, 'Close must stop and release the previous video source');
+  await pointerClick('#openVideoUsage');
+  await waitFor(() => evaluate('document.querySelector("#videoUsageModal").classList.contains("show")'), 'Reopen history');
+  for (const type of ['keyDown', 'keyUp']) await command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await waitFor(() => evaluate('document.querySelector("#videoUsageModal").hidden'), 'Escape must close history');
+  assert.ok(await evaluate('document.querySelector("#settingsModal.show #setPane-video.active") && document.activeElement.id === "openVideoUsage"'), 'Return to video settings and restore focus');
   const network = requests();
   assert.ok(network.every(item => new URL(item.url).origin === 'https://video-history.invalid' && ['HEAD', 'GET'].includes(item.method)), 'Only in-memory media probes and streaming are permitted');
   assert.ok(network.every(item => !item.headers.authorization && !item.headers.cookie), 'History playback must not attach API credentials');

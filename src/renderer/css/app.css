@@ -3,6 +3,8 @@
    Minimal monochrome console · two themes: 黑 (dark) / 白 (light)
    ============================================================ */
 
+@import url("./welcome.css");
+
 :root {
   /* dark — neutral gray chrome around a deeper reading surface */
   --bg0: #202020;
@@ -2728,7 +2730,7 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .composer-bar #btnSend { width: 26px; height: 26px; flex: none; }
 .composer-bar #btnSend .ic { width: 14px; height: 14px; }
 .cb-left, .cb-right { display: flex; align-items: center; gap: 6px; }
-.cb-left { flex: 1; min-width: 0; } /* 左侧可收缩：空间不足时模型名先省略，额度/思考芯片不折行 */
+.cb-left { flex: 1; min-width: 0; container: model-controls / inline-size; }
 .cb-left > button, .chip {
   display: flex; align-items: center; gap: 5px;
   height: 28px;
@@ -2747,50 +2749,40 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
   border-color: var(--hair-2);
 }
 .chip .ic { width: 13px; height: 13px; }
-/* 输入框：底部状态条（弱标签 + 清晰数值 + 环形上下文指示） */
-.chip.quota { cursor: pointer; }
-.chip.quota:hover { color: var(--txt); background: transparent; border-color: transparent; }
-#ctxQuotaText {
-  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 7px;
-  font-size: 11.5px; white-space: nowrap;
-}
-.composer-balances {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  min-height: 29px;
-  box-sizing: border-box;
-  padding: 5px 14px;
-  border-top: 1px solid var(--hair);
-  border-radius: 0 0 13px 13px;
-  background: color-mix(in srgb, var(--panel-2) 55%, transparent);
+/* 模型与额度共用一行。按右侧控件占位后的实际空间收起次要信息。 */
+#ctxQuota {
+  max-width: 60%;
   font-variant-numeric: tabular-nums;
+  color: var(--txt-dim);
 }
-.composer-balances-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 7px;
-  min-width: 0;
+#ctxQuota[data-empty] #ctxQuotaText { display: none; }
+#ctxQuota[data-empty]::before { content: '用量'; }
+#ctxQuotaText {
+  display: inline-flex; align-items: center; gap: 6px;
+  min-width: 0; overflow: hidden;
+  font-size: 12px;
 }
-:root:not([data-theme="light"]) .composer-balances { background: rgba(255, 255, 255, 0.025); }
-.composer-balances .chip {
-  min-width: 0; height: auto; padding: 1px 0; border-color: transparent; background: transparent;
-  font-size: 11.5px; line-height: 1.4; white-space: nowrap; color: var(--txt-faint);
+.composer-bar .stat-item { display: inline-flex; align-items: baseline; gap: 4px; flex: none; }
+.composer-bar .stat-k, .composer-bar .stat-m { color: var(--txt-faint); font-weight: 400; }
+.composer-bar .stat-v { color: var(--txt); font-weight: 500; }
+.composer-bar .stat-sep { color: var(--txt-faint); opacity: 0.45; user-select: none; line-height: 1; }
+#ctxQuota:hover .stat-k { color: var(--txt-dim); }
+@container model-controls (max-width: 500px) {
+  #btnDigitalHuman span,
+  #ctxQuota[data-windows="many"] #ctxQuotaText > :not(.primary),
+  #ctxQuotaText .stat-reset, #ctxQuotaText .stat-sep:has(+ .stat-reset) { display: none; }
 }
-.composer-balances .stat-item { display: inline-flex; align-items: baseline; gap: 4px; }
-.composer-balances .stat-k { color: var(--txt-faint); font-weight: 400; }
-.composer-balances .stat-v { color: var(--txt); font-weight: 500; }
-.composer-balances .stat-u { color: var(--txt-faint); font-weight: 400; margin-left: 2px; }
-.composer-balances .stat-m { color: var(--txt-faint); font-weight: 400; }
-.composer-balances .stat-sep { color: var(--txt-faint); opacity: 0.45; user-select: none; line-height: 1; }
-.composer-balances #ctxVideoQuota { display: inline-flex; align-items: baseline; gap: 4px; text-align: left; }
-.composer-balances #ctxVideoQuota,
-.composer-balances #ctxVideoQuota:hover { border-color: transparent; background: transparent; }
-.composer-balances #ctxVideoQuota:hover .stat-k,
-.composer-balances #ctxQuota:hover .stat-k { color: var(--txt-dim); }
+@container model-controls (max-width: 400px) {
+  #ctxQuotaText > .stat-k { display: none; }
+  #ctxQuotaText { gap: 4px; }
+}
+@container model-controls (max-width: 320px) {
+  #ctxQuota[data-windows] #ctxQuotaText > :not(.primary) { display: none; }
+  .composer-bar #ctxQuota { padding-inline: 3px; }
+}
+@container chat-stage (max-width: 560px) {
+  .chat-stats .ch-stat, .chat-stats .stat-sep { display: none; }
+}
 #videoBalance { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:8px; width:100%; padding:16px 18px; margin:0 0 18px; text-align:left; color:var(--txt); cursor:pointer; background:var(--bg0); border:1px solid var(--hair); border-radius:12px; }
 #videoBalance:hover { border-color:var(--hair-2); }
 .video-balance-label { font-size:12px; color:var(--txt-dim); }
@@ -2799,7 +2791,7 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 .video-balance-refresh { position:absolute; right:18px; top:50%; transform:translateY(-50%); font-size:20px; color:var(--txt-dim); }
 .video-config-title { flex-wrap:wrap; }
 .chip.quota.low #ctxQuotaText,
-.chip.quota.low #ctxQuotaText .stat-v { color: var(--warn); }
+.chip.quota.low #ctxQuotaText .primary .stat-v { color: var(--warn); }
 #btnModel { min-width: 0; flex: 0 1 auto; }
 #btnModel .ic { flex: none; }
 .composer-bar .cb-right { flex: none; margin-left: 8px; }
@@ -3656,7 +3648,6 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 }
 .image-viewer footer button { display: grid; place-items: center; padding: 0; line-height: 1; }
 .image-viewer footer button svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-#ctxQuota { cursor: pointer !important; }
 .usage-detail-panel { width: min(700px, 92vw); height: 84vh; max-height: 84vh; }
 .usage-detail-panel .modal-head { flex-shrink: 0; }
 :is(#usageDetailBody, #videoUsageBody) { padding: 20px 24px; flex: 1; min-height: 0; scrollbar-gutter: stable; }
@@ -3859,6 +3850,10 @@ details.process-group[open]::details-content { height: auto; opacity: 1; }
 #videoSettingsResult { margin-top: 16px; font-size: 13px; color: var(--ok); overflow-wrap: anywhere; }
 #videoSettingsResult.error { color: var(--err); }
 @media (max-width: 700px) { .video-settings-layout { grid-template-columns: 120px minmax(0, 1fr); gap: 10px; } }
+@media (max-width: 780px) {
+  .video-fields { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .video-config-actions { flex-wrap: wrap; }
+}
 .artifact-video-row { width:100%; }
 .pv-video { width: 100%; height: 100%; object-fit: contain; background: #111; }
 .server-row { display: flex; align-items: center; margin: 5px 10px; border-radius: 10px; padding: 4px 8px; }
@@ -4116,8 +4111,7 @@ body:not(.focus-mode):not(.preview-collapsed):not(.preview-auto-collapsed) #layo
 /* Sidebar and chat already supply the translucent surface underneath their headers. */
 :root[data-wallpaper]:not([data-wallpaper=""]) :is(#sideNav, #chatHead) { background: transparent; }
 :root[data-wallpaper]:not([data-wallpaper=""]) :is(#sidebar,#chat) { backdrop-filter: blur(calc(12px * var(--wallpaper-cover, .65))); }
-:root[data-wallpaper]:not([data-wallpaper=""]) .input-shell,
-:root[data-wallpaper]:not([data-wallpaper=""]) .starter-entry {
+:root[data-wallpaper]:not([data-wallpaper=""]) .input-shell {
   background: color-mix(in srgb, var(--panel) calc(var(--wallpaper-cover, .65) * 100%), transparent);
 }
 :root[data-wallpaper]:not([data-wallpaper=""]) :is(.md, .md-view) a {
@@ -4205,221 +4199,6 @@ body:not(.focus-mode):not(.preview-collapsed):not(.preview-auto-collapsed) #layo
 /* Folder toggles stay stationary while expanding conversations. */
 .server-group-toggle:active,.conversation-fold:active{transform:none}
 
-/* New conversations: centered hero, elevated composer, and 2×2 starter grid. */
-#chat:has(#messages:empty) #chatHead { border-bottom-color: transparent; }
-#chat:has(#messages:empty) #chatStats { display: none; }
-#messages:empty { display: none; }
-#chatWelcome, #welcomeSuggestions { display: none; }
-
-#chatStage:has(#messages:empty) {
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-#chatStage:has(#messages:empty) #chatWelcome {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  width: 100%;
-  max-width: 748px;
-  margin: auto auto 0;
-  padding: 28px 24px 20px;
-  color: var(--txt);
-}
-#chatStage:has(#messages:empty) #queueRow {
-  width: min(700px, calc(100% - 48px));
-  margin: 0 auto 10px;
-}
-#chatStage:has(#messages:empty) #composer {
-  max-width: 748px;
-  padding: 0 24px;
-}
-#chatStage:has(#messages:empty) .input-shell {
-  margin: 0;
-  border-radius: 18px;
-  border-color: var(--hair-2);
-  box-shadow: 0 6px 24px rgba(var(--ink-rgb), 0.055), 0 1px 3px rgba(var(--ink-rgb), 0.04);
-}
-:root:not([data-theme="light"]) #chatStage:has(#messages:empty) .input-shell {
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.2);
-}
-#chatStage:has(#messages:empty) #input {
-  min-height: 70px;
-  padding: 15px 16px 8px;
-  font-size: 13.5px;
-}
-#chatStage:has(#messages:empty) .composer-bar {
-  height: auto;
-  padding: 4px 11px 8px;
-}
-#chatStage:has(#messages:empty) .composer-balances {
-  border-radius: 0 0 17px 17px;
-  padding: 6px 15px;
-}
-#chatStage:has(#messages:empty) #btnSend {
-  width: 30px;
-  height: 30px;
-}
-#chatStage:has(#messages:empty) #welcomeSuggestions {
-  display: block;
-  width: 100%;
-  max-width: 748px;
-  margin: 16px auto auto;
-  padding: 0 24px 48px;
-}
-
-.welcome-hero {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  width: 100%;
-}
-#chatWelcome h2 {
-  margin: 0 0 6px;
-  font-size: 27px;
-  line-height: 1.28;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  color: var(--txt);
-}
-.welcome-sub {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--txt-faint);
-}
-
-.welcome-prompts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.starter-entry {
-  --st-accent: var(--txt-dim);
-  position: relative;
-  border: 1px solid var(--hair);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--panel-2) 55%, var(--panel));
-  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease;
-}
-:root:not([data-theme="light"]) .starter-entry { background: var(--panel); }
-.starter-entry:hover {
-  background: var(--panel);
-  border-color: var(--hair-2);
-  box-shadow: 0 6px 18px rgba(var(--ink-rgb), 0.05);
-  transform: translateY(-1px);
-}
-:root:not([data-theme="light"]) .starter-entry:hover {
-  background: var(--panel-2);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
-}
-.starter-entry[data-starter-id="video"] { --st-accent: #6366f1; }
-.starter-entry[data-starter-id="poster"] { --st-accent: #d97706; }
-.starter-entry[data-starter-id="game"] { --st-accent: #0d9488; }
-.starter-entry[data-starter-id="website"] { --st-accent: #2563eb; }
-.welcome-prompts button {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  width: 100%;
-  height: 100%;
-  padding: 13px 14px 14px;
-  text-align: left;
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: var(--txt);
-}
-.welcome-prompts button:active { transform: none; }
-.welcome-prompts button:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: 2px; }
-.starter-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.starter-entry:has(.starter-source) .starter-head {
-  padding-right: 44px;
-}
-.starter-arrow {
-  flex: none;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--txt-faint);
-  opacity: .52;
-  transition: opacity .16s ease, transform .16s ease, color .16s ease;
-}
-.starter-entry:hover .starter-arrow {
-  opacity: 1;
-  color: var(--txt);
-  transform: translate(1.5px, -1.5px);
-}
-.starter-icon {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--st-accent) 11%, transparent);
-  color: color-mix(in srgb, var(--st-accent) 88%, var(--txt));
-}
-:root:not([data-theme="light"]) .starter-icon {
-  background: color-mix(in srgb, var(--st-accent) 16%, transparent);
-  color: color-mix(in srgb, var(--st-accent) 72%, #ffffff);
-}
-.starter-icon .ic { display: block; width: 16px; height: 16px; stroke-width: 1.7; }
-.starter-copy { display: block; min-width: 0; }
-.welcome-prompts strong {
-  display: block;
-  font-size: 13px;
-  line-height: 1.35;
-  font-weight: 550;
-  color: var(--txt);
-}
-.welcome-prompts small {
-  display: block;
-  margin-top: 3px;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--txt-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.starter-source {
-  position: absolute;
-  top: 13px;
-  right: 12px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  font-size: 10.5px;
-  line-height: 1.4;
-  color: var(--txt-faint);
-  text-decoration: none;
-  opacity: .68;
-  transition: opacity .16s ease, color .16s ease, background .16s ease;
-}
-.starter-entry:hover .starter-source { opacity: 1; }
-.starter-source:hover { color: var(--txt); background: rgba(var(--ink-rgb), 0.06); }
-.starter-source:focus-visible { opacity: 1; outline: 2px solid var(--txt-dim); outline-offset: 2px; }
-@container chat-stage (max-width: 540px) {
-  #chatStage:has(#messages:empty) #chatWelcome { padding: 20px 16px 16px; }
-  #chatStage:has(#messages:empty) #composer { padding: 0 16px; }
-  #chatStage:has(#messages:empty) #welcomeSuggestions { padding: 0 16px 32px; }
-  #chatWelcome h2 { font-size: 22px; }
-  .welcome-sub { font-size: 12px; }
-  .welcome-prompts { grid-template-columns: 1fr; gap: 8px; }
-  .welcome-prompts button { flex-direction: row; align-items: center; gap: 11px; padding: 11px 14px 11px 12px; }
-  .starter-entry:has(.starter-source) button { padding-right: 56px; }
-  .starter-head { display: contents; padding-right: 0; }
-  .starter-arrow { order: 3; margin-left: auto; }
-  .starter-source { top: 50%; transform: translateY(-50%); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .starter-entry, .starter-arrow { transition: none; }
-  .starter-entry:hover, .starter-entry:hover .starter-arrow { transform: none; }
-}
 
 /* Terminal surface shares the wallpaper overlay; xterm paints only its content. */
 #termView{background:var(--bg1)}

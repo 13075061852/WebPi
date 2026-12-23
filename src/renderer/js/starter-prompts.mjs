@@ -1,5 +1,11 @@
 // Curated starter prompts showcasing Pi Halo's core creative & engineering workflows.
-// Clicking a card inserts an editable Chinese brief without sending a request automatically.
+// A starter is an editable draft, never a send command.
+export const quickPrompts = {
+  project: '分析当前项目的目录结构、技术栈和关键入口，按优先级列出值得改进的地方。先给出分析，暂时不要修改文件。',
+  document: '根据当前项目整理一份给新成员的上手文档，包含安装、运行、测试步骤和常见问题。',
+  desktop: '打开画图，用鼠标画一只蓝色小象。先画轮廓，再补上耳朵、眼睛和鼻子，最后上色。暂时不要保存。',
+};
+
 export const starterPrompts = [
   {
     id: 'video',

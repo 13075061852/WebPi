@@ -88,6 +88,14 @@ try {
 
   await send('Emulation.setDeviceMetricsOverride', {width:1280,height:900,deviceScaleFactor:1,mobile:false});
   const state = () => evaluate('({theme:document.documentElement.dataset.theme,palette:document.documentElement.dataset.palette||"",wallpaper:document.documentElement.dataset.wallpaper||"",surface:document.documentElement.dataset.surface||"",saved:localStorage.getItem("halo-theme")})');
+  // The outgoing page may still have the expected button pressed during navigation.
+  const reloadTheme = async selected => {
+    const previous = await evaluate('performance.timeOrigin');
+    await send('Page.reload');
+    const selector = JSON.stringify('[data-theme-choice="' + selected + '"]');
+    await waitFor(() => evaluate('performance.timeOrigin !== ' + previous + ' && !!window.__haloDispatch && document.querySelector('
+      + selector + ')?.getAttribute("aria-pressed")==="true"'), 'Theme not restored in the new document: ' + selected);
+  };
   const check = async (selected, palette = selected) => {
     const value = await state();
     assert.equal(value.theme, palette); assert.equal(value.surface, '');
@@ -193,8 +201,8 @@ try {
   fs.writeFileSync(path.join(fixture,'live-motion.json'),JSON.stringify(liveMotion,null,2));
   await send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
   // Reopen a real saved glass preference; theme.js runs before the module app.
-  await evaluate('localStorage.setItem("halo-theme","glass");location.reload()');
-  await waitFor(()=>evaluate('!!window.__haloDispatch && document.querySelector("[data-theme-choice=light]").getAttribute("aria-pressed")==="true"'),'Legacy preference migration did not finish');
+  await evaluate('localStorage.setItem("halo-theme","glass")');
+  await reloadTheme('light');
   await check('light');
   await openAppearance(); await capture('appearance-light-migrated.png');
   await click('[data-theme-tab=solid]');
@@ -203,8 +211,7 @@ try {
   for (const id of solidIds) await choose(id);
   await choose('solid-oat'); await capture('appearance-solid-oat.png');
   await choose('solid-nord'); await capture('appearance-solid-nord.png');
-  await evaluate('location.reload()');
-  await waitFor(()=>evaluate('!!window.__haloDispatch && document.querySelector("[data-theme-choice=solid-nord]").getAttribute("aria-pressed")==="true"'),'Solid theme did not survive reload');
+  await reloadTheme('solid-nord');
   await check('solid-nord','dark');
   await openAppearance();
   let count = 0;
@@ -219,9 +226,10 @@ try {
     }
   }
   await choose('scene-moon');
-  await evaluate('location.reload()');
-  await waitFor(()=>evaluate('!!window.__haloDispatch && document.querySelector("[data-theme-choice=scene-moon]").getAttribute("aria-pressed")==="true"'),'Wallpaper did not survive reload');
+  await reloadTheme('scene-moon');
   await check('scene-moon','dark');
+  await waitFor(() => evaluate('document.querySelector("#welcomeCat").getClientRects().length && getComputedStyle(document.querySelector("#chat")).backgroundColor === "rgb(23, 23, 23)"'),
+    'Wallpaper must leave the dark welcome surface opaque after reload');
   await openAppearance(); await choose('light');
   await send('Emulation.setDeviceMetricsOverride',{width:760,height:700,deviceScaleFactor:1,mobile:false});
   await capture('appearance-compact.png');

@@ -5,7 +5,7 @@ const tests = [
   'scripts/check-syntax.mjs',
   ...readdirSync('test').filter(name => /^verify-.*\.mjs$/.test(name)).sort().map(name => 'test/' + name),
   'test/check-touch-script.mjs', 'test/e2e/verify-stream-render.mjs',
-  ...['e2e-message-input', 'e2e-session-restore', 'e2e-render', 'e2e-terminals', 'e2e-themes', 'e2e-device-touch', 'e2e-history-performance'].map(name => 'test/e2e/' + name + '.mjs'),
+  ...['e2e-message-input', 'e2e-session-restore', 'e2e-render', 'e2e-welcome', 'e2e-terminals', 'e2e-themes', 'e2e-device-touch', 'e2e-history-performance'].map(name => 'test/e2e/' + name + '.mjs'),
 ];
 const results = [];
 mkdirSync('test/results', { recursive: true });

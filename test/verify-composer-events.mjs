@@ -227,9 +227,12 @@ console.log('PASS per-session drafts, delayed sends and attachment work, failed 
 // One key closes one UI layer. A held key cannot fall through and abort the task.
 {
   const menu = { hidden: false }, address = { hidden: true }, focused = [];
+  const modals = [{ id: 'settingsModal' }, { id: 'videoUsageModal' }];
   let aborts = 0, drawer = false;
   const context = vm.createContext({
     S: { streaming: true },
+    modalMotion: { top: () => modals.at(-1) },
+    closeModal(modal) { assert.equal(modal, modals.pop()); },
     document: { querySelector() { return null; }, body: { classList: { contains: () => drawer } } },
     $: selector => ({ '#chatSessionMenu': menu, '#previewAddressForm': address,
       '#chatWorkspace': { focus: () => focused.push('menu') }, '#btnBrowser': { focus: () => focused.push('address') } })[selector],
@@ -239,6 +242,13 @@ console.log('PASS per-session drafts, delayed sends and attachment work, failed 
   });
   vm.runInContext(extract('function handleEscape(', 'function wireUI()'), context);
   const press = options => context.handleEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {}, ...options });
+  press();
+  assert.deepEqual(modals, [{ id: 'settingsModal' }]);
+  press({ repeat: true });
+  assert.equal(modals.length, 1);
+  press();
+  assert.equal(modals.length, 0);
+  assert.equal(menu.hidden, false);
   press();
   assert.ok(menu.hidden);
   address.hidden = false;
@@ -252,7 +262,7 @@ console.log('PASS per-session drafts, delayed sends and attachment work, failed 
   press();
   assert.equal(aborts, 1);
 }
-console.log('PASS Escape respects workspace menu, address box, drawer, IME, held key and consumed events');
+console.log('PASS Escape respects stacked dialogs, workspace menu, address box, drawer, IME, held key and consumed events');
 
 // Both the immediate local flag and restored backend state queue during compaction.
 for (const local of [true, false]) {

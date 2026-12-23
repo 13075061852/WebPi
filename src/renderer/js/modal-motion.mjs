@@ -85,7 +85,11 @@ export function createModalMotion({ syncPreview }) {
     }
     void syncPreview();
   }
-  /** @type {{open:(element:HTMLElement|null)=>void, close:(element:HTMLElement|null)=>void}} */
-  const motion = { open: element => { void change(element, true); }, close: element => { void change(element, false); } };
+  /** @type {{open:(element:HTMLElement|null)=>void, close:(element:HTMLElement|null)=>void, top:()=>HTMLElement|undefined}} */
+  const motion = {
+    open: element => { void change(element, true); },
+    close: element => { void change(element, false); },
+    top: () => stack.at(-1),
+  };
   return motion;
 }

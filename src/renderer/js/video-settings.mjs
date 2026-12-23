@@ -22,7 +22,7 @@ function keyLink(spec) {
   return null;
 }
 
-export function initVideoSettings({ root = document, api = window.halo, onSaved = () => {} } = {}) {
+export function initVideoSettings({ root = document, api = window.halo } = {}) {
   /** @type {MediaLookup} */
   const get = id => /** @type {MediaElements[typeof id]} */ (root.querySelector(`#${id}`));
   const form = get('videoSettingsForm');
@@ -227,7 +227,6 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
       const value = await result(api.videoSave(values));
       drafts.delete(values.provider); enabledDraft = undefined;
       apply(value, values.provider); feedback('');
-      onSaved();
     });
   }
   form.addEventListener('submit', event => {
@@ -238,8 +237,7 @@ export function initVideoSettings({ root = document, api = window.halo, onSaved 
     remember();
     const value = await result(api.videoSave({ provider, clearKey: true }));
     drafts.get(provider).apiKey = '';
-      apply(value, provider); feedback('密钥已移除');
-      onSaved();
+    apply(value, provider); feedback('密钥已移除');
   }); });
   get('videoTest').addEventListener('click', () => { void run(async () => {
     if (get('videoApiKey').value.trim()) throw Error('请先保存新的 API Key');

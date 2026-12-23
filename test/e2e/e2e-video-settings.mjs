@@ -6,6 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { recordVideoClip } from '../helpers/video-clip.mjs';
 
 const packaged = Boolean(process.env.HALO_PACKAGED_EXE);
 const exe = path.resolve(process.env.HALO_PACKAGED_EXE || 'node_modules/electron/dist/electron.exe');
@@ -62,7 +63,8 @@ try {
   prepareFixture();
   const probe = net.createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
-  const env = { ...process.env, USERPROFILE: dir, HOME: dir, APPDATA: path.join(dir, 'roaming'),
+  const env = { ...process.env, USERPROFILE: dir, HOME: dir, APPDATA: path.join(dir, 'roaming'), LOCALAPPDATA: path.join(dir, 'local'),
+    GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:path.join(dir, 'gitconfig'), GH_CONFIG_DIR:path.join(dir, 'gh'),
     PI_CODING_AGENT_DIR: agent, PI_HALO_PI_PATH: path.join(dir, 'pi-sdk.cjs'), PI_OFFLINE: '1' };
   // Video fixtures never use real account data.
   delete env.ELECTRON_RUN_AS_NODE;
@@ -290,6 +292,11 @@ try {
   await checkVideoSettingsLayout('initial');
   await evaluate('document.documentElement.dataset.theme = "light"');
   await screenshot('settings-light');
+  await pointerClick('#openVideoUsage');
+  await until('document.querySelector("#videoUsageBody").textContent.includes("暂无视频生成记录")');
+  await pressKey('Escape');
+  await until('document.querySelector("#videoUsageModal").hidden');
+  assert.ok(await evaluate('document.querySelector("#settingsModal.show #setPane-video.active") && document.activeElement.id === "openVideoUsage"'), 'History closes back to video settings');
   const beforeNavigation = (await evaluate('window.halo.videoSettings()')).data;
   const lastProvider = await evaluate('[...document.querySelectorAll("#videoProviders button.model-provider")].at(-1).dataset.provider');
   await chooseVideoProvider(lastProvider);
@@ -343,14 +350,14 @@ try {
     await new Promise(resolve=>setTimeout(resolve,0));
     return {zero,afterOld:root.querySelector('#videoBalance').textContent,
       inputs:pending.map(x=>x.input),
-      quota:document.querySelector('.composer-balances #ctxQuotaText').textContent,
-      videoQuota:document.querySelector('.composer-balances #ctxVideoQuota').textContent};
+      quota:document.querySelector('.composer-bar #ctxQuotaText').textContent,
+      videoQuota:!!document.querySelector('#ctxVideoQuota')};
   })()`);
   assert.match(balanceUI.zero, /账户余额0 积分/);
   assert.equal(balanceUI.afterOld, balanceUI.zero, 'Previous provider balance must not overwrite selected provider');
   assert.deepEqual(balanceUI.inputs, [{provider:'apimart'},{provider:'minimax'}]);
   assert.ok(balanceUI.quota.trim(), 'Model quota must have a value or placeholder');
-  assert.match(balanceUI.videoQuota, /视频/);
+  assert.equal(balanceUI.videoQuota, false, 'Video balance belongs in settings only');
   // Live pricing is optional; its asynchronous behavior is covered by the
   // mocked responses above so offline UI runs need no external price service.
   assert.equal(await evaluate('document.querySelector("#videoModel").value'), 'MiniMax-H3');
@@ -446,19 +453,7 @@ try {
     console.log('PASS video settings navigation, themed native pickers, keyboard/pointer selection, independent drafts and encrypted save/clear');
   } else {
   // Record a small, valid local video so the test checks decoding/playback, not just a <video> tag.
-  const clip = await evaluate(`(async () => {
-    const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180;
-    const ctx = canvas.getContext('2d'), stream = canvas.captureStream(15);
-    const mime = MediaRecorder.isTypeSupported('video/mp4;codecs=avc1.42001E') ? 'video/mp4;codecs=avc1.42001E' : 'video/webm';
-    const recorder = new MediaRecorder(stream, { mimeType: mime }), chunks = [];
-    recorder.ondataavailable = event => chunks.push(event.data);
-    const finished = new Promise(resolve => { recorder.onstop = resolve; });
-    recorder.start();
-    for (let n = 0; n < 15; n++) { ctx.fillStyle = '#213b65'; ctx.fillRect(0, 0, 320, 180); ctx.fillStyle = '#ffffff'; ctx.font = '22px sans-serif'; ctx.fillText('HALO VIDEO ' + n, 40, 95); await new Promise(resolve => setTimeout(resolve, 70)); }
-    recorder.stop(); await finished; stream.getTracks().forEach(track => track.stop());
-    const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
-    return { data: btoa(String.fromCharCode(...bytes)), ext: mime.includes('mp4') ? 'mp4' : 'webm' };
-  })()`);
+  const clip = await evaluate(recordVideoClip);
   const file = path.join(workspace, `fixture.${clip.ext}`);
   fs.writeFileSync(file, Buffer.from(clip.data, 'base64'));
   const pictures = await evaluate(`[['landscape', 1200, 675], ['portrait', 675, 1200]].map(([name, width, height]) => {
@@ -485,7 +480,7 @@ try {
   await evaluate('document.querySelector("#settingsModal .set-close").click()');
   await until('window.halo.getState().then(result => result.data.ready)');
   await evaluate('window.__videoPrompt = window.halo.prompt("生成测试视频"); void 0');
-  await until('document.querySelector(".turn-status")?.textContent.includes("MiniMax-H3")');
+  await until('document.querySelector(".turn-status-text")?.textContent.includes("正在生成视频") && document.querySelector(".video-generation-model")?.innerText.includes("MiniMax-H3")');
   await screenshot('generation-status');
   await until('document.querySelector(".artifact-video .artifact-art .artifact-video-thumbnail")?.readyState >= 2 && !document.querySelector(".artifact-video-thumbnail").seeking');
   assert.match(await evaluate('document.querySelector(".artifact-video .artifact-video-model").textContent'), /APIMart · MiniMax-H3/);
@@ -508,7 +503,7 @@ try {
         standalone:document.querySelectorAll('.artifact-video-row > video').length };
     })()`);
     assert.equal(thumb.error, null);
-    assert.ok(Math.abs(thumb.width - 88) <= 1 && Math.abs(thumb.height - 68) <= 1, `Video thumbnail must use the same 88x68 frame as image cards: ${JSON.stringify(thumb)}`);
+    assert.ok(Math.abs(thumb.width - 118) <= 1 && Math.abs(thumb.height - 74) <= 1, `Video thumbnail must fit the 118x74 video frame: ${JSON.stringify(thumb)}`);
     assert.equal(thumb.contained && thumb.atLeft, true, 'Thumbnail must stay inside the card on the left of its text');
     assert.equal(thumb.paused && thumb.muted && thumb.inline, true, 'Thumbnail must remain a muted, static preview');
     assert.equal(thumb.controls || thumb.autoplay, false, 'The conversation thumbnail must not have playback controls or autoplay');
@@ -521,7 +516,7 @@ try {
   assert.equal(await evaluate('document.querySelector(".artifact-video-row").closest(".turn").classList.contains("complete")'), false, 'Video delivery must not wait for finalizeTurn');
   await evaluate('window.__earlyVideo = document.querySelector(".artifact-video .artifact-video-thumbnail"); window.__earlyVideoTime = window.__earlyVideo.currentTime; window.__earlyVideoReloads = 0; window.__earlyVideo.addEventListener("loadstart", () => window.__earlyVideoReloads++)');
   fs.writeFileSync(path.join(dir, 'continue-video-fixture'), 'continue');
-  await until('document.querySelector(".turn-status")?.textContent.includes("bash")');
+  await until('document.querySelector(".turn-status-text")?.textContent.includes("正在执行 运行")');
   assert.equal(await evaluate('document.querySelector(".artifact-video .artifact-video-thumbnail") === window.__earlyVideo && window.__earlyVideo.paused && window.__earlyVideo.currentTime === window.__earlyVideoTime'), true, 'Later tool work must retain the same static thumbnail');
   await screenshot('delivered-while-running');
   await screenshot('delivery-thumbnail-dark');
@@ -598,7 +593,7 @@ try {
     assert.equal(frame.mediaShell, false, 'Media-specific styling leaked into HTML preview');
   }
   await evaluate('document.querySelector("#pvMode").click()');
-  await until('document.querySelector("#pvBody .file-view")?.textContent.includes("HTML DEVICE FIXTURE")');
+  await until('document.querySelector("#pvBody .file-editor-input")?.value.includes("HTML DEVICE FIXTURE")');
   await evaluate('document.querySelector("#pvMode").click()');
   await until('document.querySelector("#pvBody .dev-shell iframe")?.src.includes("device-layout.html")');
   await command('Page.reload');
@@ -610,6 +605,8 @@ try {
   assert.equal(await evaluate('document.querySelectorAll(".video-generation-result").length'), 0, 'History restore must not recreate a standalone result container');
   console.log('PASS video settings, immediate thumbnail-card delivery, model/time/usage metadata, static thumbnail preservation/history restore, center playback/device shells, portrait/landscape contain and HTML preview regression');
   }
+  await evaluate('window.halo.close(); true');
+  await untilExit();
 } finally {
   ws?.close();
   if (child && child.exitCode === null) {
@@ -618,5 +615,10 @@ try {
   const target = path.resolve(dir);
   assert.equal(path.dirname(target), path.resolve(os.tmpdir()));
   assert.ok(path.basename(target).startsWith('halo-video-ui-'));
-  fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  await fs.promises.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+}
+
+async function untilExit() {
+  for (let n = 0; n < 100 && child.exitCode === null; n++) await sleep(50);
+  assert.equal(child.exitCode, 0, 'Isolated settings window must close normally');
 }

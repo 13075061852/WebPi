@@ -17,7 +17,11 @@ fs.writeFileSync(path.join(profile, 'halo-settings.json'), JSON.stringify({ cwd:
 fs.writeFileSync(path.join(agent, 'auth.json'), '{}');
 const controlFile = path.join(fixture, 'control.json'), callsFile = path.join(fixture, 'calls.ndjson');
 let control = { quota: { kind: 'points', label: '积分', value: 81 } };
-const configure = patch => { control = { ...control, ...patch }; fs.writeFileSync(controlFile, JSON.stringify(control)); };
+const configure = patch => {
+  control = { ...control, ...patch };
+  fs.writeFileSync(controlFile + '.tmp', JSON.stringify(control));
+  fs.renameSync(controlFile + '.tmp', controlFile);
+};
 configure({});
 fs.writeFileSync(callsFile, '');
 const calls = channel => fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(item => !channel || item.channel === channel);
@@ -32,7 +36,7 @@ ipcMain.handle = (channel,handler) => {
   handlers.set(channel,handler);
   register(channel,async(event,...args) => {
     const control = read();
-    if (['halo:model-quota','halo:new-session','halo:server-new-session','halo:usage-summary'].includes(channel)) record(channel,args);
+    if (['halo:model-quota','halo:new-session','halo:server-new-session','halo:usage-summary','halo:video-balance'].includes(channel)) record(channel,args);
     if (channel === 'halo:model-quota') return {ok:true,data:control.quota};
     if (channel === 'halo:open-external') {
       record(channel, args);
@@ -114,6 +118,23 @@ async function assertRefresh(trigger, expected) {
   assert.ok(calls('halo:model-quota').slice(before).every(call => call.args[0] === 'fixture' && call.args[1] === true), 'All refreshes must skip the quota cache');
 }
 
+async function checkComposer(expected) {
+  const layout = await evaluate(`(() => {
+    const controls = [...document.querySelectorAll('.composer-bar button, .composer-bar .ctx-stat')]
+      .filter(el => el.getClientRects().length).map(el => {
+        const r = el.getBoundingClientRect();
+        return { id: el.id || el.className, x: r.left, right: r.right, y: r.top + r.height / 2 };
+      });
+    return { controls, text: ctxQuotaText.innerText.replace(/\\s/g, ''), model: modelChipName.clientWidth,
+      fits: ctxQuotaText.scrollWidth <= ctxQuotaText.clientWidth + 1 && btnSend.getBoundingClientRect().right <= innerWidth };
+  })()`);
+  const items = layout.controls;
+  assert.ok(['btnAttach','btnModel','ctxQuota','btnThink','btnSend'].every(id => items.some(el => el.id === id)));
+  assert.ok(layout.fits && layout.model > 35 && items.every((el,i) => Math.abs(el.y - items[0].y) <= 1 &&
+    (!i || el.x >= items[i-1].right - 1)), JSON.stringify(layout));
+  assert.ok(layout.text.includes(expected), JSON.stringify(layout));
+}
+
 try {
   const page = await waitFor(async () => { try { return (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(page => page.type === 'page' && page.url.endsWith('index.html')); } catch {} }, 'Main page did not load');
   ws = new WebSocket(page.webSocketDebuggerUrl); await once(ws, 'open');
@@ -130,7 +151,13 @@ try {
     window.setInterval=(callback,delay,...args)=>{if(delay===120000){const key=id--;window.__minuteTimers.set(key,()=>callback(...args));return key;}return schedule(callback,delay,...args);};
     window.clearInterval=key=>{if(!window.__minuteTimers.delete(key))clear(key);};
   ` });
+  // Page.reload may acknowledge before the old renderer context is detached.
+  let reloaded = false;
+  const onLoad = event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') reloaded = true; };
+  ws.addEventListener('message', onLoad);
   await command('Page.reload');
+  await waitFor(() => reloaded, 'Renderer did not reload');
+  ws.removeEventListener('message', onLoad);
   await waitFor(() => evaluate('!!window.__haloDispatch && !!window.__minuteTimers && document.querySelector("#ctxQuotaText")?.textContent === "积分 81"'), 'Renderer/initial quota did not become ready').catch(async error => { throw Error(error.message + '\n' + JSON.stringify(await evaluate('({hook:!!window.__haloDispatch,timers:window.__minuteTimers?.size,quota:document.querySelector("#ctxQuotaText")?.textContent})'))); });
   await waitFor(async () => (await state())?.ready, 'Isolated session did not become ready');
   await sleep(200); // settle initial duplicate startup state notifications
@@ -274,6 +301,51 @@ try {
   await click('#usageDetailBody .usage-summary-heading button');
   await waitFor(() => calls('halo:open-external').length >= 2, 'External links must use the desktop bridge');
   assert.deepEqual(calls('halo:open-external').map(call => call.args), Array(2).fill(['https://aistudio.google.com/rate-limit']));
+  await click('#usageDetailModal [data-close]');
+  await waitFor(() => evaluate('usageDetailModal.hidden'), 'Close usage details');
+  if (await evaluate('!sidebar.inert')) await click('#btnChatSidebar');
+  const showQuota = async (provider, name, quota, chat = false) => {
+    configure({ provider, quota });
+    const view = { state: { ready: true, isStreaming: false, thinkingLevel:'high',
+      model: { provider, name, id: 'example', reasoning: true, contextWindow: 32000 },
+      contextTokens: chat ? 8400 : 0, usage: chat ? { input: 500, output: 240, cacheRead: 2800 } : {} },
+      messages: chat ? [{ role:'user', content:'请帮我整理项目文档。' }] : [] };
+    await evaluate(`window.__haloRestoreView(${JSON.stringify(view)})`);
+    await waitFor(() => evaluate(`btnModel.dataset.provider === ${JSON.stringify(provider)} && !ctxQuota.hasAttribute("data-empty")`), 'Quota should appear');
+    await sleep(350);
+  };
+  await viewport(520, 1030);
+  await showQuota('deepseek', 'DeepSeek V4.1 Flash', { kind:'balance', currency:'CNY', value:314.34, label:'余额' });
+  await checkComposer('¥314.34');
+  await screenshot('balance');
+  await command('Page.bringToFront');
+  await command('Emulation.setFocusEmulationEnabled', { enabled:true });
+  assert.ok(await evaluate('ctxQuota.focus(); document.activeElement === ctxQuota'));
+  for (const type of ['keyDown', 'keyUp']) await command('Input.dispatchKeyEvent', {
+    type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, text:type === 'keyDown' ? '\r' : '',
+  });
+  await waitFor(() => evaluate('usageDetailModal.classList.contains("show")'), 'Keyboard opens quota details');
+  await click('#usageDetailModal [data-close]');
+  await waitFor(() => evaluate('usageDetailModal.hidden'), 'Close keyboard-opened details');
+  await evaluate('document.querySelector("#input").focus()');
+  await viewport(520, 720);
+  await showQuota('openai-codex', 'GPT-6.3 Astra', { ...windows(['5h', .88], ['7d', .02]), resetCredits: 0 });
+  await checkComposer('7d2%');
+  assert.ok(await evaluate('ctxQuota.title.includes("5h") && ctxQuota.title.includes("重置卡") && ctxQuota.classList.contains("low")'));
+  await screenshot('subscription');
+  await showQuota('kimi-coding', 'Kimi Code - Long Model Name', windows(['5h', .74], ['7d', .46], ['月', .53], ['加量包', 0]), true);
+  await evaluate('btnDigitalHuman.hidden = false');
+  await checkComposer('7d46%');
+  assert.ok(await evaluate('chatStats.querySelector(".ctx-ring").getClientRects().length && !ctxQuota.classList.contains("low")'));
+  const quotaPoint = await evaluate('(() => { const r = ctxQuota.getBoundingClientRect(); return { x:r.x+r.width/2, y:r.y+r.height/2 }; })()');
+  await command('Input.dispatchMouseEvent', { type:'mouseMoved', ...quotaPoint });
+  await waitFor(() => evaluate('document.querySelector("#halo-tooltip:popover-open")?.innerText.includes("加量包 剩余 0%")'), 'Show full quota on hover');
+  await command('Input.dispatchMouseEvent', { type:'mouseMoved', x:20, y:155 });
+  await screenshot('narrow-chat');
+  await viewport(1366, 768);
+  await screenshot('wide-chat');
+  await checkComposer('5h74%');
+  assert.equal(calls('halo:video-balance').length, 0, 'The composer must not request video balances');
   await command('Emulation.clearDeviceMetricsOverride');
 
   assert.ok(await evaluate('window.__minuteTimers.size > 0'));

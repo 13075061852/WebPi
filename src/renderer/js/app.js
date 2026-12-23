@@ -29,7 +29,6 @@ import { userMessageFiles, userMessageParts } from "./user-message.mjs";
 import { initEnvironmentSettings } from "./environment-settings.mjs";
 import { initVideoSettings } from "./video-settings.mjs";
 import { mountVideoConfirmation } from "./video-confirmation.mjs";
-import { videoBalanceText } from "./video-balance.mjs";
 import { initVideoHistory } from './video-history.mjs';
 import { initDigitalHuman } from './digital-human.mjs';
 import { initSidebarHeight } from './sidebar-height.mjs';
@@ -43,7 +42,7 @@ import { wireToolDetails, setToolDetailsOpen, updateToolDetailsArgs, renderToolR
 import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
 import { mountVideoProgress } from './video-progress.mjs';
-import { starterPrompts } from './starter-prompts.mjs';
+import { initWelcome } from './welcome.mjs';
 import { createServerUI } from './server-ui.mjs';
 import { formatQuotaShort, createQuotaUI } from './quota-ui.mjs';
 import { FOLDER_IC, createFileTree } from './file-tree.mjs';
@@ -83,7 +82,7 @@ function getEnvironmentSettings() {
   return environmentSettings ??= initEnvironmentSettings();
 }
 function getVideoSettings() {
-  return videoSettings ??= initVideoSettings({ onSaved: () => void loadVideoBalance() });
+  return videoSettings ??= initVideoSettings();
 }
 let proxySettings;
 let digitalHuman;
@@ -184,8 +183,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // Settings/account/network work can wait until the first interactive frame.
     const background = () => {
       getEnvironmentSettings();
-      getVideoSettings();
-      void loadVideoBalance();
       updateAuthSummary();
       void gitRepositoriesUI?.loadLocal?.().catch(() => {});
     };
@@ -565,9 +562,6 @@ function applyState(st) {
   }
 
   const ready = !!st.ready;
-  $("#input").placeholder = ready
-    ? "描述你要完成的任务…  Enter 发送 · Shift+Enter 换行"
-    : "核心唤醒中，请稍候…";
   $("#btnSend").disabled = !ready;
   $("#btnSend").classList.toggle("dim", !ready);
 
@@ -587,28 +581,6 @@ const quotaRefresh = createQuotaRefreshQueue({
   currentProvider: () => S.state?.model?.provider || null,
   apply: (provider, data) => { S.quota = { provider, data }; renderQuotaChip(); },
 });
-let videoBalanceVersion = 0;
-async function loadVideoBalance() {
-  const el = $('#ctxVideoQuota');
-  if (!el || !window.halo?.videoBalance) return;
-  const version = ++videoBalanceVersion;
-  el.innerHTML = '<span class="stat-k">视频</span> <span class="stat-m">查询中…</span>';
-  try {
-    const reply = await window.halo.videoBalance({});
-    if (version !== videoBalanceVersion) return;
-    const value = reply?.ok ? reply.data : null;
-    if (value?.available && Number.isFinite(value.amount)) {
-      const digits = value.amount !== 0 && Math.abs(value.amount) < 0.01 ? 4 : 2;
-      const amount = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits }).format(value.amount);
-      const unit = value.unit === 'Credits' ? '积分' : (value.unit || '');
-      el.innerHTML = `<span class="stat-k">视频</span> <span class="stat-v">${esc(amount)}${unit ? `<span class="stat-u">${esc(unit)}</span>` : ''}</span>`;
-    } else {
-      el.innerHTML = `<span class="stat-k">视频</span> <span class="stat-m">${esc(videoBalanceText(value))}</span>`;
-    }
-    el.title = value ? `默认视频平台：${value.provider_name} · ${value.model} · 余额 ${videoBalanceText(value)}${value.enabled ? '' : '（已停用）'}，点击查看视频消耗记录`
-      : reply?.error || '视频余额查询失败，点击查看消耗记录';
-  } catch { if (version === videoBalanceVersion) el.innerHTML = '<span class="stat-k">视频</span> <span class="stat-m">查询失败</span>'; }
-}
 function loadQuota(provider, force = false) {
   if (!provider) return;
   if (S.quota.provider === provider && !force) return;
@@ -1723,7 +1695,6 @@ function onToolEnd(ev) {
         };
         void artifactsReady.then(cleanupVideoProgress, cleanupVideoProgress);
       }
-      if (rec.toolName === 'video_generate') void loadVideoBalance();
       scheduleTreeRefresh();
     }
   }
@@ -2738,7 +2709,7 @@ async function openFileExternally(file) {
 function handleEscape(event) {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
   if (document.querySelector('select:open, .image-viewer[open]')) return;
-  const modal = $('.modal.show');
+  const modal = modalMotion.top();
   if (modal?.id === 'gitRepositoryDialog') return; // Native cancel keeps running operations visible.
   const consume = () => { event.preventDefault(); event.stopImmediatePropagation(); };
   if (modal) { consume(); closeModal(modal); return; }
@@ -2754,26 +2725,7 @@ function handleEscape(event) {
 }
 
 function wireUI() {
-  const starterIcons = [...document.querySelectorAll('[data-starter-id] .starter-icon')].map(icon => icon.innerHTML);
-  $('.welcome-prompts').innerHTML = starterPrompts.map((entry, index) => `<div class="starter-entry" data-starter-id="${esc(entry.id)}">
-    <button type="button" data-starter="${esc(entry.prompt)}">
-      <span class="starter-head"><span class="starter-icon" aria-hidden="true">${starterIcons[index]}</span>${entry.sourceURL ? '' : '<span class="starter-arrow" aria-hidden="true">↗</span>'}</span>
-      <span class="starter-copy"><strong>${esc(entry.title)}</strong><small>${esc(entry.subtitle)}</small></span>
-    </button>
-    ${entry.sourceURL ? `<a class="starter-source" href="${esc(entry.sourceURL)}" title="${esc(entry.evidence || '')}" aria-label="查看${esc(entry.title)}的来源和验证范围">来源<span aria-hidden="true"> ↗</span></a>` : ''}
-  </div>`).join('');
-  $$('.starter-source').forEach(link => link.addEventListener('click', event => {
-    event.preventDefault(); void window.halo.openExternal(link.href);
-  }));
-  $$('[data-starter]').forEach(button => {
-    button.addEventListener('click', () => {
-      const input = $("#input");
-      input.value = button.dataset.starter;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.focus();
-      input.setSelectionRange(input.value.length, input.value.length);
-    });
-  });
+  initWelcome({ input: $("#input"), drafts: composerDrafts, isReady: () => S.state?.ready, resizeComposer });
   $("#btnOpenFile").addEventListener("click", () => openFileExternally(S.previewFile));
   // window controls
   $("#winMin").addEventListener("click", () => window.halo.minimize());
@@ -2980,11 +2932,8 @@ function wireUI() {
 
   $("#btnModel").addEventListener("click", () => openModal("modelModal"));
   $("#ctxQuota").addEventListener("click", openUsageDetails);
-  $('#ctxVideoQuota').addEventListener('click', openVideoUsage);
-  $('#refreshVideoUsage').addEventListener('click', () => { void loadVideoBalance(); void openVideoUsage(); });
-  $("#ctxQuota").tabIndex = 0;
-  $("#ctxQuota").setAttribute("role", "button");
-  $("#ctxQuota").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openUsageDetails(); } });
+  $('#openVideoUsage').addEventListener('click', openVideoUsage);
+  $('#refreshVideoUsage').addEventListener('click', openVideoUsage);
   $("#refreshUsageDetail").addEventListener("click", openUsageDetails);
 
   // Paste images or native files into the composer.
@@ -4155,7 +4104,7 @@ function openModal(id) {
   if (id === "modelModal") { $("#modelSearch").value = ""; setModelSyncStatus(""); void loadModels().then(() => refreshModelsList({ force: false, silent: true })); }
 }
 function closeModal(m) {
-  const el = m || $(".modal.show");
+  const el = m || modalMotion.top();
   if (!el) return;
   if (el.id === 'videoUsageModal') closeVideoUsage();
   if (el.id === 'digitalHumanModal') digitalHuman?.close();
@@ -4181,9 +4130,13 @@ function toast(text, kind = "") {
 
 function autoGrow() {
   S.composerRevision++;
+  resizeComposer();
+}
+
+function resizeComposer() {
   const input = $("#input");
   input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  if (input.value) input.style.height = Math.min(input.scrollHeight, 180) + "px";
 }
 
 function scrollDown(force = false) {
