@@ -6,7 +6,7 @@ const prepareInstaller = require('./prepare-installer.cjs');
 // Physical CLI/worker entrypoints need their dependency closure beside them.
 // The Wrangler preload resolves its JS-only SDK through the ASAR. Keep both
 // module formats for Pi, native libraries, workers and dynamic import loaders.
-const runtimeRoots = ['@earendil-works/pi-coding-agent', 'wrangler', 'node-pty', '@napi-rs/canvas', 'sharp', 'ssh2'];
+const runtimeRoots = ['@earendil-works/pi-coding-agent', 'wrangler', 'node-pty', '@napi-rs/canvas', 'sharp', 'ssh2', 'koffi'];
 function runtimeUnpackPatterns(project) {
   const packages = new Set();
   const names = new Set();
@@ -62,6 +62,9 @@ const runtimeAssetUnpackPatterns = ['assets/skills/halo-video-subtitles/**'];
 module.exports = function preparePackage(context) {
   const project = path.resolve(context.packager.projectDir);
   if (context.electronPlatformName === 'win32') {
+    if (!fs.existsSync(path.join(project, 'node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node'))) {
+      throw Error('Missing Windows desktop window tracking runtime. Run npm ci with optional dependencies enabled.');
+    }
     const winapp = path.join(project, 'node_modules', '@microsoft', 'winappcli');
     for (const file of ['LICENSE', 'bin/win-x64/winapp.exe', 'bin/win-x64/libHarfBuzzSharp.dll',
       'bin/win-x64/libSkiaSharp.dll', 'bin/win-x64/WinApp.DevTools.Managed.dll', 'bin/win-x64/WinApp.DevTools.Native.dll']) {

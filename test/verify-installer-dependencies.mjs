@@ -43,8 +43,12 @@ for (const name of ['cloudflare', 'openai', '@anthropic-ai/sdk']) {
 assert.ok(pruned > 0);
 assert.equal(matches(unpack, 'node_modules/wrangler/node_modules/cloudflare/index.js'), false);
 assert.equal(matches(keep, 'node_modules/wrangler/templates/worker.ts'), true);
-for (const id of ['wrangler', '@earendil-works/pi-coding-agent', 'sharp', 'node-pty', '@napi-rs/canvas', 'ssh2', 'esbuild']) {
+for (const id of ['wrangler', '@earendil-works/pi-coding-agent', 'sharp', 'node-pty', '@napi-rs/canvas', 'ssh2', 'esbuild', 'koffi']) {
   assert.ok(matches(unpack, 'node_modules/' + id + '/package.json'), id);
+}
+if (process.platform === 'win32' && process.arch === 'x64') {
+  const native = 'node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node';
+  assert.ok(fs.existsSync(native) && matches(keep, native) && matches(unpack, native));
 }
 console.log('PASS installer SDK filters, compiled counterparts, both module formats and physical CLI roots. Pruned ' + pruned + ' sources.');
 

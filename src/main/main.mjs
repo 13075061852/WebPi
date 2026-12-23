@@ -192,7 +192,19 @@ function bootstrap() {
       mainWin.show();
       mainWin.focus();
     } });
+
+  let switchingDesktop = false;
+  const desktop = createDesktopControl({
+    appExecutable: path.extname(DIST) === '.asar'
+      ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
+      : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
+    getSessionId: () => !quitting && !switchingDesktop && rendererReady && mainWin && !mainWin.isDestroyed()
+      ? bridge.session?.sessionId : null,
+  });
+  bridge.controlDesktop = desktop.control;
+  app.once('before-quit', desktop.revoke);
   bridge.onEvent((channel, payload) => {
+    desktop.observe(channel, payload);
     completionNotifications.observe(channel, payload);
     emit(channel, payload);
   });
@@ -413,6 +425,8 @@ function bootstrap() {
     });
     mainWin.webContents.on('did-frame-finish-load', () => { if (previewMotionPaused) void syncPreviewMotion(); });
     mainWin.webContents.on("render-process-gone", (_event, details) => {
+      rendererReady = false;
+      desktop.revoke();
       terminals.dispose();
       if (!quitting) void showStartupFailure(`界面进程意外退出：${details.reason}`);
     });
@@ -423,11 +437,13 @@ function bootstrap() {
     mainWin.on("maximize", () => { wasMaximized = true; emit("halo:winstate", { maximized: true }); });
     mainWin.on("unmaximize", () => { wasMaximized = false; emit("halo:winstate", { maximized: false }); });
     mainWin.on("closed", () => {
+      desktop.revoke();
       mainWin = null;
       if (splashWin && !splashWin.isDestroyed()) splashWin.close();
       splashWin = null;
     });
     mainWin.on("close", () => {
+      desktop.revoke();
       store.set('windowState', { bounds: mainWin.getNormalBounds(), maximized: mainWin.isMinimized() ? wasMaximized : mainWin.isMaximized() }, { bestEffort: true });
       if (!quitting) {
         quitting = true;
@@ -450,29 +466,6 @@ function bootstrap() {
   let previewTouch = false;
   const previewGuests = new Set();
   bridge.controlPreview = createPreviewControl({getWindow:()=>mainWin, getGuests:()=>previewGuests, getSessionId:()=>bridge.session?.sessionId});
-  const desktop = createDesktopControl({
-    appExecutable: path.extname(DIST) === '.asar'
-      ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
-      : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
-    getSessionId: () => bridge.session?.sessionId,
-    confirmAuthorize: async (info, signal) => {
-      if (signal?.aborted || quitting || !mainWin || mainWin.isDestroyed()) return false;
-      /** @type {Electron.MessageBoxOptions} */
-      const options = {
-        type: 'warning',
-        title: '确认授权 AI 操作桌面窗口',
-        message: `允许当前对话操控「${String(info.processName || '未知程序').slice(0, 80)}」窗口？`,
-        detail: `窗口标题：${String(info.title || '无标题').slice(0, 200)}\n进程：${String(info.processName || '未知').slice(0, 80)} (PID ${info.processId})\n\n授权后，当前对话可读取该窗口控件、截屏并模拟点击与输入。截图和窗口内容会发送给当前模型；切换会话、点击停止或调用 revoke 会立即撤销授权。`,
-        buttons: ['拒绝', '仅本次会话授权'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      };
-      const { response } = await dialog.showMessageBox(mainWin, options);
-      return !signal?.aborted && response === 1;
-    },
-  });
-  bridge.controlDesktop = desktop.control;
   bridge.inspectPreview = options => inspectPreview({...options, guests:previewGuests, previews:servers.previews.values()});
   /* 预览触摸模拟 / 滚动条美化脚本：独立文件注入（src/main/inject/），
    * 平板/手机模式隐藏滚动条 + 按住拖动滚动 + 松手惯性 + 拖动后抑制误点击 */
@@ -690,10 +683,14 @@ function bootstrap() {
   let sessionSwitchQueue = Promise.resolve();
   const switchSession = (action, { revokeDesktop = true } = {}) => {
     const result = sessionSwitchQueue.then(async () => {
-      if (revokeDesktop) desktop.revoke();
-      // Startup may still be warming the first runtime when the UI restores a project.
-      if (bridge.startingPromise) await bridge.startingPromise;
-      return action();
+      if (revokeDesktop) { switchingDesktop = true; desktop.revoke(); }
+      try {
+        // Startup may still be warming the first runtime when the UI restores a project.
+        if (bridge.startingPromise) await bridge.startingPromise;
+        return await action();
+      } finally {
+        switchingDesktop = false;
+      }
     });
     sessionSwitchQueue = result.catch(() => {});
     return result;

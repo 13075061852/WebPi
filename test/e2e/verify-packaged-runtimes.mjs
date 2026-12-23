@@ -36,6 +36,9 @@ const physical = file => {
 };
 globalThis.fetch = async () => { throw Error('Runtime smoke must stay offline'); };
 (async () => {
+  const user32 = packageRequire('koffi').load('user32.dll');
+  assert.ok(Number.isSafeInteger(user32.func('uintptr_t GetForegroundWindow()')()));
+  console.log('PASS packaged Windows desktop window tracking runtime');
   const canvas = packageRequire('@napi-rs/canvas').createCanvas(16, 16);
   const context = canvas.getContext('2d');
   context.fillStyle = '#314b83'; context.fillRect(0, 0, 16, 16);
