@@ -23,7 +23,7 @@ async function main() {
   const [run,jobs]=await Promise.all([get(`actions/runs/${runId}`),get(`actions/runs/${runId}/jobs?filter=all&per_page=100`)]);
   const sha=validateReuse({run,jobs:jobs.jobs,repository,tag});
   execFileSync('git',['fetch','origin',sha],{stdio:'pipe'});
-  const inputs=['src','assets','package.json','package-lock.json','build'];
+  const inputs=['src','assets','package.json','package-lock.json','build','native'];
   // Ignore test-only repairs; every shipped byte must still match both source run and tag.
   execFileSync('git',['diff','--exit-code',sha,'HEAD','--',...inputs],{stdio:'pipe'});
   execFileSync('git',['diff','--exit-code',tag,'HEAD','--',...inputs],{stdio:'pipe'});

@@ -30,7 +30,11 @@ function harness() {
     window: { __piDebug: { ignored: 0 }, halo: Object.fromEntries(['prompt', 'steer', 'followUp', 'projectAdd', 'projectSwitch', 'pickAttachments', 'droppedFileInfo'].map(method => [method, (...args) => invoke(method, ...args)])) },
     currentPreviewContext: () => null, toPiImage: img => ({ type: 'image', mimeType: img.mediaType, data: img.data }),
     esc: x => x, trunc: x => x, fileIconFor, formatFileSize, openImagePreview() {}, closeMentions() {},
-    renderUserMsg: (text, images) => { rows.push({ text: userMessageText(text), images }); order.push('user'); },
+    historyRail: null,
+    renderUserMsg: (text, images) => {
+      const row = { text: userMessageText(text), images, dataset: {} };
+      rows.push(row); order.push('user'); return row;
+    },
     finalizeMessage: () => order.push('message-end'), finalizeTurn: () => order.push('turn-end'),
     ensureTurn: () => { order.push('turn-start'); return {}; }, collapseThink() {},
     setStreamingUI: value => { S.streaming = value; },
@@ -228,9 +232,10 @@ console.log('PASS per-session drafts, delayed sends and attachment work, failed 
 {
   const menu = { hidden: false }, address = { hidden: true }, focused = [];
   const modals = [{ id: 'settingsModal' }, { id: 'videoUsageModal' }];
-  let aborts = 0, drawer = false;
+  let aborts = 0, drawer = false, preview = true;
   const context = vm.createContext({
     S: { streaming: true },
+    historyRail: { closePreview() { const shown = preview; preview = false; return shown; } },
     modalMotion: { top: () => modals.at(-1) },
     closeModal(modal) { assert.equal(modal, modals.pop()); },
     document: { querySelector() { return null; }, body: { classList: { contains: () => drawer } } },
@@ -258,6 +263,9 @@ console.log('PASS per-session drafts, delayed sends and attachment work, failed 
   press({ repeat: true }); press({ defaultPrevented: true }); press({ isComposing: true });
   press({ target: { closest: () => true } });
   drawer = true; press(); drawer = false;
+  assert.equal(preview, true);
+  press();
+  assert.equal(preview, false);
   assert.equal(aborts, 0);
   press();
   assert.equal(aborts, 1);
@@ -368,6 +376,7 @@ for (const scenario of ['untouched', 'new-text', 'new-image', 'edited-then-clear
   h.context.finishSessionSwitch();
   assert.equal(h.rows.length, 1);
   assert.equal(h.rows[0].text, '/skill:halo-imagegen 生图');
+  assert.equal(h.rows[0].dataset.historyOffset, '0');
   assert.equal(h.rows[0].images[0].mediaType, 'image/png');
   h.context.handlePiEvent({ type: 'message_start', message }, 'A', 11);
   assert.equal(h.rows.length, 2, 'identical later user event still renders');

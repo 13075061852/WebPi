@@ -6,6 +6,7 @@ const chords = {
   left: [37], right: [39], up: [38], down: [40], backspace: [8], escape: [27], enter: [13],
 };
 export const batchKeys = Object.keys(chords);
+const singleKeys = { 'ctrl+o': [17, 79], 'ctrl+s': [17, 83], delete: [46] };
 const EXTENDED = 1, UP = 2, UNICODE = 4, INPUT_SIZE = 40;
 const packetUnits = 24;
 const segments = new Intl.Segmenter('und', { granularity: 'grapheme' });
@@ -49,7 +50,7 @@ function windowsKeyboard() {
 // across the focus checks between consecutive packets.
 function* packets(args) {
   if (args.action === 'key') {
-    const down = chords[args.key].map(vk => [vk, 0, vk >= 37 && vk <= 40 ? EXTENDED : 0]);
+    const down = (chords[args.key] ?? singleKeys[args.key]).map(vk => [vk, 0, (vk >= 37 && vk <= 40) || vk === 46 ? EXTENDED : 0]);
     yield [...down, ...down.toReversed().map(([vk, scan, flags]) => [vk, scan, flags | UP])];
     return;
   }
@@ -98,8 +99,10 @@ function releasePartial(io, events, sent) {
 }
 
 export function createDesktopKeyboard(io = windowsKeyboard()) {
-  return async function input({ args, hwnd, signal, validate }) {
-    validateBatchInput(args, args.inputMode === 'keyboard' ? 4000 : 500);
+  return async function input({ args, hwnd, signal, validate, handoff = undefined, onCommit = undefined, single = false }) {
+    if (!(single && args.action === 'key' && Object.hasOwn(singleKeys, args.key))) {
+      validateBatchInput(args, args.inputMode === 'keyboard' ? 4000 : 500);
+    }
     if (signal.aborted) throw Error('键盘输入已停止');
     const initial = io.focus(hwnd);
     if (!initial) throw Error('目标窗口已失焦或没有可用的输入焦点');
@@ -114,10 +117,12 @@ export function createDesktopKeyboard(io = windowsKeyboard()) {
         const sent = io.send(buffer);
         if (!sent) throw Error('Windows 未接受键盘输入，请检查窗口权限');
         started = true;
+        onCommit?.();
         if (sent !== packet.length) {
           releasePartial(io, packet, sent);
           throw Error('Windows 仅接受了部分键盘输入');
         }
+        handoff?.sent();
       }
       return { performed: true, action: args.action };
     } catch (error) {

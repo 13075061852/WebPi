@@ -59,6 +59,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Build and test the Windows observation engine
+        run: npm run test:desktop-engine
       - name: Windows source and platform-specific offline checks
         shell: powershell
         run: |

@@ -116,7 +116,11 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
       assert.ok(!fs.existsSync(payloadDirectory), 'Use a new empty staging path, never an installed app directory');
       fs.mkdirSync(payloadDirectory, { recursive: true });
     }
-    await extract([payload, '-o' + payloadDirectory, ...(stageDirectory ? [] : ['resources\\app.asar'])]);
+    const enginePath = path.join('resources', 'desktop-tools', 'halo-desktop.exe');
+    await extract([payload, '-o' + payloadDirectory, ...(stageDirectory ? [] : ['resources\\app.asar', enginePath])]);
+    const engineHash = await hashFile(path.join(payloadDirectory, enginePath));
+    assert.equal(engineHash, await hashFile(path.join(directory, 'win-unpacked', enginePath)),
+      'Installer contains a stale Rust desktop engine');
     const archive = path.join(payloadDirectory, 'resources', 'app.asar');
     assert.ok(fs.existsSync(archive), 'Installed application ASAR is missing');
     const builtArchive = path.join(directory, 'win-unpacked', 'resources', 'app.asar');
@@ -163,6 +167,7 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
       blockmap: { file: path.basename(blockmap), sha256: await hashFile(blockmap) },
       latest: { file: 'latest.yml', sha256: await hashFile(updateFile) },
       nativeUi: { sha256: nativeUiHash },
+      desktopEngine: { sha256: engineHash },
       archive: { sha256: await hashFile(archive), entries: entries.length, checkedSources, looseFiles },
       assets: [entry.url, path.basename(blockmap), 'latest.yml'],
       ...(stageDirectory ? { stagedExe: path.join(payloadDirectory, testBuildVersion ? 'Pi Halo Test.exe' : 'Pi Halo.exe') } : {}),

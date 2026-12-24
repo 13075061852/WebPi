@@ -37,7 +37,11 @@ interface AppApi extends PackageActions {
   }) => void): () => void;
   onState(callback: (state: AppState) => void): () => void;
   getState(): PanelReply<AppState>;
-  snapshotView(): PanelReply<AppView>;
+  snapshotView(recent?: boolean): PanelReply<AppView>;
+  historyPage(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyPage']>>;
+  historyIndex(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyIndex']>>;
+  historyImages(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyImages']>>;
+  historyImage(sessionId: string, ref: { message: number; part: number; inline?: number }): PanelReply<string>;
   modelQuota(provider: string, force?: boolean): PanelReply<Awaited<ReturnType<AppBridge['modelQuota']>>>;
   refreshModels(options: { force: boolean; providers?: string[] }): PanelReply<{
     models?: (PanelModel | { error: string })[]; addedIds?: string[]; refreshedProviders?: string[];

@@ -218,6 +218,17 @@
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v10M3.5 8.5 8 13l4.5-4.5"/></svg>
           </button>
         </div>
+        <nav id="historyRail" aria-label="对话历史" aria-description="用上下方向键预览，回车定位，Home 和 End 前往首尾" hidden></nav>
+        <aside id="historyPreview" aria-label="历史问答预览" hidden>
+          <button class="history-visit" type="button" aria-controls="messages">
+            <strong class="history-question"></strong>
+            <span class="history-answer"></span>
+            <span class="history-position"></span>
+          </button>
+          <button class="history-mark" type="button" aria-pressed="false" aria-label="添加书签">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z"/></svg>
+          </button>
+        </aside>
         <section id="chatWelcome" aria-label="新会话欢迎区">
           <h2>今天想完成什么？</h2>
           <svg id="welcomeCat" viewBox="0 0 240 112" fill="currentColor" data-state="idle" aria-hidden="true" focusable="false">

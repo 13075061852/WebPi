@@ -1,4 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
+import { Handoff } from './desktop-handoff.mjs';
 import { batchKeys, validateBatchInput } from './desktop-keyboard.mjs';
 import { comparePatch, createFrameSampler, regionRect } from './desktop-observation.mjs';
 
@@ -63,20 +64,23 @@ function plan(args, frame, resolve, now) {
 // A plan is validated before any input. Never replay a step that may have
 // already reached an app. All observations and control refs are single-use.
 export async function runSequence({ args, frame, hwnd, pointer, input, signal, validate, resolve, capture, hasText, focus, onStep,
-  now = () => performance.now() }) {
+  now = () => performance.now(), handoff = undefined, recover = undefined, focusedText = undefined }) {
   const steps = plan(args, frame, resolve, now);
   const timingsMs = [];
-  const started = performance.now();
-  let cursor = pointer.checkpoint(), completed = 0, attempted = 0;
+  let started = performance.now();
+  const completedByUser = [];
+  let cursor = handoff ? undefined : pointer.checkpoint(), completed = 0, attempted = 0;
   let expectedFocus = frame.focus;
   function guard(point = undefined) {
     if (signal.aborted) throw Error('桌面操作已停止');
+    handoff?.guard();
     validate(point);
     if (performance.now() - started > 15000) throw Error('连续操作已超时');
   }
   function check(point = undefined) {
     guard(point);
-    pointer.checkpoint(cursor);
+    const actual = pointer.checkpoint(handoff ? undefined : cursor);
+    if (handoff) cursor = actual;
   }
   async function waitFor(text) {
     const until = Math.min(started + 15000, performance.now() + 2000);
@@ -107,68 +111,126 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     throw Error('无法确认 Tab 切换后的输入焦点，请重新观察并点击目标输入框');
   }
   try {
-    check();
     const sample = steps.some(s => s.point) ? await createFrameSampler(frame.png, frame.rect, frame.region) : undefined;
     for (const { step, point } of steps) {
       const start = performance.now();
-      check(point);
-      onStep?.(step, completed + 1, steps.length, point);
-      const requested = step.pace ?? args.pace ?? 'auto';
-      const speed = requested === 'auto' ?
-        (step.waitFor || step.action === 'double_click' || step.action === 'hover' ? 'normal' : 'fast') : requested;
-      if (point) {
-        const patch = sample(point);
-        let live;
-        // Probe only the next target. A repaint can briefly leave an animation
-        // or the previous click indicator in this area. Wait once, never click
-        // again, and fail closed if the appearance is still different.
-        for (let attempt = 0; attempt < 2; attempt++) {
+      let sent = false, attemptedStep = false, done = false, receiptBefore;
+      const markAttempt = () => { if (!attemptedStep) attempted++; attemptedStep = true; };
+      const onCommit = () => { sent = true; };
+      const execute = async () => {
+        check(point);
+        if (handoff && step.waitFor && step.action !== 'type' && receiptBefore === undefined) {
+          receiptBefore = await hasText(step.waitFor, 1400);
           check(point);
-          live = await capture(patch.rect);
-          const diff = await comparePatch(patch, live);
-          check(point);
-          if (!diff.changed) break;
-          if (attempt) throw Error('目标区域发生变化，请重新观察');
-          await wait(85, undefined, { signal });
         }
-        attempted++;
-        await pointer.perform({ args: step, from: point, signal, expectedPoint: cursor, reuseOverlay: true,
-          pace: speed, validate: () => guard(point), beforePress: async () => {
-            // Compare with the accepted live patch so a text-rendering
-            // transition already checked above doesn't invalidate the crop.
-            const center = (await createFrameSampler(live, patch.rect))(point, true);
-            guard(point);
-            if ((await comparePatch(center, await capture(center.rect))).changed) {
-              throw Error('瞄准时目标发生变化，请重新观察');
+        const requested = step.pace ?? args.pace ?? 'auto';
+        const speed = requested === 'auto' ?
+          (step.waitFor || step.action === 'double_click' || step.action === 'hover' ? 'normal' : 'fast') : requested;
+        if (point) {
+          const patch = sample(point);
+          let live;
+          // Probe only the next target. A repaint can briefly leave an animation
+          // or the previous click indicator in this area. Wait once, never click
+          // again, and fail closed if the appearance is still different.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            check(point);
+            live = await capture(patch.rect);
+            const diff = await comparePatch(patch, live);
+            check(point);
+            if (!diff.changed) break;
+            if (attempt) throw Error('目标区域发生变化，请重新观察');
+            await wait(85, undefined, { signal });
+          }
+          markAttempt();
+          // Keep the first cue and deliberate steps intact. Only adjacent
+          // auto-paced clicks over a stable local layout can shorten the pause.
+          const previous = steps[completed - 1]?.step;
+          const continuous = requested === 'auto' && step.action === 'click' && !step.waitFor &&
+            previous?.action === 'click' && !previous.waitFor && (previous.pace ?? args.pace ?? 'auto') === 'auto' &&
+            Math.hypot(point.x - cursor.x, point.y - cursor.y) <= 240;
+          await pointer.perform({ args: step, from: point, signal, expectedPoint: cursor, reuseOverlay: true,
+            pace: speed, continuous, handoff, onCommit, validate: () => guard(point), beforePress: async () => {
+              // Compare with the accepted live patch so a text-rendering
+              // transition already checked above doesn't invalidate the crop.
+              const center = (await createFrameSampler(live, patch.rect))(point, true);
+              guard(point);
+              if ((await comparePatch(center, await capture(center.rect))).changed) {
+                throw Error('瞄准时目标发生变化，请重新观察');
+              }
+            } });
+          cursor = point;
+          if (step.action === 'click' || step.action === 'double_click') expectedFocus = focus();
+        } else {
+          const validateInput = () => {
+            check();
+            if (!expectedFocus || focus() !== expectedFocus) throw Error('同一窗口内输入焦点已变化或无法确认，请重新观察');
+          };
+          validateInput();
+          markAttempt();
+          await input({ args: step, hwnd, signal, validate: validateInput, handoff, onCommit });
+        }
+      };
+      onStep?.(step, completed + 1, steps.length, point);
+      // A batch may stay alive while the user helps. Only an uncommitted
+      // step is eligible to retry. Never rewind the completed prefix.
+      for (;;) {
+        try {
+          if (!done) {
+            await execute();
+            done = true;
+          }
+          if (completed + 1 < steps.length && ['tab', 'shift+tab'].includes(step.key)) expectedFocus = await afterTab();
+          if (step.waitFor) await waitFor(step.waitFor);
+          break;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          if (!handoff || (!(error instanceof Handoff) && !handoff.pending)) {
+            if (done) { completed++; timingsMs.push(Math.round(performance.now() - start)); }
+            throw error;
+          }
+          pointer.clear();
+          const resumed = await recover(async edited => {
+            validate(undefined);
+            if (step.action === 'type' && expectedFocus && focus() === expectedFocus &&
+                await focusedText(step.text) === true) return 'confirmed';
+            if (step.action !== 'type' && step.waitFor && receiptBefore === false &&
+                await hasText(step.waitFor, 1400)) return 'confirmed';
+            if (sent || done || edited || error.partialInput) return 'review';
+            validate(point);
+            if (!point && (!expectedFocus || expectedFocus !== focus())) return 'review';
+            return 'retry';
+          });
+          started += resumed.elapsed;
+          if (resumed.result === 'review') {
+            if (done) { completed++; timingsMs.push(Math.round(performance.now() - start)); }
+            throw new Handoff();
+          }
+          cursor = undefined;
+          if (resumed.result === 'confirmed') {
+            if (!sent && !done) completedByUser.push(completed + 1);
+            // User may have selected an unrelated field after producing
+            // the receipt. Only an explicit subsequent click rebinds focus.
+            if (point) expectedFocus = 0;
+            if (step.action === 'type' && step.waitFor && step.waitFor !== step.text) {
+              done = true;
+              continue;
             }
-          } });
-        cursor = point;
-        if (step.action === 'click' || step.action === 'double_click') expectedFocus = focus();
-      } else {
-        const validateInput = () => {
-          check();
-          if (!expectedFocus || focus() !== expectedFocus) throw Error('同一窗口内输入焦点已变化或无法确认，请重新观察');
-        };
-        validateInput();
-        attempted++;
-        await input({ args: step, hwnd, signal, validate: validateInput });
+            break;
+          }
+        }
       }
       completed++;
-      try {
-        check();
-        if (completed < steps.length && ['tab', 'shift+tab'].includes(step.key)) expectedFocus = await afterTab();
-        if (step.waitFor) await waitFor(step.waitFor);
-      } finally {
-        timingsMs.push(Math.round(performance.now() - start));
-      }
+      timingsMs.push(Math.round(performance.now() - start));
     }
-    // Let the application consume queued Unicode/key events before capturing.
+    // Don't turn an already delivered final click into an unexecuted step.
     if (!steps.at(-1).point) await wait(45, undefined, { signal });
-    check();
-    return { performed: true, action: 'batch', completed, timingsMs };
+    if (!handoff?.pending) check();
+    return { performed: true, action: 'batch', completed, timingsMs,
+      ...(completedByUser.length ? { completedByUser } : {}) };
   } catch (error) {
     if (signal.aborted) throw error;
     return { performed: false, action: 'batch', completed, attempted, timingsMs, stoppedReason: error.message,
+      ...(handoff ? { needsReview: true, completedByUser } : {}),
       message: '已停止，先核对界面和已完成的步骤。不要自动重复本批操作。' };
   } finally {
     pointer.clear();

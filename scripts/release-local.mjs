@@ -111,7 +111,8 @@ export async function prepareLocalRelease({root=releaseRoot}={}){
           assert.ok(reusablePreflight(readJson(path.join(root,'test/results/release-preflight.json')),inputFingerprint),'Preflight report does not match current inputs');
         });
         assertCiNotFailed();
-        const files=[`dist/Pi-Halo-Setup-${pkg.version}.exe`,`dist/Pi-Halo-Setup-${pkg.version}.exe.blockmap`,'dist/latest.yml','dist/win-unpacked/resources/app.asar'].map(file=>path.join(root,file));
+        const files=[`dist/Pi-Halo-Setup-${pkg.version}.exe`,`dist/Pi-Halo-Setup-${pkg.version}.exe.blockmap`,'dist/latest.yml',
+          'dist/win-unpacked/resources/app.asar','dist/win-unpacked/resources/desktop-tools/halo-desktop.exe'].map(file=>path.join(root,file));
         const candidateFile=path.join(root,'test/results/release-candidate.json');
         await stage('build',async()=>{
           if(await reusableCandidate(readJson(candidateFile),shippedFingerprint,files)){console.log('REUSE verified candidate hashes for unchanged shipped inputs');report.buildReused=true;return;}

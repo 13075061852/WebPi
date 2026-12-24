@@ -9,7 +9,7 @@ export async function waitUntil(fn, message) {
   while (Date.now() < end) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 80)); }
   throw Error(message);
 }
-export async function launchElectronApp({ fixture, profile, env }) {
+export async function launchElectronApp({ fixture, profile, env, source = '.' }) {
   const probe = net.createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
   const packaged = process.env.HALO_PACKAGED_EXE;
@@ -17,7 +17,7 @@ export async function launchElectronApp({ fixture, profile, env }) {
   // Use software rendering on Windows CI's virtual display. Local and packaged
   // runs still exercise the normal graphics stack and the same shutdown checks.
   const windowsCI = !packaged && process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true';
-  const args = [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
+  const args = [...(packaged ? [] : [source]), `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
   if (windowsCI) args.push('--disable-gpu', '--enable-logging=stderr');
   const child = spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let exited = false, output = '', ws, sequence = 0, page;

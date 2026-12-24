@@ -208,9 +208,20 @@ try {
   // This promise includes a real PowerShell launch with a fresh isolated HOME.
   // Hosted Windows initialization took ~29s; ordinary IPC keeps its 15s deadline.
   const promptDeadline = process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true' ? 60000 : fixture ? 30000 : 15000;
+  if (fixture) await evaluate(`(() => {
+    window.testDesktopStages = [];
+    window.halo.onPiEvent(({event}) => {
+      if (event.type === 'desktop_progress') window.testDesktopStages.push([event.toolCallId,event.message]);
+    });
+  })()`);
   const promptStartedAt = performance.now();
   const result = await evaluate('window.halo.prompt("Run the offline engine verification")', promptDeadline);
   assert.equal(result.ok, true, JSON.stringify(result));
+  if (fixture) {
+    const stages = await evaluate('window.testDesktopStages');
+    assert.ok(stages.some(([id, message]) => id && message === '正在获取窗口画面'), 'Expected real Pi desktop progress in the renderer');
+    console.log('PASS desktop focus progress from SDK through IPC');
+  }
   console.log(`PASS ${mode} write/PowerShell turn in ${Math.round(performance.now() - promptStartedAt)}ms (deadline ${promptDeadline}ms)`);
   assert.equal(fs.readFileSync(path.join(workspace, 'engine-check.txt'), 'utf8'), fileContent);
   assert.equal(calls.length, fixture ? 9 : desktopExpected ? 4 : 3, 'Real SDK must execute all requested tools before the final answer');

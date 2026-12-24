@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { resolvePiEntry } from "./pi-runtime.mjs";
+import { resolvePiSdkEntry } from "./pi-runtime.mjs";
 
 let pi = null;
 let loading;
@@ -7,7 +7,7 @@ let loading;
 /** Load the Pi SDK version bundled and tested with this app (cached singleton). */
 export async function loadPi() {
   if (pi) return pi;
-  loading ??= import(pathToFileURL(resolvePiEntry()).href).then(sdk => {
+  loading ??= import(pathToFileURL(resolvePiSdkEntry()).href).then(sdk => {
     sdk.initTheme?.("dark", false);
     pi = sdk;
     return sdk;

@@ -66,8 +66,9 @@ async function project(folder, action) {
 async function sample() {
   await app.send('HeapProfiler.collectGarbage');
   const heap=(await app.send('Runtime.getHeapUsage')).result;
-  const {nodes,jsEventListeners}=(await app.send('Memory.getDOMCounters')).result;
-  return {switches,nodes,jsEventListeners,heapMiB:+(heap.usedSize/1048576).toFixed(2)};
+  const {documents,nodes,jsEventListeners}=(await app.send('Memory.getDOMCounters')).result;
+  const liveElements=await ui('document.querySelectorAll("*").length');
+  return {switches,documents,nodes,liveElements,jsEventListeners,heapMiB:+(heap.usedSize/1048576).toFixed(2)};
 }
 async function check(i) {
   await project(workspaces[i], '.project-conversation-name');
@@ -129,6 +130,8 @@ try {
   }
   // Compare like-for-like samples after GC on the same blank workspace.
   // Use medians on long runs to ignore a single pending paint or menu refresh.
+  fs.mkdirSync('test/results',{recursive:true});
+  fs.writeFileSync('test/results/workspace-endurance.json',JSON.stringify({rounds,switches,metrics},null,2));
   if (metrics.length >= 6) {
     for (const key of ['nodes', 'jsEventListeners', 'heapMiB']) {
       const median = rows => rows.map(row => row[key]).sort((a, b) => a - b)[1];

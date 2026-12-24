@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 
 const run=promisify(execFile);
 export const releaseRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const shipped=['src','assets','build','package.json','package-lock.json'];
+const shipped=['src','assets','build','native','package.json','package-lock.json'];
 const checked=[...shipped,'scripts','test','.github','eslint.config.mjs','tsconfig.json','tsconfig.strict.json','AGENTS.md','docs/RELEASING.md'];
 const dependencyCacheAge=24*60*60*1000;
 const metadata=stat=>[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs,stat.birthtimeNs].map(String).join(':');

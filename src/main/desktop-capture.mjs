@@ -20,7 +20,7 @@ export function createDesktopCapture() {
   const close = gdi.func('int DeleteDC(uintptr_t)');
 
   /** @param {{x: number, y: number, width: number, height: number}} rect */
-  return async function capture({ x, y, width, height }) {
+  function raw({ x, y, width, height }) {
     // Bound the raw pixel buffer to 64 MiB, before allocating GDI resources.
     if (![x, y, width, height].every(Number.isSafeInteger) || width < 1 || height < 1 ||
         width > 32768 || height > 32768 || width * height > 16_777_216) throw Error('截图尺寸无效或过大');
@@ -66,6 +66,12 @@ export function createDesktopCapture() {
       rgb[j++] = color >>> 8;
       rgb[j++] = color;
     }
-    return sharp(rgb, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
-  };
+    return { rect: { x, y, width, height }, pixels: rgb };
+  }
+  // Only screenshots sent to the model need PNG. Local guards compare RGB
+  // directly, including the second, smaller sample taken before mouse-down.
+  return Object.assign(async rect => {
+    const { pixels, rect: { width, height } } = raw(rect);
+    return sharp(pixels, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
+  }, { raw });
 }

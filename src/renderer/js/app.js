@@ -1,5 +1,7 @@
 import { createFileEditor } from './file-editor.mjs';
 import { initChatScroll } from './chat-scroll.mjs';
+import { mountHistoryPager } from './history-pager.mjs';
+import { initHistoryRail } from './history-rail.mjs';
 import { initTooltips } from './tooltips.mjs';
 import { createThemeMotion } from './theme-motion.mjs';
 import { fileIconFor } from './file-icons.mjs';
@@ -54,7 +56,7 @@ import { matchesSkillQuery } from '../../shared/builtin-skill-info.mjs';
 import { desktopActivity } from '../../shared/desktop-activity.mjs';
 import { createUsagePanel } from './usage-panel.mjs';
 import { createWorkspaceMenu } from './workspace-menu.mjs';
-import { collectConversationImages } from './image-gallery.mjs';
+import { collectConversationImages, earlierConversationImages } from './image-gallery.mjs';
 /* ============================================================
    Pi Halo — app orchestration (v2, hardened)
    Maps pi SDK session events onto the celestial UI.
@@ -75,6 +77,7 @@ const themeMotion = createThemeMotion({ applyTheme });
 const sessionPreviewState = createSessionPreviewState(localStorage);
 let environmentSettings;
 let chatScroll;
+let historyRail;
 let videoSettings;
 // A user can open Settings before the first idle frame. Both paths must
 // refresh the same controller without registering duplicate IPC listeners.
@@ -140,6 +143,8 @@ const S = {
   quota: { provider: null, data: null },   // 当前模型剩余额度（每个工具步骤结束后动态刷新）
   creating: null,             // { parent: string|null, kind: "file"|"dir" } 行内新建状态
   sessionSwitchSeq: 0,        // 丢弃快速切换产生的过期恢复结果
+  historyHost: null,
+  historyPager: null,
   switchingSession: false,   // 切换期间由历史快照接管，避免旧会话事件串入新视图
 };
 const composerDrafts = createComposerDrafts({
@@ -169,6 +174,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.body.classList.add("enter");
   wireUI();
   chatScroll = initChatScroll();
+  historyRail = initHistoryRail(S, toast);
   initResponsiveLayout({ onToggleSidebar: toggleSidebar, onChange: () => { void syncPreviewMotion(); } });
   initSidebarHeight();
   initAppUpdates({notify:toast});
@@ -249,7 +255,8 @@ function restoreInitialWorkspace() {
     // Restore once even if a ready event races the initial state request.
     applyState(state);
     void loadModels().catch(() => {});
-    await Promise.all([loadSessions(), loadResources()]);
+    // Read the project index once, after the saved workspace is restored.
+    await Promise.all([loadSessions({ refreshProjects: false }), loadResources()]);
     await restoreWorkspace();
     await Promise.all([loadTree(true), loadProjects()]);
     // Yield for layout without waiting a full throttled hidden-window frame.
@@ -445,7 +452,6 @@ const { renderChatSessionMenu, closeChatSessionMenu } = createWorkspaceMenu({
     if (target.category === 'server') browsingServerId = target.id;
     await openSession(session.file);
     if (target.category === 'server') void refreshServers();
-    else void loadProjects();
   },
 });
 
@@ -471,7 +477,6 @@ async function startNewInTarget(target) {
   collapsedProjects.delete(normPath(target.cwd));
   saveProjectFolds();
   await newSession(target.cwd);
-  await loadProjects();
   $("#input").focus();
 }
 
@@ -703,6 +708,12 @@ function handlePiEvent(event, sessionId, seq) {
 
       case "tool_execution_start": onToolStart(event); break;
       case "tool_execution_update": onToolUpdate(event); break;
+      case "desktop_progress": {
+        const rec = S.toolCards.get(event.toolCallId);
+        if (rec && typeof event.message === 'string' && S.turn?.contains(rec.card) &&
+            setDesktopProgress(rec, event.message)) updateTurnStatus();
+        break;
+      }
       case "tool_execution_end":
         onToolEnd(event);
         if (!event.toolCallId || !quotaRefreshedTools.has(event.toolCallId)) {
@@ -782,8 +793,10 @@ async function refreshState() {
 /* ---- Claude-style turn block ----
  * 一轮回答一个块：头像只出现一次，正文（无气泡）/ 思考（折叠行）/ 工具（轻量行）
  * 按时间顺序连排向下。 */
-function ensureTurn() {
-  if (S.turn) return S.turn;
+/** @typedef {Pick<typeof S, 'turn' | 'historyHost' | 'toolCards'>} TurnContext */
+/** @param {TurnContext} [context] */
+function ensureTurn(context = S) {
+  if (context.turn) return context.turn;
   const wrap = /** @type {AppTurn} */ (document.createElement("div"));
   wrap.className = "turn";
   wrap.__texts = []; // 本轮各段原始文本
@@ -798,9 +811,9 @@ function ensureTurn() {
       </span>
 
     </div>`;
-  (S.historyHost || $("#messages")).appendChild(wrap);
-  S.turn = wrap;
-  scrollDown();
+  (context.historyHost || $("#messages")).appendChild(wrap);
+  context.turn = wrap;
+  if (!context.historyHost) scrollDown();
   return wrap;
 }
 
@@ -924,7 +937,7 @@ function filterTurnArtifactPlayback(turn) {
   turn.__playbackFiltered = !!files.length;
 }
 
-async function showTurnArtifacts(turn) {
+async function showTurnArtifacts(turn, historyHost = S.historyHost) {
   renderWebsiteCards(turn, openWebsite);
   const request = turn.__artifactRequest = (turn.__artifactRequest || 0) + 1;
   const switchSeq = S.sessionSwitchSeq;
@@ -940,7 +953,7 @@ async function showTurnArtifacts(turn) {
   }
   // Resolve delivery paths after renames; never advertise vanished intermediate files.
   const checked=await window.halo.artifactFiles(paths.slice(0,100), {imageHashes:!!turn.__imageResults?.size,videoHashes:!!turn.__videoResults?.size,mediaMetadata:true,fileMetadata:true}).catch(()=>null);
-  if ((!turn.isConnected && !S.historyHost?.contains(turn)) || request !== turn.__artifactRequest || switchSeq !== S.sessionSwitchSeq ||
+  if ((!turn.isConnected && !historyHost?.contains(turn)) || request !== turn.__artifactRequest || switchSeq !== S.sessionSwitchSeq ||
       cwd !== (S.state?.cwd || '') || !checked?.ok) return;
   const mediaSizes = new Map(checked.data.filter(item => typeof item === 'object').map(item => [normPath(item.file), item.bytes]));
   const hashes = new Map(checked.data.filter(item => typeof item === 'object').map(item => [normPath(item.file), item.sha256]));
@@ -1069,16 +1082,22 @@ function collectArtifactResult(turn, toolName, text, toolDurationMs, details) {
   } catch {}
 }
 
-function finalizeTurn() {
-  const turn = S.turn;
-  S.turn = null;
+/** @param {TurnContext} [context] */
+function finalizeTurn(context = S) {
+  const turn = context.turn;
+  context.turn = null;
   if (!turn) return;
-  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running') && turn.contains(rec.card)) {
+  for (const rec of context.toolCards.values()) if (rec.card.classList.contains('running') && turn.contains(rec.card)) {
     rec.imageProgress?.finish('ended');
     rec.videoProgressCard?.finish('ended');
+    if (rec.desktopProgress) {
+      delete rec.desktopProgress;
+      rec.card.classList.replace('running', 'done');
+      rec.out.textContent = '桌面操作已结束，未收到执行结果';
+    }
   }
   $$(".tool.has-progress-card", turn).forEach((el) => el.classList.remove("has-progress-card"));
-  collapseThink();
+  if (context === S) collapseThink();
   $$(".think[open]", turn).forEach((d) => { d.open = false; });
   $(".turn-status", turn)?.remove();
   // Flatten the live archive before collecting the final collapsed process.
@@ -1118,7 +1137,7 @@ function finalizeTurn() {
   }
   // 最终答案保持展开，点击用时可查看完整执行过程。
   turn.classList.add("complete");
-  showTurnArtifacts(turn);
+  showTurnArtifacts(turn, context.historyHost);
   // Errors belong below the completed turn's timing, answer and delivered files.
   for (const error of $$(':scope > .error-card', turn)) turn.appendChild(error);
   if (!$(".md, .think, .tool, .error-card", turn)) turn.remove();
@@ -1126,8 +1145,9 @@ function finalizeTurn() {
 
 /* 回合内等待状态：π 动画图标 + 当前动作 + Esc 提示（行首，替代文末光标） */
 let _statusTimer = null;
-function turnStatusText() {
+function turnStatusText(desktopProgress) {
   if (S.retrying) return `自动重试中 (${S.retrying.attempt}/${S.retrying.maxAttempts})`;
+  if (desktopProgress) return desktopProgress;
   if (S.streamingTool === 'image_generate') {
     const rec = [...S.toolCards.values()].reverse().find(item => item.toolName === 'image_generate' && item.card.classList.contains('running'));
     return `${rec?.imageProgress?.statusText || '正在生成'}图片…`;
@@ -1143,15 +1163,18 @@ function turnStatusText() {
   return "";
 }
 function updateTurnStatus() {
+  let desktopProgress = '';
   for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running')) {
     rec.imageProgress?.tick();
     rec.videoProgressCard?.tick();
+    // A late event from a folded step must not replace the newest action.
+    if (rec.desktopProgress && rec.card.parentElement === S.turn) desktopProgress = rec.desktopProgress;
   }
   const turn = S.turn;
   updateProcessActivity(turn);
   const row = turn && $(".turn-status", turn);
   if (!row) return;
-  const txt = turnStatusText();
+  const txt = turnStatusText(desktopProgress);
   const clearMergedHistory = (keep = null) => {
     for (const group of turn.querySelectorAll(':scope > .tool-history.has-turn-status')) {
       if (group !== keep) group.classList.remove('has-turn-status');
@@ -1163,7 +1186,10 @@ function updateTurnStatus() {
     if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
     return;
   }
-  $(".turn-status-text", row).textContent = txt;
+  const label = $(".turn-status-text", row);
+  label.textContent = txt;
+  if (desktopProgress) label.title = txt;
+  else label.removeAttribute('title');
   const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
   const liveRate = turn.__outputRate?.live() || '';
   const hasRichProgress = (S.streamingTool === 'image_generate' && !!turn.querySelector(':scope > .image-generation-progress'))
@@ -1261,7 +1287,7 @@ function onMessageStart(msg) {
     if (!text.trim() && !images.length) return;
     finalizeMessage();
     finalizeTurn();
-    renderUserMsg(text, images);
+    renderUserMsg(text, images, S.historyHost, msg.timestamp);
     if (S.streaming) ensureTurn();
     return;
   }
@@ -1367,8 +1393,9 @@ function classifyError(msg = "") {
   return { kind: "generic", hint: null };
 }
 
-function renderModelError(raw, meta = {}) {
-  const parent = S.turn || S.historyHost || $("#messages");
+/** @param {TurnContext} [context] */
+function renderModelError(raw, meta = {}, context = S) {
+  const parent = context.turn || context.historyHost || $("#messages");
   const identity = [String(raw).trim().replace(/\s+/g, ' '), meta.provider || '', meta.model || ''];
   const key = JSON.stringify(identity);
   const existing = $$(':scope > .error-card', parent).find(card => {
@@ -1386,7 +1413,7 @@ function renderModelError(raw, meta = {}) {
     badge.hidden = false;
     badge.textContent = `×${count}`;
     badge.title = `同一错误出现 ${count} 次`;
-    scrollDown();
+    if (!context.historyHost) scrollDown();
     return;
   }
   const cls = classifyError(raw);
@@ -1406,7 +1433,7 @@ function renderModelError(raw, meta = {}) {
   const mb = $(".ec-model", n);
   if (mb) mb.addEventListener("click", () => openModal("modelModal"));
   parent.appendChild(n);
-  scrollDown();
+  if (!context.historyHost) scrollDown();
 }
 
 function renderFatalError(raw) {
@@ -1512,6 +1539,20 @@ function debounce(fn, ms) {
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
 
+// Keep the requested activity on the tool line. The status above it and
+// the expanded output describe what the local desktop controller is doing.
+function setDesktopProgress(rec, message = undefined) {
+  if (rec?.toolName !== 'desktop_control' || !['open', 'focus'].includes(rec.args?.action) ||
+      !rec.card.classList.contains('running')) return false;
+  const text = message === undefined
+    ? (rec.args.action === 'open' ? '正在查找应用窗口…' : '正在确认目标窗口…')
+    : trunc(message.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').trim(), 96);
+  if (!text || rec.desktopProgress === text) return false;
+  rec.desktopProgress = text;
+  rec.out.textContent = text;
+  return true;
+}
+
 function onToolStart(ev) {
   const { toolCallId, toolName, args } = ev;
   collapseThink(); // 工具开跑前收起思考阶段，只留一行摘要
@@ -1550,7 +1591,9 @@ function onToolStart(ev) {
     toolName,
     startedAt: Date.now(),
   });
-  if (toolName === 'image_generate') {
+  if (toolName === 'desktop_control') {
+    if (setDesktopProgress(S.toolCards.get(toolCallId))) updateTurnStatus();
+  } else if (toolName === 'image_generate') {
     const rec = S.toolCards.get(toolCallId);
     rec.card.classList.add('has-progress-card');
     rec.imageProgress = mountImageProgress(turn, {
@@ -1644,6 +1687,7 @@ function onToolUpdate(ev) {
 function onToolEnd(ev) {
   const { toolCallId, isError, result } = ev;
   const rec = S.toolCards.get(toolCallId);
+  if (rec) delete rec.desktopProgress;
   S.streamingTool = null;
   setStreamingUI(true);
 
@@ -2022,13 +2066,14 @@ function requestAttachmentSize(file, label, type) {
   }, 0);
 }
 
-function renderUserMsg(text, images) {
+function renderUserMsg(text, images, historyHost = S.historyHost, timestamp = null) {
   const display = userMessageFiles(text);
   text = display.text;
   // 对话开始后清掉遗留的系统提示，保持对话流只包含当前对话内容
-  if (!S.historyHost) $$("#messages > .notice").forEach((n) => n.remove());
+  if (!historyHost) $$("#messages > .notice").forEach((n) => n.remove());
   const wrap = document.createElement("div");
   wrap.className = "msg user";
+  if (Number.isFinite(timestamp)) wrap.dataset.historyTime = String(timestamp);
   const imgs = (images || []).map((i) =>
     `<img src="data:${i.mediaType};base64,${i.data}" title="${esc(i.name)}" />`).join("");
   wrap.innerHTML = `
@@ -2058,8 +2103,12 @@ function renderUserMsg(text, images) {
     img.addEventListener("click", () => openConversationImagePreview(img));
     img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openConversationImagePreview(img); } });
   });
-  (S.historyHost || $("#messages")).appendChild(wrap);
-  scrollDown(true);
+  (historyHost || $("#messages")).appendChild(wrap);
+  if (!historyHost) {
+    scrollDown(true);
+    historyRail?.refresh();
+  }
+  return wrap;
 }
 
 function abort() {
@@ -2078,7 +2127,7 @@ async function restoreHistory(viewOverride) {
   // An explicit new-conversation action owns the empty view until it settles.
   if (S.newSessionPending) return;
   const switchSeq = S.sessionSwitchSeq;
-  const r = viewOverride ? { ok: true, data: viewOverride, error: undefined } : await window.halo.snapshotView();
+  const r = viewOverride ? { ok: true, data: viewOverride, error: undefined } : await window.halo.snapshotView(true);
   if (switchSeq !== S.sessionSwitchSeq) return;
   if (!r?.ok) throw new Error(r?.error || "无法恢复会话");
   const view = r.data;
@@ -2092,6 +2141,13 @@ async function restoreHistory(viewOverride) {
     renderQueue();
   }
   restoredEventSeq = view.seq;
+  await renderHistoryPage(view, switchSeq, historyHost);
+}
+
+// Earlier pages can be built while a reply is streaming. Keep their detached
+// turns and tool records separate from the live renderer across every yield.
+async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) {
+  const context = earlier ? { turn: null, historyHost, toolCards: new Map() } : S;
   const msgs = [...(view.messages || [])];
   if (view.partial) msgs.push({ ...view.partial, __partial: true });
   // 历史回放不播入场动效（切换会话/启动时保持安静）
@@ -2099,13 +2155,15 @@ async function restoreHistory(viewOverride) {
   const toolCards = new Map(); // toolCallId -> 卡片引用，用于回填 toolResult
   /* 逐条恢复：离屏分块，避免隐藏窗口的动画帧限速拖住启动。 */
   let turnStart = null, savedTiming = null;
-  const restoreOne = (m) => {
+  const restoreOne = (m, index) => {
     const timestamp = m.timestamp ? new Date(m.timestamp).getTime() : null;
-    if (m.role !== 'user' && S.turn && timestamp) S.turn.__endedAt = savedTiming?.end || timestamp;
+    if (m.role !== 'user' && context.turn && timestamp) context.turn.__endedAt = savedTiming?.end || timestamp;
     if (m.role === "user") {
       const { text, images } = userMessageParts(m);
       if (text.trim() || images.length) {
-        finalizeTurn(); renderUserMsg(text, images);
+        finalizeTurn(context);
+        const prompt = renderUserMsg(text, images, historyHost, m.timestamp);
+        prompt.dataset.historyOffset = String((view.before || 0) + index);
         savedTiming = view.turnTimings?.[String(m.timestamp)] || null;
         turnStart = savedTiming?.start || timestamp;
       }
@@ -2116,7 +2174,7 @@ async function restoreHistory(viewOverride) {
       const rec = toolCards.get(m.toolCallId);
       if (rec) {
         const text = (m.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
-        if (!m.isError) collectArtifactResult(S.turn, rec.toolName, text,
+        if (!m.isError) collectArtifactResult(context.turn, rec.toolName, text,
           m.timestamp && rec.startedAt ? timestamp - rec.startedAt : undefined, m.details);
         rec.out.dataset.has = "1";
         const diff = m.details?.diff || m.details?.patch;
@@ -2140,7 +2198,7 @@ async function restoreHistory(viewOverride) {
       return;
     }
     if (m.role !== "assistant") return;
-    const turn = ensureTurn();
+    const turn = ensureTurn(context);
     turn.__history = true;
     turn.__outputRate ||= new OutputRate(savedTiming?.outputRate);
     if (!savedTiming?.outputRate && !m.__partial) turn.__outputRate.addHistorical(m);
@@ -2198,7 +2256,7 @@ async function restoreHistory(viewOverride) {
       }
     }
     if (!m.__partial && m.stopReason === 'error' && m.errorMessage) {
-      renderModelError(m.errorMessage, { provider: m.provider, model: m.model });
+      renderModelError(m.errorMessage, { provider: m.provider, model: m.model }, context);
     }
   };
   await new Promise((resolve, reject) => {
@@ -2210,7 +2268,7 @@ async function restoreHistory(viewOverride) {
         const end = Math.min(i + CHUNK, msgs.length);
         const deadline = performance.now() + 6;
         for (; i < end; i++) {
-          restoreOne(msgs[i]);
+          restoreOne(msgs[i], i);
           if (performance.now() >= deadline) { i++; break; }
         }
         // The history is built off-screen. It need not wait for paint frames,
@@ -2226,7 +2284,7 @@ async function restoreHistory(viewOverride) {
   });
   if (switchSeq !== S.sessionSwitchSeq) return;
   // 没等到结果的工具调用：会话仍在执行则交给实时事件流续接（同步到 S.toolCards），否则标成完成
-  const live = !!view.state?.isStreaming;
+  const live = !earlier && !!view.state?.isStreaming;
   for (const [id, rec] of toolCards) {
     if (rec.card.classList.contains("running") && live) {
       if (rec.toolName === 'image_generate') {
@@ -2243,6 +2301,7 @@ async function restoreHistory(viewOverride) {
         });
       }
       S.toolCards.set(id, rec);
+      setDesktopProgress(rec);
       continue;
     }
     if (rec.card.classList.contains("running")) {
@@ -2263,11 +2322,16 @@ async function restoreHistory(viewOverride) {
     setStreamingUI(true);
     updateTurnStatus();
     showTurnArtifacts(turn);
-  } else finalizeTurn();
+  } else finalizeTurn(context);
   for (const node of historyHost.children) node.classList.add("history-message");
+  if (earlier) return;
   $("#messages").replaceChildren(...historyHost.childNodes);
   S.historyHost = null;
+  if (view.before) {
+    S.historyPager = mountHistoryPager($("#messages"), view.state.sessionId, view.before, S, renderHistoryPage, historyRail?.refresh);
+  }
   scrollDown(true);
+  historyRail?.reset(view.state?.sessionId, view.before || 0);
   conversationMotion.reveal($("#messages").childElementCount ? $("#messages") : ($("#chatStage") || $("#chatWelcome")));
   if (live && window.halo.videoConfirmations) {
     const pending = await window.halo.videoConfirmations().catch(() => null);
@@ -2296,9 +2360,9 @@ async function restoreHistory(viewOverride) {
    sessions / resources / models
    ============================================================ */
 let sessionListRequest = 0;
-async function loadSessions() {
+async function loadSessions({ refreshProjects = true } = {}) {
   const request = ++sessionListRequest, cwd = S.state?.cwd;
-  loadProjects();
+  if (refreshProjects) void loadProjects();
   const r = await window.halo.listSessions();
   if (request !== sessionListRequest || cwd !== S.state?.cwd) return;
   S.sessions = (r?.data || []).filter(sessionNotDeleted);
@@ -2429,7 +2493,7 @@ async function restoreWorkspace() {
       if (state?.ok && state.data) applyState(state.data);
       await applyProjectReset();
       await loadTree(true);
-      await loadSessions();
+      await loadSessions({ refreshProjects: false });
       await loadResources();
     }
   }
@@ -2533,6 +2597,9 @@ function finishSessionSwitch() {
 }
 
 function clearChat(preserveMessages = false) {
+  historyRail?.clear();
+  S.historyPager?.stop();
+  S.historyPager = null;
   restoredEventSeq = 0;
   S.historyHost = null;
   if (!preserveMessages) $("#messages").innerHTML = "";
@@ -2721,6 +2788,7 @@ function handleEscape(event) {
     consume(); closePreviewAddress(); $('#btnBrowser').focus(); return;
   }
   if (document.body.classList.contains('sb-drawer-open') || event.target?.closest?.('#termHost, #wsTree input')) return;
+  if (historyRail?.closePreview()) { consume(); return; }
   if (S.streaming && !S.switchingSession) { consume(); abort(); }
 }
 
@@ -3625,27 +3693,58 @@ function downscaleImage(b64, srcMime, maxSide, quality) {
   });
 }
 
-function openConversationImagePreview(img) {
+async function openConversationImagePreview(img) {
   if (!img?.src) return;
-  const { gallery, initialIndex } = collectConversationImages(img, $("#messages"));
+  const { gallery, initialIndex, nodes } = collectConversationImages(img, $("#messages"));
   if (!gallery.length) return;
   const current = gallery[initialIndex] || gallery[0];
-  openImagePreview(current.src, current.name, gallery, initialIndex);
+  const prepend = openImagePreview(current.src, current.name, gallery, initialIndex);
+  const before = S.historyPager?.before;
+  if (!before) return;
+  // Snapshot the holes in this gallery before another page can be mounted.
+  const missing = S.historyPager.gaps.map(({ start, end, button }) => ({
+    start, end, position: nodes.filter(node => node.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).length,
+  }));
+  const seq = S.sessionSwitchSeq, sessionId = S.state.sessionId;
+  const reply = await window.halo.historyImages(sessionId, before).catch(() => null);
+  if (reply?.ok && seq === S.sessionSwitchSeq && S.state?.sessionId === sessionId) {
+    for (const { start, end, position } of missing.reverse()) {
+      prepend(reply.data.filter(part => part.message >= start && part.message < end), position);
+    }
+  }
 }
 
 function openImagePreview(src, name = "截图", gallery = [{ src, name }], initialIndex = 0) {
-  const items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
+  /** @type {{src?:string, name:string, ref?:{message:number,part:number,inline?:number}}[]} */
+  let items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
   let index = Math.max(0, Math.min(items.length - 1, Number(initialIndex) || 0));
+  let displayed = index, request = 0;
+  const seq = S.sessionSwitchSeq, sessionId = S.state?.sessionId;
   const dialog = document.createElement("dialog");
   dialog.className = "image-viewer";
   dialog.setAttribute("aria-label", "截图预览");
   dialog.innerHTML = '<header><span></span><button type="button" autofocus aria-label="关闭预览">×</button></header><div class="image-viewer-body"><div class="image-viewer-stage"><img alt="" /></div><button class="image-side-nav image-side-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><button class="image-side-nav image-side-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></div><footer><button class="image-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><span class="image-counter" aria-live="polite"></span><button class="image-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></footer>';
   $("header span", dialog).textContent = name || "截图";
   const image = $("img", dialog);
-  const show = (next) => {
+  const show = async (next) => {
+    const ticket = ++request;
     index = (next + items.length) % items.length;
     const item = items[index];
-    image.src = item.src;
+    let source = item.src;
+    if (item.ref) {
+      if (seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
+      const reply = await window.halo.historyImage(sessionId, item.ref).catch(() => null);
+      if (ticket !== request || !dialog.isConnected || seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
+      if (!reply?.ok) {
+        index = displayed;
+        toast("读取历史图片失败，请重试", "err");
+        return;
+      }
+      // Don't cache the bytes in the gallery. Only the visible image owns them.
+      source = reply.data;
+    }
+    image.src = source;
+    displayed = index;
     image.alt = item.name || "截图";
     $("header span", dialog).textContent = item.name || "截图";
     $(".image-counter", dialog).textContent = (index + 1) + " / " + items.length;
@@ -3656,9 +3755,12 @@ function openImagePreview(src, name = "截图", gallery = [{ src, name }], initi
   $(".image-next", dialog).addEventListener("click", () => show(index + 1));
   $(".image-side-prev", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index - 1); });
   $(".image-side-next", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index + 1); });
-  const single = items.length < 2;
-  $(".image-prev", dialog).disabled = $(".image-next", dialog).disabled = single;
-  $(".image-side-prev", dialog).hidden = $(".image-side-next", dialog).hidden = single;
+  const updateControls = () => {
+    const single = items.length < 2;
+    $(".image-prev", dialog).disabled = $(".image-next", dialog).disabled = single;
+    $(".image-side-prev", dialog).hidden = $(".image-side-next", dialog).hidden = single;
+  };
+  updateControls();
   show(index);
   image.addEventListener("click", () => dialog.classList.toggle("actual-size"));
   const closeImagePreview = () => modalMotion.close(dialog);
@@ -3680,6 +3782,15 @@ function openImagePreview(src, name = "截图", gallery = [{ src, name }], initi
   dialog.addEventListener("close", () => { dialog.remove(); syncPreviewMotion(); }, { once: true });
   document.body.appendChild(dialog);
   modalMotion.open(dialog);
+  return (parts, position = 0) => {
+    if (!dialog.isConnected || !parts.length) return;
+    const earlier = earlierConversationImages(parts, rich);
+    items.splice(position, 0, ...earlier);
+    if (index >= position) index += earlier.length;
+    if (displayed >= position) displayed += earlier.length;
+    updateControls();
+    $(".image-counter", dialog).textContent = (index + 1) + " / " + items.length;
+  };
 }
 
 function renderAttachments() {
@@ -3743,7 +3854,7 @@ async function switchProjectViaAdd(dir) {
     if (r.data) applyState(r.data);
     await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
-    await Promise.all([loadTree(true), loadSessions(), loadResources(), loadProjects()]);
+    await Promise.all([loadTree(true), loadSessions({ refreshProjects: false }), loadResources(), loadProjects()]);
     if (seq !== S.sessionSwitchSeq) return;
     saveWorkspace();
     if (isKnownRepo) toast(`该目录已在「仓库」列表中，已为您切换 · ${label}`, "ok");
@@ -3960,7 +4071,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       if (S.switchingSession || p.missing) return;
       try {
         collapsedProjects.delete(normPath(p.cwd)); saveProjectFolds();
-        await newSession(p.cwd); await loadProjects(); $("#input").focus();
+        await newSession(p.cwd); $("#input").focus();
       } catch (error) { toast(error?.message || '新建对话失败', 'err'); }
     });
     const conversations = (p.sessions || []).filter(sessionNotDeleted);
@@ -3978,7 +4089,7 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
       }
       if (session.running) { const indicator = document.createElement("i"); indicator.className = "conversation-spinner"; indicator.setAttribute("role", "img"); indicator.setAttribute("aria-label", "正在执行"); button.title += " · 正在执行"; button.prepend(indicator); }
       button.addEventListener("click", async () => {
-        await openSession(session.file); loadProjects();
+        await openSession(session.file);
       });
       const remove = document.createElement("button"); remove.className = "project-conversation-remove server-conversation-delete"; remove.title = "删除会话"; remove.setAttribute("aria-label", "删除会话 " + (session.name || "新会话"));
       remove.innerHTML = '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M4 6h16M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 6l.8 13a2 2 0 0 0 2 1.8h6.4a2 2 0 0 0 2-1.8L18 6M10 10.5v6M14 10.5v6"/></svg>';
@@ -4008,7 +4119,7 @@ async function removeWorkspaceItem(remove, serverId = null, reportInDialog = fal
     applyState(r.data.state);
     if (reset) await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
-    await Promise.all([loadTree(true), loadSessions(), loadResources(), loadProjects(), refreshServers()]);
+    await Promise.all([loadTree(true), loadSessions({ refreshProjects: false }), loadResources(), loadProjects(), refreshServers()]);
     saveWorkspace();
   } catch (e) {
     if (reportInDialog && !removed) throw e;
@@ -4029,7 +4140,7 @@ async function switchProject(cwd) {
     if (r.data) applyState(r.data);
     await restoreHistory();
     if (seq !== S.sessionSwitchSeq) return;
-    await Promise.all([loadTree(true), loadSessions(), loadResources(), loadProjects()]);
+    await Promise.all([loadTree(true), loadSessions({ refreshProjects: false }), loadResources(), loadProjects()]);
     saveWorkspace();
   } catch (e) {
     if (seq === S.sessionSwitchSeq) toast(e?.message || "切换失败", "err");
@@ -4094,7 +4205,7 @@ $('#conversationRenameForm').addEventListener('submit', async event => {
     const result = await window.halo.renameSession(file, $('#conversationName').value);
     if (!result?.ok) throw Error(result?.error || '重命名失败');
     closeModal($('#conversationRenameModal'));
-    await Promise.all([refreshServers(), loadProjects(), loadSessions()]);
+    await Promise.all([refreshServers(), loadProjects(), loadSessions({ refreshProjects: false })]);
   } catch (error) { $('#conversationRenameError').textContent = error.message; }
   finally { save.disabled = false; }
 });

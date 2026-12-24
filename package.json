@@ -1,12 +1,14 @@
 {
   "name": "pi-halo",
-  "version": "1.0.44",
+  "version": "1.0.45",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
   "scripts": {
     "postinstall": "node scripts/prepare-dev-electron.mjs",
     "start": "node scripts/start.mjs",
+    "build:desktop": "node build/desktop-engine.cjs",
+    "test:desktop-engine": "node build/desktop-engine.cjs --test && node test/verify-desktop-engine.mjs --native",
     "test:website-navigation": "node test/e2e/e2e-website-navigation.mjs",
     "test:website-storage": "node test/e2e/e2e-website-storage.mjs",
     "test:file-editor": "node test/e2e/e2e-file-editor.mjs",
@@ -51,6 +53,10 @@
     ],
     "beforePack": "./build/prepare-package.cjs",
     "extraResources": [
+      {
+        "from": "build/generated/halo-desktop.exe",
+        "to": "desktop-tools/halo-desktop.exe"
+      },
       {
         "from": "node_modules/@microsoft/winappcli/bin/win-x64",
         "to": "desktop-tools/winapp-0.8.0"

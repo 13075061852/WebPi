@@ -78,8 +78,11 @@ try{
   write('src/main.mjs','export const value=2;\n');
   const sourceChanged=await releaseInputFingerprint({root,kind:'shipped'});
   assert.notEqual(sourceChanged,shippedBefore);mark();
+  write('native/desktop/src/main.rs','fn main() {}');
+  const rustChanged=await releaseInputFingerprint({root,kind:'shipped'});
+  assert.notEqual(rustChanged,sourceChanged);mark();
   write('node_modules/fixture/addon.node','native-3');
-  assert.notEqual(await releaseInputFingerprint({root,kind:'shipped'}),sourceChanged);mark();
+  assert.notEqual(await releaseInputFingerprint({root,kind:'shipped'}),rustChanged);mark();
 
   const now=Date.now();
   const success={passed:true,inputFingerprint:'fixture',endInputFingerprint:'fixture',finishedAt:new Date(now-1000).toISOString()};

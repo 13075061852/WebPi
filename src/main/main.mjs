@@ -3,7 +3,7 @@ import { registerMediaAndProxyIpc, registerWorkspaceIpc } from './ipc/media-and-
 import { registerPackageIpc } from './ipc/packages.mjs';
 import { shouldRefreshTree } from './tree-watch.mjs';
 import { isTrustedUIURL } from "./trusted-ui-url.mjs";
-import electronUpdater from 'electron-updater';
+import { rendererEvent } from './renderer-event.mjs';
 import { createAppUpdates } from './app-updates.mjs';
 import { terminalUpdateTasks } from './update-terminal-tasks.mjs';
 import { createReleaseHistory } from './release-history.mjs';
@@ -32,7 +32,6 @@ import { TerminalMemory } from './terminal-memory.mjs';
 import { isInsideWorkspace } from "./workspace-path.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PiBridge, HaloStore, scanAgents } from "./pi-bridge.mjs";
-import { loadPi } from './pi-loader.mjs';
 import { GlobalProxy } from './global-proxy.mjs';
 import { WindowsSystemProxy } from './windows-system-proxy.mjs';
 import { StoreProxy } from './store-proxy.mjs';
@@ -195,6 +194,9 @@ function bootstrap() {
 
   let switchingDesktop = false;
   const desktop = createDesktopControl({
+    onEscape: id => {
+      if (id === bridge.session?.sessionId) void bridge.abort().catch(() => {});
+    },
     appExecutable: path.extname(DIST) === '.asar'
       ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
       : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
@@ -206,7 +208,10 @@ function bootstrap() {
   bridge.onEvent((channel, payload) => {
     desktop.observe(channel, payload);
     completionNotifications.observe(channel, payload);
-    emit(channel, payload);
+    if (channel === 'pi:event') {
+      const event = rendererEvent(payload, bridge.session?.sessionId);
+      if (event) emit(channel, event);
+    } else emit(channel, payload);
   });
   const environment = new EnvironmentManager({
     // GlobalProxy configures Undici. Read fetch per request so proxy changes apply
@@ -255,8 +260,6 @@ function bootstrap() {
     },
     onInterfaceReady: () => {
       clearTimeout(startupWatchdog);
-      // Warm the core while the small launch window stays visible.
-      setImmediate(() => { if (!quitting) void startCore().catch(() => {}); });
     },
     reveal: () => {
       if (quitting || !mainWin || mainWin.isDestroyed()) return;
@@ -549,7 +552,7 @@ function bootstrap() {
     return { items: parseListeningPorts(result.output), updated: Date.now() };
   });
   const releaseHistory = createReleaseHistory({ fetchImpl:historyRequests.fetch, offline: process.env.PI_OFFLINE === '1' });
-  const updates = createAppUpdates({updater:electronUpdater.autoUpdater, app: { isPackaged, getVersion: () => app.getVersion() }, getWindow:() => mainWin,
+  const updates = createAppUpdates({app: { isPackaged, getVersion: () => app.getVersion() }, getWindow:() => mainWin,
     skippedVersion:store.data.skippedUpdateVersion,
     saveSkippedVersion:version => store.set('skippedUpdateVersion', version),
     loadHistory:() => releaseHistory(true),
@@ -599,7 +602,8 @@ function bootstrap() {
   handle('halo:skip-app-update', version => updates.skip(version));
   handle('halo:cancel-app-update-install', () => updates.cancelInstall());
   app.once('before-quit', () => updates.dispose());
-  if (isPackaged && process.env.PI_OFFLINE !== '1') {
+  function scheduleUpdateChecks() {
+    if (!isPackaged || process.env.PI_OFFLINE === '1') return;
     const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 60 * 1000;
     const UPDATE_FOCUS_THROTTLE_MS = 30 * 60 * 1000;
     let lastAutoCheckAt = Date.now();
@@ -607,13 +611,16 @@ function bootstrap() {
       lastAutoCheckAt = Date.now();
       void updates.check();
     };
-    runScheduledCheck();
+    // Let the restored workspace paint before loading the updater and starting
+    // its network requests. Manual checks remain available immediately.
+    const firstCheck = setTimeout(() => { if (updates.getState().status === 'idle') runScheduledCheck(); }, 2500);
+    firstCheck.unref();
     const nextChecks = setInterval(runScheduledCheck, UPDATE_CHECK_INTERVAL_MS);
     nextChecks.unref();
     app.on('browser-window-focus', () => {
       if (Date.now() - lastAutoCheckAt >= UPDATE_FOCUS_THROTTLE_MS) runScheduledCheck();
     });
-    app.once('before-quit', () => clearInterval(nextChecks));
+    app.once('before-quit', () => { clearTimeout(firstCheck); clearInterval(nextChecks); });
   }
   handle("halo:server-save", (input) => { if (input.id && bridge.isServerBusy(input.id)) throw Error("服务器任务正在运行，请结束后再编辑"); return servers.save(input); });
   handle("halo:server-select", (id) => switchSession(async () => {
@@ -704,7 +711,11 @@ function bootstrap() {
     return { on: previewTouch };
   });
   handle("halo:snapshot-messages", () => bridge.snapshotMessages());
-  handle("halo:snapshot-view", () => bridge.snapshotView());
+  handle("halo:snapshot-view", recent => bridge.snapshotView(recent));
+  handle("halo:history-page", ({ sessionId, before }) => bridge.historyPage(sessionId, before));
+  handle("halo:history-index", ({ sessionId, before }) => bridge.historyIndex(sessionId, before));
+  handle("halo:history-images", ({ sessionId, before }) => bridge.historyImages(sessionId, before));
+  handle("halo:history-image", ({ sessionId, ref }) => bridge.historyImage(sessionId, ref));
   handle("halo:list-resources", () => bridge.listResources());
 
   /* ---------------- workspace & preview ---------------- */
@@ -915,9 +926,11 @@ function bootstrap() {
 
     createSplash();
     createMainWindow();
-    // Overlap SDK loading with renderer startup. startCore still owns session
-    // creation, error reporting and retries after the UI is listening.
-    void loadPi().catch(() => {});
+    mainWin.once('show', scheduleUpdateChecks);
+    // Run offline SDK and session initialization alongside renderer startup.
+    // State/errors are buffered until the renderer subscribes. The launch
+    // window stays until paint, UI wiring and workspace restoration all finish.
+    void startCore().catch(() => {});
     startupWatchdog = setTimeout(() => {
       if (!quitting) void showStartupFailure('界面初始化超过 15 秒，请重试。');
     }, 15000);

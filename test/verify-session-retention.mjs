@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { mock } from 'node:test';
 import { isolatePi } from './helpers/isolated-pi.mjs';
 
 const fixture = isolatePi('halo-session-retention-');
@@ -75,10 +76,56 @@ try {
   const restored = await bridge.selectServer('second');
   assert.equal(restored.resumeDraftId, draft.sessionId);
   assert.equal(bridge.serverTargets.get(restored.sessionId), 'second');
+
+  // A single idle timer trims only persisted, quiescent chats. Keep all live
+  // work and never lose the composer or a response not written by the SDK.
+  await bridge.dispose();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = [];
+  for (let i = 0; i < PiBridge.POOL_LIMIT; i++) {
+    const cwd = path.join(fixture.dir, 'saved-' + i);
+    fs.mkdirSync(cwd);
+    if (!i) await bridge.start(cwd);
+    else await bridge.newSession(null, { cwd });
+    append('内容 ' + i);
+    saved.push(bridge.session);
+    bridge.previewContexts.set(bridge.session.sessionId, {});
+  }
+  const [retrying, pending, compacting, unsaved, releasable, focused] = saved;
+  retrying.isRetrying = true;
+  pending.pendingMessageCount = 1;
+  compacting.isCompacting = true;
+  fs.unlinkSync(unsaved.sessionFile);
+  mock.timers.tick(PiBridge.IDLE_POOL_DELAY_MS - 1);
+  assert.equal(bridge.previewContexts.size, saved.length);
+  mock.timers.tick(1);
+  assert.equal(bridge.previewContexts.size, saved.length - 1);
+  assert.equal(bridge.previewContexts.has(releasable.sessionId), false);
+  assert.equal(bridge.session, focused);
+  assert.equal(bridge.updateTasks().length, 3);
+  for (const session of [retrying, pending, compacting]) {
+    assert.equal(bridge.isProjectBusy(session.sessionManager.getCwd()), true);
+    await assert.rejects(bridge.deleteSession(session.sessionFile), /任务进行中/);
+    assert.equal(fs.existsSync(session.sessionFile), true);
+  }
+  await assert.rejects(bridge.start(fixture.dir), /任务进行中/);
+  retrying.isRetrying = false;
+  pending.pendingMessageCount = 0;
+  compacting.isCompacting = false;
+  unsaved.sessionManager.save();
+  await bridge.openSession(releasable.sessionFile);
+  assert.equal(bridge.session.sessionId, releasable.sessionId);
+  assert.equal(bridge.session.messages[0].content[0].text, '内容 4');
+  bridge.previewContexts.set(bridge.session.sessionId, {});
+  mock.timers.tick(PiBridge.IDLE_POOL_DELAY_MS);
+  assert.equal(bridge.previewContexts.size, PiBridge.IDLE_POOL_LIMIT);
+  assert.ok(bridge.previewContexts.has(focused.sessionId));
+  assert.ok(bridge.previewContexts.has(releasable.sessionId));
 } finally {
   gate.resolve();
   await Promise.allSettled(requests);
   await bridge.dispose();
+  mock.timers.reset();
   store.flush();
   fixture.cleanup();
 }

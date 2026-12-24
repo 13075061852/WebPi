@@ -3,6 +3,39 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { createStartupLifecycle } from '../src/main/startup-lifecycle.mjs';
 import { waitForStartupFrame } from '../src/renderer/js/startup.mjs';
+import { rendererEvent } from '../src/main/renderer-event.mjs';
+
+// A fast background restore must never show a blank renderer. An early error
+// must still reveal retry controls when the renderer finally paints.
+for (const error of [true, false]) {
+  let shows = 0;
+  const early = createStartupLifecycle({ reveal: () => { shows++; } });
+  early.begin('core');
+  if (error) early.fail('core', 'fixture');
+  else { early.complete('core'); early.complete('workspace'); }
+  early.wired();
+  assert.equal(shows, 0);
+  early.painted();
+  assert.equal(shows, 1);
+  assert.equal(early.snapshot().ready, !error);
+}
+
+const partial = { content: [{ type: 'text', text: '答'.repeat(50000) }] };
+for (const type of ['text_delta', 'thinking_delta', 'toolcall_delta']) {
+  const packet = { seq: 5, sessionId: 'active', event: { type: 'message_update', message: partial,
+    assistantMessageEvent: { type, partial, delta: '新' } } };
+  const sent = rendererEvent(packet, 'active');
+  assert.deepEqual(sent, { seq: 5, sessionId: 'active', event: { type: 'message_update',
+    assistantMessageEvent: { type, delta: '新' } } });
+  assert.equal(rendererEvent(packet, 'other'), null, 'Background deltas never cross IPC');
+  assert.equal(packet.event.assistantMessageEvent.partial, partial, 'Snapshot retains original content');
+}
+const done = { seq: 6, sessionId: 'other', event: { type: 'agent_settled' } };
+assert.equal(rendererEvent(done, 'active'), done, 'Background badges still get lifecycle events');
+const completed = { sessionId: 'active', event: { type: 'message_end', message: { role: 'assistant', ...partial } } };
+assert.equal(rendererEvent(completed, 'active'), completed, 'Non-streaming final answers stay complete');
+assert.deepEqual(rendererEvent({ event: { type: 'agent_end', messages: [partial], willRetry: true } }, 'active'),
+  { event: { type: 'agent_end', willRetry: true } });
 
 // Workspace handoff must survive a hidden renderer whose frame never arrives.
 for (const first of ['frame', 'timer']) {

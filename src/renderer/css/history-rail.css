@@ -1,0 +1,88 @@
+/* The rail occupies the existing message gutter. It never changes text width. */
+#historyRail, #historyPreview {
+  --rail-width: 18px;
+  position: absolute;
+  z-index: 4;
+}
+#chat[aria-busy="true"] :is(#historyRail, #historyPreview) { display: none; }
+#historyRail {
+  left: 0;
+  width: var(--rail-width);
+  transform: translateY(-50%);
+  user-select: none;
+}
+.history-tick {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 13px;
+  padding: 0 2px 0 3px;
+  color: var(--txt-faint);
+  cursor: pointer;
+}
+.history-tick::before {
+  content: "";
+  border-radius: 2px;
+  width: 38%;
+  height: 2px;
+  background: currentColor;
+  opacity: .43;
+}
+.history-tick[data-edge]::before { width: 62%; }
+.history-tick[data-marked]::before { width: 78%; color: var(--warn); opacity: 1; }
+.history-tick[aria-current]::before { width: 100%; color: var(--txt); opacity: 1; }
+.history-tick[data-marked]::after {
+  content: ""; position: absolute; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--warn);
+}
+#historyRail:has(.is-peek) .history-tick[aria-current]:not(.is-peek)::before { width: 65%; opacity: .65; }
+.history-tick:has(+ .is-peek)::before, .is-peek + .history-tick::before { width: 72%; opacity: .72; }
+#historyRail .history-tick.is-peek::before { width: 100%; color: var(--txt); opacity: 1; }
+.history-tick:focus-visible { outline: 1px solid var(--txt-faint); outline-offset: -1px; border-radius: 4px; }
+#historyRail[aria-busy] .history-tick { cursor: progress; }
+#historyPreview {
+  left: calc(var(--rail-width) + 4px);
+  width: min(322px, 100% - var(--rail-width) - 16px);
+  overflow: hidden;
+  border: 1px solid var(--hair-2);
+  border-radius: 13px;
+  background: var(--panel);
+  box-shadow: var(--shadow-sm), 0 2px 6px rgb(0 0 0 / 5%);
+}
+.history-visit {
+  width: 100%; padding: 11px 13px 9px;
+  display: grid; gap: 6px; text-align: left;
+  color: var(--txt); font-size: 13px; line-height: 20px;
+  cursor: pointer;
+}
+.history-question {
+  margin-right: 24px; min-width: 0; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.history-answer {
+  color: var(--txt-dim); overflow-wrap: anywhere; white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.history-position { font-size: 12px; color: var(--txt-faint); line-height: 17px; }
+.history-mark {
+  position: absolute; top: 6px; right: 6px; height: 30px; width: 30px;
+  display: grid; place-items: center; cursor: pointer; color: var(--txt-faint);
+  border-radius: 7px;
+}
+.history-mark:hover { color: var(--txt); background: var(--panel-2); }
+.history-mark[aria-pressed="true"] svg { fill: currentColor; color: var(--warn); }
+.history-visit:focus-visible, .history-mark:focus-visible { outline: 1px solid var(--txt-faint); outline-offset: -3px; }
+@container chat-stage (min-width: 910px) {
+  #historyRail, #historyPreview { --rail-width: 40px; }
+  .history-tick { padding-inline: 12px 3px; }
+  .history-tick::before { width: 26%; }
+  #historyPreview { left: 48px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .history-tick::before { transition: width 115ms ease-out, opacity 115ms ease-out; }
+  .history-target > :is(.bubble, .imgs, .message-files) { animation: history-target 1.15s ease-out; }
+}
+@keyframes history-target {
+  0%, 25% { box-shadow: 0 0 0 2px rgb(var(--ink-rgb) / 23%); }
+  100% { box-shadow: 0 0 0 2px transparent; }
+}

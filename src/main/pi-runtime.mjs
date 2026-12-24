@@ -19,6 +19,16 @@ export function resolvePiEntry() {
   return entry;
 }
 
+// Pi ships a prebundled SDK alongside its CLI. Use it for the hot path so
+// opening the app doesn't require resolving thousands of individual imports.
+// Keep resolvePiEntry() as the package anchor for paths to unbundled helpers.
+export function resolvePiSdkEntry() {
+  const entry = resolvePiEntry();
+  if (process.env.PI_HALO_PI_PATH) return entry;
+  const sdk = path.join(path.dirname(entry), 'bundle', 'index.js');
+  return fs.existsSync(sdk) ? sdk : entry;
+}
+
 export function resolvePiCli() {
   const cli = path.join(path.dirname(bundledEntry()), 'bundle', 'cli.js');
   if (!fs.existsSync(cli)) throw new Error('Pi 内核命令文件缺失，请重新安装 Pi Halo');

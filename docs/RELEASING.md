@@ -1,5 +1,7 @@
 # Windows 发布流程
 
+Windows x64 构建机需有稳定版 Rust 和 Cargo。修改桌面引擎后先执行 `npm run test:desktop-engine` 和真实窗口测试。正式构建的 beforePack 阶段按锁文件编译，安装包校验会比对解包后的 `resources/desktop-tools/halo-desktop.exe`。本地和云端复用候选时均须包含相同的 `native/` 输入。
+
 日常修复、界面调整、依赖及 Pi 内核升级只改源码并验证，不升应用版本、不打包、不推送。
 只有用户明确要求“推送/发布最新版本”时才开始下述流程，按最新正式 Release 确定下一版本。
 用户单独要求测试安装包时，只生成该测试包，不改变正式版本号、不发布。

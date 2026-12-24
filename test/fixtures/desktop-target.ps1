@@ -230,6 +230,11 @@ function New-TargetWindow($title, $width, $height, $offset) {
     $button.TabIndex = 1
     $button.Tag = 0
     $button.Add_Click({ $this.Tag = 1 + $this.Tag })
+    if ($title -eq 'Project notes' -and [IO.File]::Exists((Join-Path $Directory 'show-apply-receipt'))) {
+        # Only the primary handoff target acknowledges clicks. The shorter
+        # window deliberately has no receipt, even after a successful click.
+        $button.Add_Click({ $this.Parent.Controls['DropReceipt'].Text = 'Applied ' + $this.Tag })
+    }
     $receipt = [Windows.Forms.Label]::new()
     $receipt.Name = 'DropReceipt'
     $receipt.AutoEllipsis = $true
@@ -267,6 +272,7 @@ function Publish-State {
         $center = $button.PointToScreen([Drawing.Point]::new($button.Width / 2, $button.Height / 2))
         @{
             hwnd = $form.Handle.ToInt64(); text = $field.Text; clicks = $button.Tag
+            fieldHwnd = $field.Handle.ToInt64(); buttonHwnd = $button.Handle.ToInt64(); padHwnd = $pad.Handle.ToInt64()
             x = $form.Left; y = $form.Top; width = $form.Width; height = $form.Height
             buttonX = $center.X - $form.Left; buttonY = $center.Y - $form.Top
             padX = $padCenter.X - $form.Left; padY = $padCenter.Y - $form.Top

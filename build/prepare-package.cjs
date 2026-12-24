@@ -70,6 +70,7 @@ module.exports = function preparePackage(context) {
       'bin/win-x64/libSkiaSharp.dll', 'bin/win-x64/WinApp.DevTools.Managed.dll', 'bin/win-x64/WinApp.DevTools.Native.dll']) {
       if (!fs.existsSync(path.join(winapp, file))) throw Error(`Missing WinApp CLI build input: ${file}. Run npm ci with optional dependencies enabled.`);
     }
+    require('./desktop-engine.cjs')();
   }
   prepareInstaller();
   const patterns = [...runtimeUnpackPatterns(project), 'src/main/windows-proxy.ps1', 'src/main/store-proxy.ps1', ...runtimeAssetUnpackPatterns];

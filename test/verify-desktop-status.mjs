@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
-import { createStatusLayer, renderStatus } from '../src/main/desktop-status.mjs';
+import { createStatusLayer, renderStatus, statusStyle } from '../src/main/desktop-status.mjs';
+import { createInputReader } from '../src/main/desktop-window.mjs';
 
 // Use real text measurement and rasterization, but never load user32, create
 // an actual popup, or change focus while running the offline regression.
 const caption = '绘制大象的轮廓';
 const palettes = [0x205ad0, 0xf5f9ff];
+const phases = [
+  ['yield', '已让出鼠标', 0xa85205, 0x2984e9],
+  ['resume', '1.5 秒后继续', 0x087a55, 0x76a413],
+  ['review', '正在核对你的修改', 0x6e46ba, 0xd8628b],
+];
 for (const scale of [1, 1.25, 1.5, 2, 3, 4]) {
   const image = renderStatus(caption, '1/3', 430, scale);
   assert.equal(image.height, Math.round(28 * scale));
@@ -23,7 +29,17 @@ for (const scale of [1, 1.25, 1.5, 2, 3, 4]) {
     const small = renderStatus('详细说明 👩‍💻 '.repeat(14), '11/12', width, scale);
     assert.ok(small.width <= Math.ceil(width * scale));
   }
+  for (const [phase, label, rgb, edge] of phases) {
+    assert.equal(statusStyle(phase).edge, edge);
+    for (const width of [64, 100, 260]) {
+      const compact = renderStatus(label, '', width, scale, phase);
+      assert.ok(compact.width <= Math.ceil(width * scale));
+      const accent = compact.data().readUIntBE((Math.round(6 * scale) * compact.width + Math.round(14 * scale)) * 4, 3);
+      assert.equal(accent, rgb, phase);
+    }
+  }
 }
+assert.equal(statusStyle('constructor'), statusStyle(undefined));
 
 const border = 204, badge = 206;
 const frame = { x: -1010, y: 130, width: 900, height: 550 };
@@ -131,6 +147,44 @@ layer.hide();
 stale();
 assert.ok(!state.visible, 'late frame callback must not restore a revoked status');
 show();
+const created = state.created;
+let previous = state.image;
+for (const [name] of phases) {
+  // A changed phase alone must repaint while reusing the native window.
+  const before = state.paints;
+  show({ ...phase, phase: name });
+  assert.ok(!previous.equals(state.image));
+  previous = state.image;
+  show({ ...phase, phase: name });
+  assert.equal(state.paints, before + 1);
+  assert.equal(state.created, created);
+}
+show();
+assert.deepEqual(state.image, first);
 layer.show(border, frame, 1, false, undefined);
 assert.ok(!state.visible);
 console.log('PASS Windows status rendering, progress, physical placement, hit avoidance, tracking, capture and cleanup');
+
+let stamp = 0, down = 0, tap = 0, available = true;
+const { userInput: readInput, escapeDown } = createInputReader({
+  func: signature => signature.includes('GetCursorPos')
+    ? cursor => { cursor.set([-180, 244]); return available; }
+    : vk => vk === down ? -32768 : Number(vk === tap),
+}, () => stamp);
+const neutral = { point: { x: -180, y: 244 }, stamp: 0, held: false, escape: false, mousePressed: false };
+assert.deepEqual(readInput(), neutral);
+for (tap of [1, 2, 4, 5, 6, 16, 27, 144]) {
+  assert.deepEqual(readInput(), { ...neutral, mousePressed: tap < 7 });
+  assert.equal(escapeDown(), false);
+}
+for (down of [1, 2, 4, 5, 6, 16, 17, 18, 27, 32, 40, 46, 91, 92]) {
+  stamp++;
+  assert.deepEqual(readInput(), { ...neutral, stamp, held: true, escape: down === 27, mousePressed: down < 7 });
+  assert.equal(escapeDown(), down === 27);
+}
+available = false;
+assert.throws(readInput, /键鼠状态/);
+available = true;
+stamp = undefined;
+assert.throws(readInput, /键鼠状态/);
+console.log('PASS local input snapshot, negative coordinates, held buttons, Esc and inaccessible desktop');

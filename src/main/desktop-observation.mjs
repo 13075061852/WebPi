@@ -48,9 +48,16 @@ export async function cropPng(png, rect, region) {
   }).png({ compressionLevel: 1 }).toBuffer();
 }
 
-/** @param {Rect} rect @param {Buffer} png @returns {Promise<Patch>} */
+/** @param {Rect} rect @param {Buffer | Patch} png @returns {Promise<Patch>} */
 export async function decodePatch(rect, png) {
   const area = regionRect(rect);
+  if (png && !Buffer.isBuffer(png) && Buffer.isBuffer(png.pixels)) {
+    if (!validRect(png.rect) || ['x','y','width','height'].some(k => area[k] !== png.rect[k]) ||
+        area.width * area.height > maxPixels || png.pixels.length !== area.width * area.height * 3) {
+      throw Error('截图像素或范围不匹配，请重新观察');
+    }
+    return png;
+  }
   const pixels = await pngImage(png, area).toColourspace('srgb').removeAlpha().raw().toBuffer();
   if (pixels.length !== area.width * area.height * 3) throw Error('截图像素不完整，请重新观察');
   return { rect: area, pixels };
@@ -58,7 +65,7 @@ export async function decodePatch(rect, png) {
 
 /** Decode once per observed frame. Every sample owns its bytes, not a view
  * into the full frame. A clip at an edge must never read outside the region.
- * @param {Buffer} png
+ * @param {Buffer | Patch} png
  * @param {Rect} rect
  * @param {Rect} [region]
  */
@@ -133,7 +140,7 @@ function sameTextEdges(lcd, gray, ink) {
     squaredError <= edges * 0.012 ** 2;
 }
 
-/** @param {Patch} baseline @param {Buffer} png */
+/** @param {Patch} baseline @param {Buffer | Patch} png */
 export async function comparePatch(baseline, png) {
   const area = regionRect(baseline?.rect);
   const before = baseline.pixels, size = area.width * area.height;

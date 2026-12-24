@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createPointerOverlay } from './desktop-pointer-overlay.mjs';
+import { Handoff } from './desktop-handoff.mjs';
 
 const labels = {
   click: '单击', double_click: '双击', right_click: '右键', hover: '悬停',
@@ -93,10 +94,12 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
   }
 
   async function perform({ args, from, to, signal, validate, strokes = [], pace = 'normal',
-    expectedPoint = undefined, reuseOverlay = false, beforePress = undefined, onStroke = undefined }) {
+    expectedPoint = undefined, reuseOverlay = false, beforePress = undefined, onStroke = undefined, continuous = false,
+    handoff = undefined, onCommit = undefined, onInk = undefined }) {
     if (typeof pace !== 'string' || !Object.hasOwn(speeds, pace)) throw Error('鼠标操作速度无效');
     const speed = speeds[pace];
     const action = args.action;
+    const quick = continuous && reuseOverlay && beforePress && action === 'click' && pace === 'fast';
     const drag = action === 'drag', right = action === 'right_click';
     const click = right || action === 'click' || action === 'double_click';
     const label = labels[action];
@@ -112,7 +115,23 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     const draw = (phase, name = label) => overlay.draw({ point, trail, phase, label: name, start: drag ? from : undefined, end: to });
     function check(expected = point) {
       if (signal.aborted) throw Error('桌面操作已停止');
-      read(expected, held && !right, held && right);
+      handoff?.guard();
+      try { read(expected, held && !right, held && right); }
+      catch (error) {
+        if (!handoff) throw error;
+        const actual = io.point();
+        const delta = distance(actual, expected);
+        // A little jitter must never redirect a press to an adjacent control.
+        if (delta > 0 && delta <= 3 && !held && !io.down(1) && !io.down(2)) {
+          read(actual, false, false);
+          io.move(expected);
+          handoff.sent();
+          read(expected, false, false);
+          return;
+        }
+        handoff.yieldToUser(!delta || io.down(2) || (!held && io.down(1)));
+        throw new Handoff();
+      }
     }
     function release(cancelled = false) {
       if (!held) return;
@@ -125,6 +144,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
       } finally {
         io.mouse(right ? 16 : 4);
         held = false;
+        handoff?.sent();
       }
     }
     function interrupt() {
@@ -142,6 +162,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     }
     function step(next, ink = false) {
       io.move(next, ink);
+      handoff?.sent(held);
       trail.push(point);
       if (trail.length > 18) trail.shift();
       point = io.point();
@@ -184,6 +205,9 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
         check(start);
         io.mouse(2);
         held = true;
+        onCommit?.();
+        onInk?.(index, 0);
+        handoff?.sent(true);
         draw('down');
         await pause(12);
         let nextFrame = performance.now(), due = nextFrame;
@@ -192,6 +216,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
           validate('drawing', next);
           check();
           step(next, true);
+          onInk?.(index, i);
           if (performance.now() >= nextFrame || i === stroke.length - 1) {
             draw('draw');
             nextFrame = performance.now() + frameMs - 1;
@@ -214,7 +239,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
       await travel(from, speed.travel(distance(point, from)) + (pace === 'fast' ? frameMs : 0));
       draw(action === 'hover' ? 'hover' : 'aim');
       const gap = click && (pace === 'fast' || reuseOverlay || expectedPoint !== undefined) ? separation(from, right) : 0;
-      await pause(action === 'hover' ? hold : Math.max(speed.aim, gap));
+      await pause(action === 'hover' ? hold : Math.max(quick ? 42 : speed.aim, gap));
       if (beforePress && (click || action === 'scroll')) {
         validate('start');
         check(from);
@@ -231,6 +256,8 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
           check(from);
           if (i < Math.abs(dx)) io.mouse(0x1000, 120 * Math.sign(dx));
           if (i < Math.abs(dy)) io.mouse(0x800, -120 * Math.sign(dy));
+          onCommit?.();
+          handoff?.sent();
           await wait(22, undefined, { signal });
         }
       } else if (action !== 'hover') {
@@ -239,6 +266,8 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
           check(from);
           io.mouse(right ? 8 : 2);
           held = true;
+          onCommit?.();
+          handoff?.sent(true);
           if (click) lastClick = { ...from, right, time: performance.now() };
           draw('down');
           await pause(drag || action === 'long_press' ? hold : speed.press);
@@ -253,7 +282,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
         }
       }
       draw(drag ? 'drop' : 'click', drag ? '已松开' : label);
-      await wait(drag ? 130 : speed.done, undefined, { signal });
+      await wait(drag ? 130 : quick ? 18 : speed.done, undefined, { signal });
       completed = true;
       return { performed: true, action, ...(drag ? { from, to, samples, released: true } : {}),
         ...(action === 'draw' ? { strokeCount: strokes.length, samples, released: true } : {}) };

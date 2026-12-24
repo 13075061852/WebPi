@@ -51,9 +51,10 @@ try {
   }
   fs.writeFileSync(path.join(agentDir, 'auth.json'), '{}');
 
-  const { resolvePiEntry, resolvePiCli } = await import('../src/main/pi-runtime.mjs');
+  const { resolvePiEntry, resolvePiSdkEntry, resolvePiCli } = await import('../src/main/pi-runtime.mjs');
   const sdkRoot = fileURLToPath(new URL('../node_modules/@earendil-works/pi-coding-agent/', import.meta.url));
   assert.equal(resolvePiEntry(), path.join(sdkRoot, 'dist', 'index.js'));
+  assert.equal(resolvePiSdkEntry(), path.join(sdkRoot, 'dist', 'bundle', 'index.js'));
   assert.equal(resolvePiCli(), path.join(sdkRoot, 'dist', 'bundle', 'cli.js'));
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const sdkManifest = JSON.parse(fs.readFileSync(path.join(sdkRoot, 'package.json'), 'utf8'));
@@ -62,6 +63,8 @@ try {
   const { PiBridge, HaloStore, loadPi } = await import('../src/main/pi-bridge.mjs');
   const sdk = await loadPi();
   assert.equal(sdk.getAgentDir(), agentDir);
+  assert.equal(sdk.VERSION, sdkManifest.version);
+  assert.equal(sdk.CURRENT_SESSION_VERSION, 3);
   bridge = new PiBridge(new HaloStore(path.join(fixture, 'halo.json')), {}, { sessionDir: path.join(fixture, 'sessions') });
   bridge.modelRuntime = await sdk.ModelRuntime.create({ allowModelNetwork: false });
   const state = await bridge.start(project);
@@ -117,6 +120,35 @@ try {
   assert.equal(bridge.session.getActiveToolNames().includes('powershell'), false);
   assert.equal(bridge.session.getActiveToolNames().includes('bash'), false);
   assert.deepEqual(bridge.services.settingsManager.getDefaultTools(), ['read']);
+
+  // Confirm the bundled extension loader exposes the same SDK to a user
+  // extension and that resume doesn't initialize a throwaway blank session.
+  const events = path.join(fixture, 'extension-events.txt');
+  const extensions = path.join(agentDir, 'extensions');
+  fs.mkdirSync(extensions, { recursive: true });
+  fs.writeFileSync(path.join(extensions, 'fixture.ts'), `
+    import { appendFileSync } from 'node:fs';
+    import { VERSION } from '@earendil-works/pi-coding-agent';
+    export default function extension(api: any) {
+      appendFileSync(${JSON.stringify(events)}, VERSION + '\\n');
+      api.on('session_start', event => { appendFileSync(${JSON.stringify(events)}, event.reason + '\\n'); });
+    }
+  `);
+  const { sessionManager } = bridge.session;
+  sessionManager.appendMessage({ role: 'user', content: 'resume fixture', timestamp: Date.now() });
+  const previous = bridge.session.sessionId;
+  bridge.store.set('projects', [{ cwd: project, lastSession: bridge.session.sessionFile }]);
+  await bridge.start(project);
+  assert.equal(bridge.session.sessionId, previous);
+  assert.equal(bridge.session.messages[0].content, 'resume fixture');
+  assert.deepEqual(fs.readFileSync(events, 'utf8').trim().split('\n'), [sdk.VERSION, 'resume']);
+  const vanished = path.join(fixture, 'vanished');
+  fs.mkdirSync(vanished);
+  const missing = sdk.SessionManager.create(vanished, path.join(fixture, 'sessions'));
+  missing.appendMessage({ role: 'user', content: 'missing workspace', timestamp: Date.now() });
+  fs.rmdirSync(vanished);
+  await assert.rejects(bridge.openSession(missing.getSessionFile()), /会话工作目录不存在/);
+  assert.equal(bridge.session.sessionId, previous, 'A missing workspace cannot replace the active chat');
   assert.equal(networkRequests, 0, 'Cold startup and local tools must not need a model request');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(agentDir, 'auth.json'), 'utf8')), {});
   console.log('PASS bundled Pi cold start, pinned SDK, isolated credentials, local read/write, Windows PowerShell and preserved settings');

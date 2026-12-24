@@ -34,7 +34,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # A manual retry may use newer CI/tests, but every shipped input must
           # remain identical to the existing tag. Never move a release tag.
-          git diff --exit-code $env:RELEASE_TAG HEAD -- src assets package.json package-lock.json build
+          git diff --exit-code $env:RELEASE_TAG HEAD -- src assets package.json package-lock.json build native
           if ($LASTEXITCODE -ne 0) { throw 'Shipped inputs differ from the release tag' }
       - name: Validate reusable installer source
         if: inputs.reuse_run != ''
@@ -114,6 +114,8 @@ jobs:
             dist/*.exe
             dist/*.blockmap
             dist/latest.yml
+            dist/win-unpacked/resources/app.asar
+            dist/win-unpacked/resources/desktop-tools/halo-desktop.exe
   verify:
     needs: build
     runs-on: windows-2025

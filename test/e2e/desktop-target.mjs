@@ -81,7 +81,7 @@ export async function startDesktopTarget(dir) {
     await until(() => state()[1].focused && foreground() === state()[1].hwnd, 'visible secondary fixture');
     command('focus0');
     await until(() => state()[0].focused && foreground() === state()[0].hwnd, 'active primary fixture');
-    return { state, command, border, stop };
+    return { state, command, border, stop, pid: fixture.pid };
   } catch (error) {
     await stop();
     throw error;

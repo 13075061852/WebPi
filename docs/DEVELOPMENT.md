@@ -15,6 +15,24 @@ npm start
 
 已有 Pi 用户共用 `~/.pi/agent/` 下的认证、模型、技能和扩展。测试应使用隔离配置，避免改动个人账户及真实项目。
 
+### Windows 桌面观察引擎
+
+Windows x64 开发机可用稳定版 Rust 工具链（MSVC 或 GNU）执行 `npm run build:desktop`。Cargo 按 `native/desktop/Cargo.lock` 构建，输出到 `build/generated/halo-desktop.exe`。修改 Rust 后需要重新构建。开发启动不会自动下载工具链或等待编译。没有生成物时沿用 WinApp CLI。Windows 安装包构建会自动编译该组件。
+
+首次查询窗口才启动助手。它只通过匿名管道处理窗口枚举、状态和可见文字匹配。前台窗口及控件身份发生变化时中止批次。助手不可用时只回退只读查询，已经发出的点击和键盘输入不会重放。会话结束或空闲 30 秒时关闭进程。
+
+- `npm run test:desktop-engine` 编译并检查原生程序、进程退出、超时、取消和回退。
+- `node test/e2e/e2e-desktop-engine.mjs` 在两个临时 Windows 窗口核对可见文字、中英文输入和连续点击。会使用真实键鼠，请在交互桌面空闲时串行运行。
+- `node test/e2e/e2e-desktop-handoff.mjs` 在临时窗口用独立的 Windows 输入事件测试用户插手。先运行 `npm run test:desktop-engine`，等待交互桌面空闲，串行执行。核对 1.5 秒空闲期、二次介入、回执与焦点字段匹配、绘画断点、失焦等待、轻微移动和 Esc。截图及记录写入 `test/results/`。
+
+启动与聚焦使用单独的等待策略。`open` 和 `focus` 共用单次调用 10 秒的总时限，连续键鼠活动时单次让渡最多等 3.5 秒。还原最小化窗口前只检查输入是否空闲以及用户是否切走。超时不重启应用，返回当前阶段和已知窗口句柄。`node test/verify-desktop-opening.mjs` 验证异常路径，`node test/e2e/e2e-tool-timeline.mjs` 验证状态展示。
+
+桌面协作共用系统指针。让渡前先释放 AI 按下的按键。目标重新回到前台且键鼠空闲后，核对窗口身份、坐标、焦点和结果，只继续未执行部分。按下 Esc 会终止当前对话的桌面操作，直到下一条用户消息。绘制、点击等动作让渡超过两分钟时要求重新观察。手动点按缺少新增回执、输入值不完全相符、拖放途中被打断或窗口布局变化时，不自动重放。引擎只判断当前可见且非密码的焦点输入框是否与给定文本完全一致，不将字段值返回给调用方。
+
+- `node test/e2e/e2e-long-history.mjs` 用离线 300 轮会话检查切换、向前翻页、图片、滚动锚点和窗口尺寸。以 `HALO_HISTORY_BASELINE` 指向旧版源码根目录可采集相同负载的基准。
+- `node test/e2e/e2e-history-rail.mjs` 在同一夹具中检查左侧历史刻度、悬停预览、书签、滚轮与键盘跳转、连续补页、跨页图片和流式回复。与其他桌面检查串行运行。
+- `npm run test:workspace-endurance` 检查八个并发任务、草稿和重启。设置 `HALO_ENDURANCE_ROUNDS=25` 或更高可比较多轮垃圾回收后的 DOM 节点、事件监听器及堆用量。
+
 ## 代码结构
 
 | 目录 | 职责 |

@@ -199,4 +199,52 @@ try {
  await evalJS('window.__haloRestoreView('+JSON.stringify({...running,state:{...running.state,isStreaming:false},activeTools:{}})+')');
  assert.deepEqual(await evalJS(`(()=>{const turn=document.querySelector('.turn');return {visible:turn.querySelectorAll(':scope > .tool').length,tools:turn.querySelectorAll('.process-body > .tool').length,open:turn.querySelector('.process-group').open,complete:turn.classList.contains('complete')};})()`),{visible:0,tools:2,open:false,complete:true});
  console.log('PASS newest execution step remains visible through updates, thinking and live restore; history and completed turns stay folded');
+
+ // A long-running desktop launch keeps the original activity and shows the
+ // actual waiting reason even before its details are opened.
+ mkdirSync('test/results',{recursive:true});
+ await send('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
+ const desktopView={...running,activeTools:{},messages:[{role:'user',content:[{type:'text',text:'使用画图工具画一幅插画'}]}]};
+ await evalJS('window.__haloRestoreView('+JSON.stringify(desktopView)+')');
+ const progress='已找到画图，等待窗口切到前台';
+ const stage=await evalJS(`(()=>{
+   const d=window.__haloDispatch, toolCallId='launch';
+   document.documentElement.dataset.theme='light';
+   d({type:'tool_execution_start',toolCallId,toolName:'desktop_control',args:{action:'open',app:'paint',activity:'打开画图，确认画布和画笔'}});
+   const update={type:'desktop_progress',toolCallId,message:${JSON.stringify(progress)}};
+   d(update);
+   d({...update,message:'其他会话'},'another-session');
+   d({...update,toolCallId:'other',message:'其他步骤'});
+   const card=document.querySelector('.turn > .tool.running');
+   return [document.querySelector('.turn-status-text').textContent,card.querySelector('.tool-arg').textContent,
+     card.querySelector('.tool-out').textContent,card.querySelector('.tool-details').hidden];
+ })()`);
+ assert.deepEqual(stage,[progress,'打开画图，确认画布和画笔',progress,true]);
+ await sleep(550);
+ assert.equal(await evalJS("document.querySelector('.turn-status-text').textContent"),progress);
+ await screenshot('test/results/desktop-progress.png');
+ await send('Emulation.setDeviceMetricsOverride',{width:520,height:580,deviceScaleFactor:1,mobile:false});
+ await evalJS(`document.documentElement.dataset.theme='dark';document.querySelector('.turn > .tool.running .tool-line').click()`);
+ await sleep(350);
+ assert.equal(await evalJS("document.querySelector('.tool-out').checkVisibility()"),true);
+ await screenshot('test/results/desktop-progress-narrow.png');
+ const settled=await evalJS(`(()=>{
+   const d=window.__haloDispatch,toolCallId='launch';
+   const out=document.querySelector('.tool-out'),status=document.querySelector('.turn-status-text');
+   d({type:'desktop_progress',toolCallId,message:'<b>检查窗口</b>'.repeat(30)});
+   const bounded=!out.querySelector('b') && out.textContent.length<=97 && out.scrollWidth<=out.clientWidth+1 &&
+     status.parentElement.scrollWidth<=status.parentElement.clientWidth+1;
+   d({type:'tool_execution_end',toolCallId,result:{content:[{type:'text',text:'已打开'}]}});
+   d({type:'desktop_progress',toolCallId,message:'过时提示'});
+   const cleared=status.textContent!=='过时提示'&&!status.title;
+   d({type:'tool_execution_start',toolCallId:'focus',toolName:'desktop_control',args:{action:'focus'}});
+   d({type:'desktop_progress',toolCallId:'focus',message:'正在激活目标窗口'});
+   const current=document.querySelector('.turn > .tool.running');
+   const focused=current.querySelector('.tool-out').textContent;
+   d({type:'agent_settled'});
+   d({type:'desktop_progress',toolCallId:'focus',message:'过时提示'});
+   return [bounded,out.textContent,cleared,focused,current.classList.contains('running'),current.querySelector('.tool-out').textContent];
+ })()`);
+ assert.deepEqual(settled,[true,'已打开',true,'正在激活目标窗口',false,'桌面操作已结束，未收到执行结果']);
+ console.log('PASS desktop launch and focus progress, current-session isolation, short window, completion and cancellation');
 } finally {ws.close();electron.kill();}

@@ -33,7 +33,8 @@ const valid = {
   installAppUpdate:['1.0.35'], skipAppUpdate:['1.0.35'],
   prompt:['', {images:[image],preview:null}, id], steer:['instruction',undefined,id], followUp:['next',{names:['A'],images:[image]},id],
   abort:[id], compact:[undefined,id], promoteQueued:[queued], removeQueued:[{...queued,kind:'followUp',revision:0,edit:false}],
-  getState:[], snapshotView:[], listSessions:[], openSession:[file], newSession:[], deleteSession:[file], renameSession:[file,'Name'],
+  getState:[], snapshotView:[true], historyPage:[id,12], historyImages:[id,12], listSessions:[], openSession:[file], newSession:[], deleteSession:[file], renameSession:[file,'Name'],
+  historyIndex:[id,12], historyImage:[id,{ message:0, part:1 }],
   projectSwitch:[project], projectAdd:[project], projectRemove:[project], projectRename:[project,'My project'], projectReorder:[[project]],
   readTree:[], readFile:[file], readEditableFile:[file], saveEditableFile:[saved], createEntry:[{parent:null,name:'A',kind:'file'}],
   deleteEntry:[file], importFiles:[[{path:file}],project], copyFile:[file], copyImage:[file], openPath:[file],
@@ -55,6 +56,10 @@ for (const [channel,args] of calls) {
   }
 }
 assert.throws(() => api.ptyHistoryClear('true'), /请求参数/);
+assert.throws(() => api.historyIndex(' ', 0), /请求参数/);
+for (const before of [-1, 1.5, NaN, undefined, '1']) assert.throws(() => api.historyIndex(id, before), /请求参数/);
+assert.throws(() => api.historyImage(id,{message:-1,part:0}), /请求参数/);
+assert.throws(() => api.historyImage(id,{message:0,part:0,inline:-1}), /请求参数/);
 assert.throws(() => api.ptyResize({id,cols:Infinity,rows:24}), /请求参数/);
 assert.throws(() => api.prompt('next',{images:[{...image,data:42}]},id), /请求参数/);
 assert.throws(() => api.saveEditableFile({...saved,revision:''}), /请求参数/);
@@ -63,9 +68,16 @@ assert.throws(() => api.authAccountRename('secret-account',null,'name'), error =
 const replies = {
   'halo:read-editable-file':saved, 'halo:read-tree':{root:project,tree:[],total:0}, 'halo:get-state':state,
   'halo:snapshot-view':{state,messages:[]}, 'halo:list-sessions':[{name:'Example',file,running:false}],
+  'halo:history-page':{before:0,messages:[],turnTimings:{}},
+  'halo:history-index':[{offset:1,question:'Example',answer:''},{offset:2,question:'Timestamped',answer:'',timestamp:123}],
+  'halo:history-images':[],
+  'halo:history-image':'data:image/png;base64,AAA',
   'halo:pty-history-status':history, 'halo:pty-list':{terminals:[],history},
 };
 assert.deepEqual(Object.keys(replies).sort(), [...checkedReplies].sort());
+for (const bad of [{offset:-1}, {question:null}, {answer:{}}, {timestamp:'123'}]) {
+  assert.throws(() => checkIpcReply('halo:history-index', [{...replies['halo:history-index'][0], ...bad}]), /返回数据/);
+}
 for (const [channel,data] of Object.entries(replies)) {
   checkIpcReply(channel,data);
   assert.throws(() => checkIpcReply(channel,{}), /返回数据/);
@@ -77,10 +89,13 @@ try {
   try {
     await bridge.start(fixture.dir);
     const original = bridge.session.sessionId;
+    assert.deepEqual(bridge.historyIndex(original, 0), []);
+    assert.throws(() => bridge.historyIndex(original, 1), /历史记录已变化/);
     let release;
     bridge.startingPromise = new Promise(resolve => {release=resolve;});
     const pending = bridge.prompt('must never reach the new session', {}, original);
     bridge.session.sessionId='switched-session';
+    assert.throws(() => bridge.historyIndex(original, 0), /会话已切换/);
     release();
     await assert.rejects(pending,/会话已切换/);
     bridge.startingPromise=null;

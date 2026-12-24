@@ -1,5 +1,4 @@
-import ssh2 from 'ssh2';
-const { Client } = ssh2;
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import net from 'node:net';
@@ -309,6 +308,9 @@ export class ServerManager {
     if (!row) throw Error('服务器不存在');
     const secret = this.unseal(row.secret);
     if (!secret) throw Error('无法解密凭据，请重新添加服务器');
+    // Delay SSH/native module initialization until an actual connection.
+    // Synchronous resolution keeps the pending-request check above atomic.
+    const { Client } = createRequire(import.meta.url)('ssh2');
     const client = new Client();
     const request = { client, cancel: null, promise: null };
     this.connectionRequests.set(id, request);

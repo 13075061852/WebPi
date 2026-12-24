@@ -28,6 +28,37 @@ function fixture(options={}) {
  return {updater,states,order,timers,service,counts:()=>({checks,downloads,installs})};
 }
 {
+ const gate=deferred();
+ let loads=0;
+ const lazy=fixture({updater:undefined,loadUpdater:async()=>{loads++;await gate.promise;return lazy.updater;}});
+ assert.equal(loads,0,'Startup must not instantiate the update client');
+ const checks=[lazy.service.check(),lazy.service.check(true)];
+ assert.equal(loads,1);
+ gate.resolve();
+ await Promise.all(checks);
+ assert.equal(lazy.updater.autoDownload,false);
+ assert.equal(lazy.updater.autoInstallOnAppQuit,false);
+ assert.deepEqual(lazy.counts(),{checks:1,downloads:1,installs:0});
+ lazy.service.dispose();
+ assert.equal(lazy.updater.listenerCount('download-progress'),0);
+}
+{
+ let calls=0;
+ const retry=fixture({updater:undefined,loadUpdater:async()=>{
+   if(!calls++) throw Error('not loaded');
+   return retry.updater;
+ }});
+ assert.equal((await retry.service.check(true)).status,'error');
+ assert.equal((await retry.service.check(true)).status,'ready');
+ retry.service.dispose();
+ const closing=fixture({updater:undefined,loadUpdater:async()=>closing.updater});
+ const pending=closing.service.check();
+ closing.service.dispose();
+ await pending;
+ assert.equal(closing.counts().checks,0);
+ assert.equal(closing.updater.listenerCount('error'),0);
+}
+{
  const f=fixture();await Promise.all([f.service.check(),f.service.check(),f.service.check()]);
  assert.deepEqual(f.counts(),{checks:1,downloads:1,installs:0});
  assert.equal(f.service.getState().status,'ready');assert.ok(f.states.some(s=>s.percent===54));

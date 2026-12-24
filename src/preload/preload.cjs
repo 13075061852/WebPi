@@ -104,7 +104,11 @@ contextBridge.exposeInMainWorld("halo", {
   deleteEntry: (target) => ipcRenderer.invoke("halo:delete-entry", { target }),
   previewTouch: (on) => ipcRenderer.invoke("halo:preview-touch", { on }),
   snapshotMessages: () => ipcRenderer.invoke("halo:snapshot-messages"),
-  snapshotView: () => ipcRenderer.invoke("halo:snapshot-view"),
+  snapshotView: recent => ipcRenderer.invoke("halo:snapshot-view", recent),
+  historyPage: (sessionId, before) => ipcRenderer.invoke("halo:history-page", { sessionId, before }),
+  historyIndex: (sessionId, before) => ipcRenderer.invoke("halo:history-index", { sessionId, before }),
+  historyImages: (sessionId, before) => ipcRenderer.invoke("halo:history-images", { sessionId, before }),
+  historyImage: (sessionId, ref) => ipcRenderer.invoke("halo:history-image", { sessionId, ref }),
   listResources: () => ipcRenderer.invoke("halo:list-resources"),
 
   // auth / login（与 pi CLI 共享认证）

@@ -58,7 +58,7 @@ function select(rows, app) {
 export function createDesktopAppOpener({ getSystemDirectory = systemDirectory, start = startWindowsApp,
   now = () => performance.now(), wait = sleep } = {}) {
   const pending = new Map();
-  return async function open({ app, list, signal, canStart = () => true }) {
+  return async function open({ app, list, signal, canStart = () => true, settle = undefined, notify = undefined }) {
     if (typeof app !== 'string' || !desktopApps.includes(app)) throw Error('仅支持打开画图、记事本和计算器');
     const check = () => {
       if (signal?.aborted) throw Error('已停止打开应用');
@@ -78,7 +78,16 @@ export function createDesktopAppOpener({ getSystemDirectory = systemDirectory, s
     if (pending.get(app) > now()) return { ...waiting, launched: false };
     const directory = getSystemDirectory();
     const interrupted = { candidates: [], launched: false, message: '检测到用户接管，已停止打开应用。请勿自动重试。' };
+    if (!canStart() && settle) {
+      // The user may have launched the same app while we were yielding.
+      await settle();
+      const opened = await find();
+      if (opened) return { ...opened, launched: false };
+    }
     if (!canStart()) return interrupted;
+    check();
+    notify?.('launch');
+    check();
     pending.set(app, now() + 30_000);
     try {
       try {
@@ -99,6 +108,8 @@ export function createDesktopAppOpener({ getSystemDirectory = systemDirectory, s
       check();
       throw Error('未能启动应用，请检查系统是否已安装或允许打开此应用');
     }
+    check();
+    notify?.('discover');
     const deadline = now() + 5000;
     const timeout = AbortSignal.timeout(5000);
     const probe = signal ? AbortSignal.any([signal, timeout]) : timeout;

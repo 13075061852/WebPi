@@ -19,7 +19,7 @@ import { OutputRate } from '../shared/output-rate.mjs';
 import { refreshBillingFx } from './billing-fx.mjs';
 import { forgetConversation, renameConversation } from './conversation-meta.mjs';
 import { ConversationIndex } from './conversation-index.mjs';
-import { conversationHistory } from './conversation-history.mjs';
+import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage } from './conversation-history.mjs';
 import { imageTool, resolveImageCredential } from "./image-generation.mjs";
 import { videoTool } from "./video-generation.mjs";
 import { videoSubtitlesTool } from "./video-subtitles.mjs";
@@ -115,6 +115,7 @@ export class PiBridge {
   #focusSeq = 0;
   #evictedDrafts = new Map();
   #retiring = new Set();
+  #idleTrimTimer = null;
   #startingCwd = null;
   #modelRefreshTimer = null;
   #modelRefreshController = null;
@@ -239,7 +240,7 @@ export class PiBridge {
     };
     const project = canonical(cwd);
     return [...this.#pool.values()].some(context => !this.serverTargets.get(context.runtime.session.sessionId) &&
-      (includeChildren ? runtimeBusy(context) : context.busy || context.runtime.session.isStreaming) &&
+      runtimeBusy(context) &&
       (canonical(context.cwd) === project || (includeChildren && affectedByMove(cwd, context.cwd))));
   }
 
@@ -253,18 +254,22 @@ export class PiBridge {
       if (PiBridge.normPath(target) === this.#startingCwd) return this.startingPromise;
       try { await this.startingPromise; } catch {}
     }
-    if ([...this.#pool.values()].some(ctx => ctx.busy || ctx.runtime.session.isStreaming)) {
+    if ([...this.#pool.values()].some(runtimeBusy)) {
       throw new Error("任务进行中，无法重新初始化；请等待任务完成");
     }
     this.#disposed = false;
     this.cwd = target;
-    this.store.set("cwd", this.cwd, { bestEffort: true });
+    // Windows profiles may store either separator. Don't force a durable disk
+    // flush on every launch when restoring the same working directory.
+    if (this.store.data.cwd?.replaceAll('\\', '/') !== this.cwd) this.store.set("cwd", this.cwd, { bestEffort: true });
     this.#startingCwd = PiBridge.normPath(target);
     const operation = this._doStart().then(() => {
-      this.pushState();
+      const state = this.publicState();
+      this.emit('halo:state', state);
       this.#scheduleModelRefresh();
-      void refreshBillingFx(this.store).then(() => { if (!this.#disposed) this.pushState(); });
-      return this.publicState();
+      const cached = this.store.data.billingFx;
+      void refreshBillingFx(this.store).then(value => { if (value && value !== cached && !this.#disposed) this.pushState(); });
+      return state;
     });
     this.startingPromise = operation;
     try {
@@ -388,7 +393,7 @@ async _doStart() {
   }
 
   isServerBusy(id) {
-    return [...this.#pool.values()].some(c => this.serverTargets.get(c.runtime.session.sessionId) === id && (c.busy || c.runtime.session.isStreaming));
+    return [...this.#pool.values()].some(c => this.serverTargets.get(c.runtime.session.sessionId) === id && runtimeBusy(c));
   }
   async serverConversations() {
     return this.#conversations.servers(this.#pool, this.serverTargets, this.store);
@@ -586,6 +591,8 @@ async _doStart() {
 
   /* 会话池上限：超出后淘汰最久未用且空闲（非流式）的会话。后台执行中的任务永不淘汰。 */
   static POOL_LIMIT = 6;
+  static IDLE_POOL_LIMIT = 2;
+  static IDLE_POOL_DELAY_MS = 3 * 60 * 1000;
 
   /* 获取或创建会话 ctx：池中已有则复用（任务不中断）；否则创建独立 runtime 打开该会话文件 */
   async #resolveSessionFile(file) {
@@ -621,18 +628,19 @@ async _doStart() {
     const key = PiBridge.normPath(file);
     const hit = this.#pool.get(key);
     if (hit) return hit;
-    // 无 cwdOverride 时优先用会话文件头记录的 cwd，保证 runtime cwd 与文件一致
-    let cwd = this.cwd;
-    if (!opts.cwdOverride) {
-      try {
-        const { SessionManager } = await loadPi();
-        const sm = SessionManager.open(file);
-        if (sm.getCwd?.()) cwd = sm.getCwd();
-      } catch {}
-    } else {
-      cwd = opts.cwdOverride;
+    // Resume the manager directly. Creating a blank runtime first and then
+    // switching loaded every provider, skill and extension twice for one chat.
+    const { SessionManager, CURRENT_SESSION_VERSION } = await loadPi();
+    const resume = CURRENT_SESSION_VERSION === 3 && typeof SessionManager.open === 'function'
+      ? SessionManager.open(file, this.sessionDir || undefined, opts.cwdOverride) : null;
+    // Preserve the public switchSession route for custom SDKs that don't
+    // implement Pi's v3 manager/working-directory contract.
+    let cwd = opts.cwdOverride || resume?.getCwd?.() || this.cwd;
+    if (!resume && !opts.cwdOverride) {
+      try { cwd = SessionManager.open?.(file)?.getCwd?.() || cwd; } catch {}
     }
-    const ctx = await this.#createCtx({ file, cwd, cwdOverride: opts.cwdOverride });
+    if (resume && !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw Error('会话工作目录不存在');
+    const ctx = await this.#createCtx({ file, cwd, cwdOverride: opts.cwdOverride, resume });
     if (target) {
       this.serverTargets.set(ctx.runtime.session.sessionId, target);
       this.store.set('serverTargets', Object.fromEntries(this.serverTargets), { bestEffort: true });
@@ -655,20 +663,21 @@ async _doStart() {
   }
 
   /** 创建独立 runtime 并绑定事件订阅。file 缺省 = 全新空会话。
-   * @param {{cwd: string, file?: string, cwdOverride?: string, draft?: {
+   * @param {{cwd: string, file?: string, cwdOverride?: string, resume?: object, draft?: {
    *   sessionId: string, sessionManager: object, model?: {provider: string, id: string}, thinkingLevel: string
    * }}} options
    */
-  async #createCtx({ file, cwd, cwdOverride, draft }) {
+  async #createCtx({ file, cwd, cwdOverride, draft, resume }) {
     const { createAgentSessionRuntime, SessionManager, getAgentDir } = await loadPi();
     // Pi restores model preferences from history only once a message exists.
     const selection = draft && { id: draft.sessionId, model: draft.model, thinkingLevel: draft.thinkingLevel };
     const runtime = await createAgentSessionRuntime(this.#createRuntimeFactory(selection), {
       cwd,
       agentDir: getAgentDir(),
-      sessionManager: draft?.sessionManager ?? SessionManager.create(cwd, this.sessionDir || undefined),
+      sessionManager: resume ?? draft?.sessionManager ?? SessionManager.create(cwd, this.sessionDir || undefined),
+      ...(resume ? { sessionStartEvent: { type: 'session_start', reason: 'resume' } } : {}),
     });
-    if (file) {
+    if (file && !resume) {
       try {
         file = await this.#resolveSessionFile(file);
         await runtime.switchSession(file, cwdOverride ? { cwdOverride } : undefined);
@@ -770,6 +779,10 @@ async _doStart() {
         delete (ctx.videoProgress ||= {})[event.toolCallId];
       }
       let forwardedEvent = event;
+      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'desktop_control') {
+        const message = (event.partialResult || event.partial || event.result)?.details?.desktopProgress;
+        if (typeof message === 'string') forwardedEvent = { type: 'desktop_progress', toolCallId: event.toolCallId, message };
+      }
       if (event.type === 'message_end' && event.message?.role === 'assistant' && ctx.outputRate?.ms > 0) {
         forwardedEvent = { ...event, outputRate: ctx.outputRate.snapshot() };
       }
@@ -827,17 +840,28 @@ async _doStart() {
 
   // Parallel tasks may legitimately push the pool over the idle limit.
   // Reclaim all excess runtimes once they settle, even without another click.
-  #trimPool() {
-    if (this.#disposed || this.#pool.size <= PiBridge.POOL_LIMIT) return;
-    const idle = [...this.#pool.values()].filter(ctx => {
-      const s = ctx.runtime.session;
-      return ctx.lastFocus && ctx.key !== this.#focusedKey && !ctx.busy && !ctx.compactionEnqueues &&
-        !s.isStreaming && !s.isCompacting && !s.pendingMessageCount;
-    }).sort((a, b) => a.lastFocus - b.lastFocus);
+  #trimPool(afterIdle = false) {
+    clearTimeout(this.#idleTrimTimer);
+    this.#idleTrimTimer = null;
+    if (this.#disposed || this.#pool.size <= PiBridge.IDLE_POOL_LIMIT) return;
+    // Keep recent runtimes warm while switching rapidly. Reclaim older saved
+    // sessions after a quiet period, without a polling interval or per-chat timers.
+    if (!afterIdle || this.#reloading) {
+      this.#idleTrimTimer = setTimeout(() => this.#trimPool(true), PiBridge.IDLE_POOL_DELAY_MS);
+      this.#idleTrimTimer.unref?.();
+    }
+    const limit = afterIdle ? PiBridge.IDLE_POOL_LIMIT : PiBridge.POOL_LIMIT;
+    if (this.#reloading || this.#pool.size <= limit) return;
+    const idle = [...this.#pool.values()].filter(ctx =>
+      ctx.lastFocus && ctx.key !== this.#focusedKey && !runtimeBusy(ctx)
+    ).sort((a, b) => a.lastFocus - b.lastFocus);
     for (const ctx of idle) {
-      if (this.#pool.size <= PiBridge.POOL_LIMIT) break;
+      if (this.#pool.size <= limit) break;
       const session = ctx.runtime.session;
-      if (!session.messages?.length && !fs.existsSync(session.sessionFile)) {
+      if (!fs.existsSync(session.sessionFile)) {
+        // Never drop an unsaved response. Empty drafts only yield to the hard
+        // limit, with their composer identity preserved for the renderer.
+        if (session.messages?.length || afterIdle) continue;
         const server = this.serverTargets.get(session.sessionId);
         const scope = server ? 'server:' + server : 'local:' + PiBridge.normPath(ctx.cwd);
         this.#evictedDrafts.set(scope, session.sessionId);
@@ -870,6 +894,8 @@ async _doStart() {
   }
 
   async #resetPool() {
+    clearTimeout(this.#idleTrimTimer);
+    this.#idleTrimTimer = null;
     for (const ctx of this.#pool.values()) await this.#disposeCtx(ctx);
     this.#pool.clear();
     this.#evictedDrafts.clear();
@@ -877,6 +903,7 @@ async _doStart() {
     this.#focusedKey = null;
     this.session = null;
     this.runtime = null;
+    this.services = null;
     this.unsubscribe = null;
   }
 
@@ -978,7 +1005,7 @@ async _doStart() {
       const created = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent,
           ...(draft && draft.id === sessionManager.getSessionId() ? { model: draft.model, thinkingLevel: draft.thinkingLevel } : {}),
           customTools: [ iconLibraryTool(), ...(process.platform === 'win32' && this.controlDesktop
-            ? [desktopControlTool((args, signal) => this.controlDesktop(sessionManager.getSessionId(), args, signal))]
+            ? [desktopControlTool((args, signal, report) => this.controlDesktop(sessionManager.getSessionId(), args, signal, report))]
             : []), previewControlTool((args, signal) => {
             if (!this.controlPreview) throw Error("预览操作接口不可用");
             return this.controlPreview(sessionManager.getSessionId(), args, signal);
@@ -1854,10 +1881,9 @@ async _doStart() {
     try { identity = fs.statSync(abs, { bigint: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; }
     const key = PiBridge.normPath(abs);
     const ctx = this.#pool.get(key);
-    if (ctx && (ctx.busy || ctx.runtime.session.isStreaming)) throw new Error("任务进行中，先中止再删除");
     let switched = false;
     if (ctx) {
-      if (ctx.busy || ctx.runtime.session.isStreaming) throw new Error("任务进行中，先中止再删除");
+      if (runtimeBusy(ctx)) throw new Error("任务进行中，先中止再删除");
       await this.#disposeCtx(ctx);
       this.#pool.delete(key);
       if (this.#focusedKey === key) {
@@ -1920,23 +1946,51 @@ async _doStart() {
     return { cwd: "dialog:chooseProject", currentPath }; // handled by main via dialog
   }
 
-  snapshotView() {
+  snapshotView(recent = false) {
     const ctx = this.#pool.get(this.#focusedKey);
     const queue = ctx?.queueAttachments || { steering: [], followUp: [] };
+    const page = recent && this.session?.sessionId ? this.historyPage(this.session.sessionId) : {
+      before: 0, messages: this.snapshotMessages(), turnTimings: this.store.data.turnTimings?.[this.session?.sessionId] || {},
+    };
     return {
-      state: this.publicState(), messages: this.snapshotMessages(), seq: ctx?.eventSeq || 0,
+      state: this.publicState(), ...page, seq: ctx?.eventSeq || 0,
       queued: { steering: [...(this.session?.getSteeringMessages?.() || [])], followUp: [...(this.session?.getFollowUpMessages?.() || [])],
         steeringAttachments: queue.steering.map(names => [...names]), followUpAttachments: queue.followUp.map(names => [...names]), revision: ctx?.queueRevision || 0 },
-      turnTimings: this.store.data.turnTimings?.[this.session?.sessionId] || {},
       partial: ctx?.partial ? structuredClone(ctx.partial) : null,
       startedAt: ctx?.startedAt || null, activeTools: { ...ctx?.activeTools }, imageProgress: structuredClone(ctx?.imageProgress || {}), videoProgress: structuredClone(ctx?.videoProgress || {}),
     };
   }
 
-  snapshotMessages() {
+  #focusedHistory(sessionId) {
+    if (!this.session || !sessionId || sessionId !== this.session.sessionId) throw Error('会话已切换，请重新打开对话');
+    return conversationHistory(this.session);
+  }
+
+  historyIndex(sessionId, before) {
+    return historyIndex(this.#focusedHistory(sessionId), before);
+  }
+
+  historyImages(sessionId, before) {
+    return earlierImages(this.#focusedHistory(sessionId), before);
+  }
+
+  historyImage(sessionId, ref) {
+    return historyImage(this.#focusedHistory(sessionId), ref);
+  }
+
+  historyPage(sessionId, before = undefined) {
+    const page = historyPage(this.#focusedHistory(sessionId), before);
+    const timings = this.store.data.turnTimings?.[sessionId] || {};
+    const turnTimings = {};
+    for (const message of page.messages) {
+      if (message.role === 'user' && Object.hasOwn(timings, message.timestamp)) turnTimings[message.timestamp] = timings[message.timestamp];
+    }
+    return { before: page.before, messages: this.snapshotMessages(page.messages), turnTimings };
+  }
+
+  snapshotMessages(msgs = conversationHistory(this.session)) {
     // shallow, UI-safe copy of history for restoring chat view
     // 包含 thinking / toolCall / toolResult，恢复后思考与工具调用记录才能完整回放
-    const msgs = conversationHistory(this.session);
     return msgs.map((m) => ({
       role: m.role,
       toolCallId: m.toolCallId || null,
@@ -2031,7 +2085,7 @@ async _doStart() {
     if (sf) {
       // 仅重载焦点会话使扩展生效；执行中拒绝（后台任务不中断）
       const cur = this.#focusedCtx();
-      if (cur?.busy || cur?.runtime.session.isStreaming) return { error: "任务进行中，扩展切换将在下次会话重建时生效" };
+      if (cur && runtimeBusy(cur)) return { error: "任务进行中，扩展切换将在下次会话重建时生效" };
       try {
         await this.#disposeCtx(cur);
         this.#pool.delete(cur.key);
@@ -2048,7 +2102,7 @@ async _doStart() {
   }
 
   updateTasks() {
-    return [...this.#pool.values()].filter(ctx => ctx.busy || ctx.runtime.session.isStreaming || ctx.runtime.session.pendingMessageCount)
+    return [...this.#pool.values()].filter(runtimeBusy)
       .map(ctx => ({kind:'agent',name:`会话任务 · ${ctx.cwd || ctx.runtime.session.sessionId}`}));
   }
 

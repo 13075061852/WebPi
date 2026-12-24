@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createFocusReader } from './desktop-keyboard.mjs';
-import { createDesktopStatus } from './desktop-status.mjs';
+import { createDesktopStatus, statusStyle } from './desktop-status.mjs';
 
 // Load only on first desktop use. All geometry, including WinApp coordinates,
 // is in physical screen pixels. Never use the invisible resize margin as the
@@ -71,8 +71,37 @@ export function createDesktopWindow() {
       showAsync(hwnd, 9 /* SW_RESTORE */);
     }
   }
-  return { read, hit, title, activate, inputStamp, focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
+  return { read, hit, title, activate, inputStamp, foreground, ...createInputReader(user, inputStamp),
+    focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
     ...createBorder(user, koffi.load('gdi32.dll')) };
+}
+
+// No typed characters are read or stored. GetLastInputInfo covers normal
+// typing and auto-repeat. Check modifiers, navigation keys and buttons
+// separately so holding one down blocks idle resumption between events.
+export function createInputReader(user, inputStamp) {
+  const get = user.func('int GetCursorPos(void*)');
+  const state = user.func('short GetAsyncKeyState(int)');
+  const cursor = new Int32Array(2);
+  const buttons = [1, 2, 4, 5, 6];
+  const keys = [8, 9, 13, 16, 17, 18, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92];
+  const escapeDown = () => state(27) < 0;
+  function userInput() {
+    const stamp = inputStamp();
+    if (stamp === undefined || !get(cursor)) throw Error('无法确认当前键鼠状态，已暂停桌面操作');
+    const escape = escapeDown();
+    let held = escape, mousePressed = false;
+    for (const button of buttons) {
+      const value = state(button);
+      if (value < 0) held = true;
+      // The low bit may reveal short clicks between samples. Its absence
+      // cannot prove the user did not click, so still verify the target.
+      if (value & 0x8001) mousePressed = true;
+    }
+    held ||= keys.some(vk => state(vk) < 0);
+    return { point: { x: cursor[0], y: cursor[1] }, stamp, held, escape, mousePressed };
+  }
+  return { userInput, escapeDown };
 }
 
 function createPlacement(user, read, minimized, ancestor) {
@@ -178,8 +207,8 @@ function createBorder(user, gdi) {
     last = undefined;
   }
 
-  function paint(width, height, stroke) {
-    // Repaint only on resize, directly in GDI. Avoid allocating and copying
+  function paint(width, height, stroke, style) {
+    // Repaint only on resize or phase change. Avoid allocating and copying
     // a full-screen JS pixel array on every tick during a resize.
     const dc = createDC(0);
     const image = bitmap(width, height, 1, 32, null);
@@ -190,7 +219,7 @@ function createBorder(user, gdi) {
       if (!old || !fill(dc, edge(0), stock(4 /* BLACK_BRUSH */))) throw Error('无法初始化桌面操作边框');
       const brush = stock(18 /* DC_BRUSH */);
       for (let i = 0; i <= stroke; i++) {
-        color(dc, i === stroke ? 0xfff2e0 : 0xec6627);
+        color(dc, i === stroke ? style.seam : style.edge);
         if (!outline(dc, edge(i), brush)) throw Error('无法绘制桌面操作边框');
       }
       if (!update(handle, 0, null, new Int32Array([width, height]), dc, new Int32Array(2), 0, null, 1 /* ULW_COLORKEY */)) {
@@ -208,6 +237,7 @@ function createBorder(user, gdi) {
     if (width < 10 || height < 10 || width * height > 40_000_000) throw Error('目标窗口尺寸异常');
     const scale = Math.max(1, Math.min(4, (dpi(hwnd) || 96) / 96));
     const stroke = Math.min(4, Math.round(2 * scale));
+    const palette = statusStyle(status?.phase);
     if (!handle) {
       // WS_EX_NOACTIVATE | LAYERED | TOOLWINDOW | TRANSPARENT, WS_POPUP
       handle = create(0x080800a0, 'STATIC', '', 0x80000000, x, y, width, height, 0, 0, 0, 0);
@@ -219,15 +249,15 @@ function createBorder(user, gdi) {
     }
     const previous = above(hwnd, 3 /* GW_HWNDPREV */);
     const resize = last?.width !== width || last?.height !== height || last?.stroke !== stroke;
+    if (resize || last.palette !== palette) paint(width, height, stroke, palette);
     if (resize || last.x !== x || last.y !== y || previous !== handle) {
-      if (resize) paint(width, height, stroke);
       // SWP_NOACTIVATE | SHOWWINDOW | NOOWNERZORDER, optionally NOZORDER.
       const insertAfter = previous && !pinned && topmost(previous) ? 0 : previous;
       if (!position(handle, insertAfter, x, y, width, height, 0x250 | (previous === handle ? 4 : 0))) {
         throw Error('无法定位桌面操作边框');
       }
-      last = { ...frame, stroke };
-    }
+      last = { ...frame, stroke, palette };
+    } else last.palette = palette;
     strip.show(handle, frame, scale, pinned, status);
   }
   return { show, hide, suspendStatus: strip.suspend };
