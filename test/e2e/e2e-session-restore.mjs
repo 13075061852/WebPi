@@ -87,7 +87,7 @@ try {
 const running = { state:{ready:true,isStreaming:true,sessionId:'restore-A'},seq:20,startedAt:Date.now()-60000,activeTools:{tool1:'bash'},messages:[{role:'user',content:[{type:'text',text:'执行任务'}]},{role:'assistant',content:[{type:'text',text:'正在处理项目'},{type:'toolCall',id:'tool1',name:'bash',arguments:{command:'sleep 60'}}]}] };
 await evalJS('window.__haloRestoreView('+JSON.stringify(running)+')');
 const check = await evalJS(`({status:document.querySelector('.turn-status')?.textContent, completed:!!document.querySelector('.turn.complete'), stop:document.querySelector('#btnSend').classList.contains('streaming')})`);
-if(!check.status?.includes('bash') || check.completed || !check.stop) throw Error(JSON.stringify(check));
+if(!check.status?.includes('正在运行命令') || check.completed || !check.stop) throw Error(JSON.stringify(check));
 await evalJS('window.__haloRestoreView('+JSON.stringify({state:{ready:true,isStreaming:false,sessionId:'restore-B'},messages:[],seq:0})+')');
 if(await evalJS(`document.querySelector('#btnSend').classList.contains('streaming')`)) throw Error('Idle session marked busy');
 await evalJS('window.__haloRestoreView('+JSON.stringify(running)+')');

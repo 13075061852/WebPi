@@ -29,6 +29,9 @@ const dimension = value => typeof value === 'number' && Number.isInteger(value) 
 /** @type {Check} */
 const terminal = value => typeof value === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(value);
 const image = shape({ type: oneOf('image'), data: name, mimeType: value => typeof value === 'string' && value.startsWith('image/') });
+/** @type {Check} */
+const imageRef = value => record(value) && index(value.message) && index(value.part) &&
+  (value.toolCallId === undefined ? optional(index)(value.inline) : name(value.toolCallId) && value.inline === undefined);
 const submission = [text, optional(shape({ images: optional(array(image)), names: optional(array(text)), preview: nullable(record) })), optional(name)];
 const queue = { sessionId: name, index, queue: array(text) };
 const recording = shape({ enabled: bool });
@@ -51,7 +54,7 @@ const requests = {
   'halo:history-page': [shape({ sessionId: name, before: index })],
   'halo:history-index': [shape({ sessionId: name, before: index })],
   'halo:history-images': [shape({ sessionId: name, before: index })],
-  'halo:history-image': [shape({ sessionId: name, ref: shape({ message: index, part: index, inline: optional(index) }) })],
+  'halo:history-image': [shape({ sessionId: name, ref: imageRef })],
   'halo:list-sessions': [],
   'halo:open-session': [name],
   'halo:new-session': [nullable(name)],

@@ -136,7 +136,7 @@ export function createStatusLayer(io) {
     if (!layout) return hide();
     const { index, total, phase } = status;
     const count = Number.isInteger(index) && Number.isInteger(total) &&
-      index > 0 && index <= total && total > 1 && total <= 999 ? index + '/' + total : '';
+      index > 0 && index <= total && total > 1 ? index + '/' + total : '';
     const label = typeof status.label === 'string'
       ? status.label.slice(0, 160).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim() : '';
     const redraw = !last || last.scale !== scale || last.available !== layout.available ||

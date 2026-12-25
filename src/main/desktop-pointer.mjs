@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { setTimeout as wait } from 'node:timers/promises';
+import { setImmediate as yieldControl, setTimeout as wait } from 'node:timers/promises';
 import { createPointerOverlay } from './desktop-pointer-overlay.mjs';
 import { Handoff } from './desktop-handoff.mjs';
 
@@ -192,14 +192,16 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
     async function paint() {
       // Render the cursor at display rate, but keep every geometric sample.
       // One tool call can contain many separate, individually paired strokes.
+      const fast = pace === 'fast';
       for (const [index, stroke] of strokes.entries()) {
         const start = stroke[0];
         if (start !== from) {
           onStroke?.(index + 1, start);
           validate('drawing', start);
-          await travel(start, Math.min(100, 20 + distance(point, start) / 5));
+          const travelMs = Math.min(100, 20 + distance(point, start) / 5);
+          await travel(start, fast ? travelMs / 2 : travelMs);
           draw('aim');
-          await pause(32);
+          await pause(fast ? 8 : 32);
         }
         validate('drawing', start);
         check(start);
@@ -209,7 +211,7 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
         onInk?.(index, 0);
         handoff?.sent(true);
         draw('down');
-        await pause(12);
+        await pause(fast ? 5 : 12);
         let nextFrame = performance.now(), due = nextFrame;
         for (let i = 1; i < stroke.length; i++) {
           const next = stroke[i];
@@ -221,8 +223,12 @@ export function createDesktopPointer(io = windowsMouse(), overlay = createPointe
             draw('draw');
             nextFrame = performance.now() + frameMs - 1;
           }
-          due = Math.max(due + 4, performance.now());
-          await wait(Math.max(1, due - performance.now()), undefined, { signal });
+          // Windows timers can overshoot a sample. Yield to stop/hand-off
+          // events without sleeping another full tick when already behind.
+          const now = performance.now();
+          due = Math.max(due + (fast ? 1 : 4), now);
+          if (fast && due - now < 1) await yieldControl(undefined, { signal });
+          else await wait(Math.max(1, due - now), undefined, { signal });
         }
         validate('drawing', point);
         check(stroke.at(-1));

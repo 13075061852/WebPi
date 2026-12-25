@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { mock } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import sharp from 'sharp';
 import { createDesktopControl, desktopControlTool } from '../src/main/desktop-control.mjs';
@@ -68,6 +69,7 @@ function fixture(capture) {
     },
     createWindow: () => ({
       focus: () => state.focus,
+      isGrid: child => child === state.grid,
       inputStamp: () => state.stamp ?? 1234,
       activate: ({ hwnd }, stamp, launched) => {
         assert.equal(stamp, 1234);
@@ -171,7 +173,9 @@ function fixture(capture) {
   await call('type', { text: '@file x\\y\t\n' });
   await call('type', { text: '中文 Halo 2026!', inputMode: 'keyboard' });
   assert.deepEqual(state.events, [['type', '中文 Halo 2026!']]);
-  assert.match((await call('type', { text: '中文\nHalo', inputMode: 'keyboard' })).warnings[0], /定向输入/);
+  await assert.rejects(call('type', { text: '中文\nHalo', inputMode: 'keyboard' }), /单行|Enter/);
+  await assert.rejects(call('type', { text: 'A\tB', inputMode: 'keyboard' }), /单行|Tab/);
+  assert.deepEqual(state.events, [['type', '中文 Halo 2026!']]);
   await call('key', { key: 'ctrl+a' });
   await call('fill', { selector: 'Note', text: 'abc' });
   await call('invoke', { selector: 'Apply' });
@@ -185,7 +189,6 @@ function fixture(capture) {
   assert.deepEqual(calls, [
     ['list-windows'],
     ['send-keys', 'text=@file\\sx\\\\y\\t\\n', '-w', '1001', '--via', 'post-message'],
-    ['send-keys', '中文\nHalo', '--verbatim', '-w', '1001', '--via', 'post-message'],
     ['send-keys', 'ctrl+a', '-w', '1001', '--via', 'send-input'],
     ['set-value', 'Note', 'abc', '-w', '1001'],
     ['invoke', 'Apply', '-w', '1001', '--action', 'invoke'],
@@ -525,16 +528,17 @@ await Promise.all([false, true].map(async fallback => {
   };
   await call('list');
   await call('screenshot', { region });
-  const reply = await call('batch', { activity: '查看便笺',
-    steps: [firstClick, { ...nextClick, action: 'scroll', activity: '浏览下一段', deltaY: 1 }] });
+  const reply = await call('batch', { activity: '查看便笺', observeAfter: true,
+    steps: [firstClick, { ...nextClick, action: 'scroll', activity: '浏览下一段', deltaY: 1 },
+      { action: 'key', key: 'escape' }, { action: 'key', key: 'enter' }, { action: 'type', text: 'test' }] });
   assert.ok(reply.performed && reply.observed);
-  assert.equal(reply.completed, 2);
+  assert.equal(reply.completed, 5);
   assert.deepEqual(pressed, clickSteps.map(({ x, y }) => ({ x: area.x + x, y: area.y + y })));
   assert.deepEqual(captions.map(({ label, point, index, total }) => [label, point, index, total]), [
-    ['查看便笺', pressed[0], 1, 2], ['浏览下一段', pressed[1], 2, 2],
+    ['查看便笺', pressed[0], 1, 5], ['浏览下一段', pressed[1], 2, 5],
   ]);
-  assert.deepEqual(state.status, captions[1]);
-  assert.deepEqual(state.events, [2, 4, [0x800, -120]]);
+  assert.deepEqual(state.status, { label: '查看便笺', index: 5, total: 5, point: undefined });
+  assert.deepEqual(state.events, [2, 4, [0x800, -120], ['key', 'escape'], ['key', 'enter'], ['type', 'test']]);
   assert.ok(state.captures.some(crop => crop.width < region.width && crop.height < region.height &&
     crop.x + crop.width / 2 === pressed[0].x && crop.y + crop.height / 2 === pressed[0].y));
   assert.deepEqual(calls, [['list-windows']]);
@@ -548,6 +552,9 @@ await Promise.all([false, true].map(async fallback => {
   const properties = desktopControlTool(() => {}).parameters.properties;
   assert.ok(properties.action.enum.includes('batch'));
   assert.equal(properties.steps.type, 'array');
+  assert.equal(properties.steps.maxItems, undefined);
+  assert.equal(properties.steps.items.properties.text.maxLength, undefined);
+  assert.deepEqual(properties.steps.items.properties.inputMode.enum, ['keyboard']);
   assert.equal(properties.region.type, 'object');
   state.inspect = () => ({ windows: [{ hwnd: editor.hwnd, elements: [{ type: 'Group', children: [
     { type: 'Edit', name: 'Note', x: -850, y: 90, width: 180, height: 30 },
@@ -567,7 +574,7 @@ await Promise.all([false, true].map(async fallback => {
     { action: 'click', ref: edit.ref }, { action: 'key', key: 'ctrl+a' },
     { action: 'type', text }, { action: 'click', ref: apply.ref },
   ];
-  const reply = await request('batch', { steps });
+  const reply = await request('batch', { steps, observeAfter: true });
   const result = details(reply);
   assert.ok(result.performed && result.observed && result.clickable, JSON.stringify(result));
   assert.equal(result.completed, steps.length);
@@ -684,6 +691,109 @@ await Promise.all([false, true].map(async fallback => {
   desktop.revoke();
 }
 
+// A complete keyboard plan needs no image before or between cells. Checking
+// at the end is opt-in; the captured pixels must reflect the final keystroke.
+{
+  const { call, request, state, desktop, calls } = fixture(virtualCapture);
+  const steps = [];
+  for (let row = 1; row <= 9; row++) {
+    for (let n = 1; n <= row; n++) {
+      steps.push({ action: 'type', text: n + '×' + row + '=' + n * row, inputMode: 'keyboard' },
+        { action: 'key', key: n === row ? 'enter' : 'right' });
+    }
+  }
+  const expected = steps.map(step => [step.action, step.text ?? step.key]);
+  await call('list');
+  await assert.rejects(call('batch', { steps: [...steps, { action: 'key', key: 'ctrl+v' }] }), /快捷键/);
+  assert.deepEqual(state.events, [], 'Even the last step must be validated before the first key');
+  const batch = await request('batch', { steps, observeAfter: true });
+  assert.ok(details(batch).performed && details(batch).observed);
+  assert.equal(details(batch).completed, 90);
+  assert.deepEqual(state.events, expected);
+  assert.deepEqual(state.captures, [rect]);
+  await checkImage(batch, 90);
+
+  state.captures.length = state.events.length = 0;
+  const long = '中文'.repeat(2050) + 'a' + '\u0301'.repeat(40);
+  const plain = await request('batch', { steps: [{ action: 'type', text: long }] });
+  assert.equal(details(plain).performed, true);
+  assert.ok(!plain.content.some(item => item.type === 'image'));
+  assert.deepEqual(state.events, [['type', long]]);
+  assert.deepEqual(state.captures, []);
+
+  state.events.length = 0;
+  state.onInput = () => { if (state.events.length === 25) state.focus++; };
+  const partial = await call('batch', { steps });
+  assert.equal(partial.performed, false);
+  assert.equal(partial.completed, 25);
+  assert.match(partial.stoppedReason, /焦点/);
+  assert.deepEqual(state.events, expected.slice(0, 25), 'No duplicate prefix or keys sent to another field');
+  assert.deepEqual(state.captures, []);
+  assert.deepEqual(calls, [['list-windows']], 'No implicit inspection, paste or CLI input');
+  desktop.revoke();
+}
+
+// Simulate a long keyboard plan without making CI wait for real seconds.
+// The old 15-second cutoff would stop before the final key.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  state.time = performance.now();
+  const clock = mock.method(performance, 'now', () => state.time);
+  try {
+    state.onInput = () => { state.time += 8100; };
+    const result = await call('batch', { steps: [
+      { action: 'type', text: '一一得一' }, { action: 'key', key: 'right' }, { action: 'type', text: '一二得二' },
+    ] });
+    assert.equal(result.performed, true);
+    assert.equal(result.completed, 3);
+    assert.ok(result.timingsMs[0] + result.timingsMs[1] > 15000);
+    assert.deepEqual(state.events, [['type', '一一得一'], ['key', 'right'], ['type', '一二得二']]);
+    assert.deepEqual(state.captures ?? [], []);
+  } finally {
+    clock.mock.restore();
+    desktop.revoke();
+  }
+}
+
+// A keyboard-only batch still binds the last known child. A new field
+// under the same foreground HWND must not silently inherit the next text.
+{
+  const { call, state, desktop } = fixture(virtualCapture);
+  await call('list');
+  const type = text => call('batch', { steps: [{ action: 'type', text }] });
+  assert.equal((await type('第一格')).performed, true);
+  state.focus++;
+  const blocked = await type('第二格');
+  assert.equal(blocked.performed, false);
+  assert.equal(blocked.completed, 0);
+  assert.match(blocked.stoppedReason, /焦点/);
+  assert.deepEqual(state.events, [['type', '第一格']]);
+  assert.deepEqual(state.captures ?? [], []);
+  await call('screenshot');
+  assert.equal((await type('第二格')).performed, true);
+  assert.deepEqual(state.events, [['type', '第一格'], ['type', '第二格']]);
+  assert.deepEqual(state.captures, [rect]);
+  desktop.revoke();
+}
+
+// Tab can stay inside one native worksheet HWND. The exception does not
+// apply to another Excel control or a similarly named child in another app.
+await Promise.all(['grid', 'other-child', 'other-app'].map(async target => {
+  const { call, state, desktop } = fixture(virtualCapture);
+  if (target !== 'other-app') state.list = [{ ...editor, processName: 'EXCEL', className: 'XLMAIN' }];
+  if (target !== 'other-child') state.grid = state.focus;
+  await call('list');
+  const result = await call('batch', { steps: [
+    { action: 'key', key: 'tab' }, { action: 'type', text: '下一格' },
+  ] });
+  assert.equal(result.performed, target === 'grid', target);
+  assert.equal(result.completed, target === 'grid' ? 2 : 1);
+  assert.deepEqual(state.events, target === 'grid'
+    ? [['key', 'tab'], ['type', '下一格']] : [['key', 'tab']]);
+  desktop.revoke();
+}));
+
 // A same-window field change must not redirect text. Only an explicit
 // focus action can acquire a new target for the next keyboard operation.
 await Promise.all(['stale', 'redirected', 'tab', 'unconfirmed'].map(async cause => {
@@ -708,7 +818,7 @@ await Promise.all(['stale', 'redirected', 'tab', 'unconfirmed'].map(async cause 
   await call('list');
   await assert.rejects(batch(clickSteps), /截图|观察/);
   for (const invalid of [
-    [], Array(13).fill(firstClick), [firstClick, null], [firstClick, { action: 'drag' }],
+    [], [firstClick, null], [firstClick, { action: 'drag' }],
     [firstClick, {}], [firstClick, Object.create(null)], [firstClick, Object.create(nextClick)],
     [firstClick, Object.assign(Object.create({ x: 122, y: 88 }), { action: 'click' })],
     [firstClick, , nextClick], [firstClick, { ...nextClick, constructor: 'click' }],
@@ -716,9 +826,9 @@ await Promise.all(['stale', 'redirected', 'tab', 'unconfirmed'].map(async cause 
     [firstClick, { action: 'click', ref: '__proto__' }], [firstClick, { action: 'constructor' }],
     [firstClick, { action: 'click', ref: 'unknown' }], [firstClick, { action: 'click', x: 2 }],
     [firstClick, { ...nextClick, ref: 'ambiguous' }], [firstClick, { ...nextClick, waitFor: ' ' }],
-    [firstClick, { ...nextClick, action: 'scroll', deltaY: 11 }], [{ action: 'key', key: 'enter' }, nextClick],
-    [{ ...firstClick, action: 'scroll', deltaY: 1 }, nextClick],
-    [firstClick, { action: 'type', text: 'a' + '\u0301'.repeat(40) }],
+    [firstClick, { ...nextClick, action: 'scroll', deltaY: 11 }],
+    [firstClick, { action: 'type', text: 'test', inputMode: 'window' }],
+    [firstClick, { action: 'key', key: 'tab', inputMode: 'keyboard' }],
     [firstClick, { action: 'type', text: 'bad\ninput' }], [firstClick, { action: 'key', key: 'alt+f4' }],
   ]) {
     await call('screenshot');
@@ -823,12 +933,14 @@ await Promise.all(['same', 'changed', 'expired', 'click', 'timeout', 'takeover']
   const properties = desktopControlTool(() => {}).parameters.properties;
   assert.ok(properties.action.enum.includes('draw'));
   assert.equal(properties.strokes.type, 'array');
+  assert.equal(properties.strokes.maxItems, undefined);
+  assert.equal(properties.strokes.items.maxLength, undefined);
   assert.equal(properties.observeAfter.type, 'boolean');
   await call('list');
   await call('inspect');
   await assert.rejects(call('draw', { strokes }), /截图/);
   for (const [invalid, expected] of [
-    [[], /40/], [Array(41).fill(strokes[0]), /40/],
+    [[], /笔/], [[...Array(45).fill(strokes[0]), 'INVALID'], /每笔/],
     [[strokes[0], 'M 10 10 Q 14 18'], /每笔/],
     [['M 50 50 L 50 50'], /两个/],
     [[strokes[0], 'M 5 5 L 800 599'], /超出/],

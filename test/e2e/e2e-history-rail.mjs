@@ -53,6 +53,34 @@ async function expectPreview(n) {
     && /进度报告 ${n}(?!\\d)/.test(${preview}.innerText)`, 'Missing question or answer for turn ' + n);
   assert.doesNotMatch(await ui(`${preview}.innerText`), /检查任务清单|进度待检查|base64/);
 }
+async function expectUniformTicks() {
+  await until(`(()=> {
+    const rail=${rail}, ticks=[...rail.children];
+    const styles=ticks.map(t=>getComputedStyle(t,'::before'));
+    return !rail.matches(':hover') && !rail.getAnimations({subtree:true}).length &&
+      styles.length>2 && parseFloat(styles[0].width)>0 &&
+      styles.every(s=>s.width===styles[0].width);
+  })()`, 'All idle ticks, including bookmarks and endpoints, should be equally short');
+  const appearance=await ui(`(()=> {
+    const rail=${rail}, active=rail.querySelector('[aria-current]'), other=rail.querySelector(':not([aria-current])');
+    const a=getComputedStyle(active,'::before'), b=getComputedStyle(other,'::before');
+    return {count:rail.querySelectorAll('[aria-current]').length, width:parseFloat(a.width),
+      contrast:a.color!==b.color && Number(a.opacity)>Number(b.opacity)};
+  })()`);
+  assert.equal(appearance.count,1);
+  assert.ok(appearance.contrast && appearance.width<8, 'Only the current tick should have stronger contrast: '+JSON.stringify(appearance));
+  return appearance.width;
+}
+async function expectHover(n, idleWidth, clicked = false) {
+  await until(`(()=> {
+    const rail=${rail}, ticks=[...rail.children], hovered=${tick(n)};
+    if (!hovered?.matches(':hover') || (${clicked} && !hovered.matches('[aria-current]'))) return false;
+    const width=t=>parseFloat(getComputedStyle(t,'::before').width);
+    const at=ticks.indexOf(hovered);
+    return width(hovered) > ${idleWidth * 2} && ticks.every((t,i)=>
+      i===at || (Math.abs(i-at)===1 && !t.matches('[aria-current]')) || width(t)===${idleWidth});
+  })()`, 'Unexpected isolated long tick or hover lost at turn '+n);
+}
 async function expectJump(n) {
   await until(`(()=> {
     const m=${Q}, area=m.getBoundingClientRect(), question=[...m.querySelectorAll('.msg.user .bubble')]
@@ -87,12 +115,15 @@ try {
   await until(`${single} && !!${pickLong}`, 'Single-turn startup or empty rail failed');
   await ui(`${pickLong}.click()`);
   await until(`${ready} && ${bottom}`, 'Expected the complete index over the latest 12 turns');
+  const idleWidth = await expectUniformTicks();
+  await screenshot('idle-light', false);
 
   // Sweep from the first tick into its floating card. Crossing the gap must
   // neither dismiss the card nor activate a neighbouring tick.
   const first = await center(tick(1));
   await move(first);
   await expectPreview(1);
+  await expectHover(1, idleWidth);
   await screenshot('light-1366x768');
   const bookmark = await center(mark);
   assert.equal(await ui(`${mark}.getAttribute('aria-pressed')`), 'false');
@@ -105,10 +136,12 @@ try {
   assert.ok(await ui(`${ready} && ${bottom}`), 'Preview or bookmark unexpectedly paged or scrolled');
   await click(tick(1));
   await expectJump(1);
+  await expectHover(1, idleWidth, true);
   assert.ok(await ui(`${count}<=24 && ${latest}`), 'Direct jump mounted all intervening turns or lost the tail');
   await until(`${Q}.querySelector('.msg.user .imgs img')?.naturalWidth>0`, 'First attachment missing');
   await move(await center(jump));
   await until(`${preview}.hidden`, 'Preview remained after leaving the rail');
+  await expectUniformTicks();
   await screenshot('earliest', false);
   await click(jump);
   await until(bottom, 'Could not return from the first turn');
@@ -123,6 +156,24 @@ try {
   await click(`${preview}.querySelector('.history-visit')`);
   await expectJump(293);
   await until(`${tick(293)}?.getAttribute('aria-current')==='step'`, 'Active tick did not follow the preview jump');
+  // Click an off-centre tick outside the mounted pages. Do not move the pointer
+  // while the page is inserted and the width transition would normally end.
+  const pagedTurn=await ui(`Number(${rail}.children[3].dataset.turn)`);
+  assert.ok(pagedTurn>12 && pagedTurn<=turns-12);
+  await move(await center(tick(pagedTurn)));
+  await expectPreview(pagedTurn);
+  await expectHover(pagedTurn, idleWidth);
+  await screenshot('hover-middle');
+  await click(tick(pagedTurn));
+  await expectJump(pagedTurn);
+  await ui('new Promise(resolve=>setTimeout(()=>resolve(true),300))');
+  await expectHover(pagedTurn, idleWidth, true);
+  await screenshot('after-click',false);
+  await move(await center(tick(pagedTurn+1)));
+  await expectHover(pagedTurn+1, idleWidth);
+  await move(await center(jump));
+  await until(`${preview}.hidden`, 'Leaving the paged turn did not dismiss the preview');
+  await expectUniformTicks();
   await ui(`${pickShort}.click()`);
   await until(single, 'Old rail or preview leaked into another session');
   await ui(`${pickLong}.click()`);
@@ -147,8 +198,11 @@ try {
   })()`);
   await until(`${ready} && ${jump}.classList.contains('is-streaming')`, 'Streaming history did not restore');
   await ui("document.querySelector('#input').focus()");
+  const narrowWidth = await expectUniformTicks();
+  await screenshot('idle-dark', false);
   await move(await center(tick(1)));
   await expectPreview(1);
+  await expectHover(1, narrowWidth);
   await ui(`window.__haloDispatch({type:'message_update', assistantMessageEvent:{type:'text_delta', delta:'\\n\\n新的一行'}})`);
   await until(`${Q}.lastElementChild.textContent.includes('新的一行') && ${bottom}`, 'Did not follow stream');
   await expectPreview(1);
@@ -166,6 +220,7 @@ try {
   for (let i=1;i<middle;i++) await key('ArrowDown');
   await expectPreview(middle);
   assert.equal(await ui(count),12,'Navigating the index eagerly mounted old turns');
+  await expectUniformTicks();
   await screenshot('dark-520x580');
   await key('Enter');
   await expectJump(middle);

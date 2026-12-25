@@ -95,9 +95,26 @@ export function earlierImages(messages, before) {
   return images;
 }
 
-export function historyImage(messages, { message, part, inline }) {
+// Read results may refer to temporary files outside the project. Only expose
+// the raster snapshot Pi actually received, never a caller-supplied file path.
+export function isReadImagePart(row, item) {
+  return row?.role === 'toolResult' && row.toolName === 'read' && !row.isError &&
+    typeof row.toolCallId === 'string' && !!row.toolCallId.trim() && !row.toolCallId.includes('\0') &&
+    item?.type === 'image' && typeof item.data === 'string' && !!item.data &&
+    typeof item.mimeType === 'string' && /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(item.mimeType);
+}
+
+export function historyImage(messages, { message, part, inline, toolCallId }) {
+  if (!Number.isSafeInteger(message) || message < 0 || message >= messages.length ||
+      !Number.isSafeInteger(part) || part < 0) throw Error('图片已不可用，请重新打开对话');
   const row = messages[message];
   const item = partsOf(row?.content)[part];
+  if (toolCallId !== undefined) {
+    if (inline === undefined && isReadImagePart(row, item) && row.toolCallId === toolCallId) {
+      return 'data:' + item.mimeType + ';base64,' + item.data;
+    }
+    throw Error('图片已不可用，请重新打开对话');
+  }
   if (row?.role === 'user' && inline === undefined && item?.type === 'image' && item.data && item.mimeType) {
     return 'data:' + item.mimeType + ';base64,' + item.data;
   }

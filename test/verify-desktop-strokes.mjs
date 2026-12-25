@@ -77,13 +77,34 @@ for (const path of [
 ]) assert.throws(() => stroke(path), Error, String(path));
 
 for (const rect of [null, {}, { ...bounds, width: 0 }, { ...bounds, x: 0.5 }, { ...bounds, y: NaN },
-  { ...bounds, x: 2147483647 }]) assert.throws(() => planStrokes(['M0 0 1 1'], rect), /范围/);
-for (const paths of [null, 'M0 0 1 1', [], new Array(2), ['M1 2 5 6', 'INVALID'], Array(41).fill('M0 0 1 1')]) {
+  { ...bounds, x: 2147483647 }, { ...bounds, width: 32769, height: 2 }, { ...bounds, height: 32769, width: 2 },
+  { ...bounds, width: 4097, height: 4096 }]) assert.throws(() => planStrokes(['M0 0 1 1'], rect), /范围/);
+assert.throws(() => planStrokes(['M0 0C0 1 2147483647 1 2147483647 0'],
+  { ...bounds, width: 2147483648, height: 2 }), /截图范围/);
+for (const paths of [null, 'M0 0 1 1', [], new Array(2), ['M1 2 5 6', 'INVALID']]) {
   assert.throws(() => planStrokes(paths, bounds));
 }
-assert.equal(planStrokes(Array(40).fill('M1 1 6 6'), bounds).length, 40);
-assert.throws(() => stroke('M0 0 5 5'.padEnd(4097)), /4096/);
-assert.throws(() => planStrokes(Array(5).fill('M0 0 5 5'.padEnd(4096)), bounds), /16384/);
-assert.throws(() => planStrokes(Array(30).fill('M0 0 799 0'), bounds), /20000/);
-assert.throws(() => planStrokes(Array(6).fill('M0 0' + ' 6 0 0 0'.repeat(220)), bounds), /5000/);
-console.log('PASS desktop drawing path syntax, physical pixels, Bézier and ellipse accuracy, pen lifts and batch limits');
+
+// Traverse all commands of one long stroke, including its very last endpoint.
+const path = 'M0 0' + ' 6 0 0 0'.repeat(2200) + ' 0 5';
+const zigzag = stroke(path);
+checkSteps(zigzag);
+assert.equal(zigzag.length, 8802);
+assert.deepEqual(zigzag.at(-1), { x: 0, y: 5 });
+const paths = Array.from({ length: 90 }, (_, i) => 'M0 ' + i + 'L799 ' + i);
+const rows = planStrokes(paths, bounds);
+assert.equal(rows.length, paths.length);
+for (const [i, row] of rows.entries()) {
+  checkSteps(row);
+  assert.deepEqual(row.at(-1), { x: 799, y: i });
+}
+assert.throws(() => planStrokes([...paths, path + ' Q1 2 3'], bounds), /每笔/);
+assert.throws(() => planStrokes([...paths, 'E799 5 2 1'], bounds), /超出/);
+
+// A single segment on an unusually wide but valid capture can exceed 20,000px.
+const wide = { ...bounds, width: 32768, height: 512 };
+const [curve, oval] = planStrokes(['M0 0C0 511 32767 511 32767 0', 'E16000 250 16000 250'], wide);
+assert.deepEqual(curve.at(-1), { x: 32767, y: 0 });
+assert.ok(oval.some(p => p.x === 0 && p.y === 250));
+assert.deepEqual(oval.at(-1), oval[0]);
+console.log('PASS drawing syntax, physical bounds, Bézier and ellipse accuracy, long paths and complete stroke preflight');

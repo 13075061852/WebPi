@@ -374,6 +374,60 @@ function renderReadInput(doc, input, args = {}, onOpenFile) {
   input.append(head);
 }
 
+// Restoring a long conversation should not request or decode every photo.
+// Observe the actual card, including when it is inside a collapsed group.
+const pendingImages = new WeakMap();
+let imageObserver;
+function renderReadImage(card, st, image) {
+  const doc = card.ownerDocument;
+  const { input, out, args } = st;
+  const path = String(args.path || args.file || '图片');
+  const name = path.split(/[\\/]/).pop();
+  const button = makeActionBtn(doc, '', '点击放大');
+  button.className = 'td-read-image';
+  const picture = doc.createElement('img');
+  picture.alt = name;
+  picture.decoding = 'async';
+  const open = () => image.open(picture.src, name);
+  button.addEventListener('click', open);
+  out.textContent = '正在加载图片…';
+  card.classList.add('has-read-image');
+  pendingImages.set(card, async () => {
+    try {
+      const src = await image.load();
+      if (!src || !card.isConnected) throw Error('Missing image');
+      picture.src = src;
+      await picture.decode();
+      if (!card.isConnected) return;
+      const thumb = picture.cloneNode();
+      thumb.className = 'tool-image-thumb';
+      thumb.alt = '';
+      card.querySelector('.tool-file-target > .f-ic')?.replaceWith(thumb);
+      button.append(picture);
+      out.replaceChildren(button);
+      const head = el(doc, 'div', 'td-head');
+      const info = el(doc, 'span', 'td-path', `${picture.naturalWidth} × ${picture.naturalHeight} 像素`);
+      info.title = path;
+      const openBtn = makeActionBtn(doc, '打开', '放大查看图片');
+      openBtn.addEventListener('click', open);
+      head.append(info, openBtn);
+      input.replaceChildren(head);
+    } catch {
+      out.textContent = '图片暂时无法预览，可尝试打开原文件。';
+    }
+  });
+  imageObserver ||= new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      imageObserver.unobserve(target);
+      const load = pendingImages.get(target);
+      pendingImages.delete(target);
+      void load?.();
+    }
+  });
+  imageObserver.observe(card);
+}
+
 function renderSearchInput(doc, input, toolName, args = {}) {
   input.replaceChildren();
   const kv = renderKeyValueArgs(doc, args);
@@ -731,9 +785,10 @@ function renderRichFileToolResult(card, st, { text, details, isError }) {
 
 /**
  * @param {HTMLElement} card
- * @param {ToolOptions & { args?: Record<string, unknown>, text?: string, details?: ToolDetails | null, isError?: boolean }} [options]
+ * @param {ToolOptions & { args?: Record<string, unknown>, text?: string, details?: ToolDetails | null, isError?: boolean,
+ *   readImage?: {load: () => Promise<string>, open: (src: string, name: string) => void} }} [options]
  */
-export function renderToolResult(card, { toolName, args, text = '', details = null, isError = false, onOpenFile } = {}) {
+export function renderToolResult(card, { toolName, args, text = '', details = null, isError = false, onOpenFile, readImage } = {}) {
   const st = stateMap.get(card);
   const out = st?.out || card.querySelector('.tool-out');
   if (!out) return;
@@ -744,6 +799,10 @@ export function renderToolResult(card, { toolName, args, text = '', details = nu
     if (onOpenFile) st.onOpenFile = onOpenFile;
   }
   const effectiveTool = st?.toolName || toolName || '';
+  if (st && effectiveTool === 'read' && !isError && readImage) {
+    renderReadImage(card, st, readImage);
+    return;
+  }
   if (st && (effectiveTool === 'edit' || effectiveTool === 'write')) {
     renderRichFileToolResult(card, st, { text, details, isError });
     return;

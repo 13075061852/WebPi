@@ -28,16 +28,15 @@
   background: currentColor;
   opacity: .43;
 }
-.history-tick[data-edge]::before { width: 62%; }
-.history-tick[data-marked]::before { width: 78%; color: var(--warn); opacity: 1; }
-.history-tick[aria-current]::before { width: 100%; color: var(--txt); opacity: 1; }
+.history-tick[aria-current]::before { color: var(--txt); opacity: 1; }
 .history-tick[data-marked]::after {
   content: ""; position: absolute; width: 4px; height: 4px; border-radius: 50%;
-  background: var(--warn);
+  background: var(--warn); transform: translateX(-3px);
 }
-#historyRail:has(.is-peek) .history-tick[aria-current]:not(.is-peek)::before { width: 65%; opacity: .65; }
-.history-tick:has(+ .is-peek)::before, .is-peek + .history-tick::before { width: 72%; opacity: .72; }
-#historyRail .history-tick.is-peek::before { width: 100%; color: var(--txt); opacity: 1; }
+/* A click dismisses the preview, but the pointer still owns the hover effect. */
+.history-tick:not([aria-current]):has(+ .history-tick:hover)::before,
+.history-tick:hover + .history-tick:not([aria-current])::before { width: 72%; opacity: .72; }
+.history-tick:hover::before { width: 100%; color: var(--txt); opacity: 1; }
 .history-tick:focus-visible { outline: 1px solid var(--txt-faint); outline-offset: -1px; border-radius: 4px; }
 #historyRail[aria-busy] .history-tick { cursor: progress; }
 #historyPreview {

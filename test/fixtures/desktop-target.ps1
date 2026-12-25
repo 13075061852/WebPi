@@ -259,6 +259,11 @@ $forms = @(
     New-TargetWindow 'Project notes' 900 550 0.25
     New-TargetWindow 'Quick note' 420 240 0.93
 )
+# Keep the input field clear of desktop notifications when both fixtures
+# fit side by side. Never suppress notifications or bypass hit testing.
+if ($forms[1].Left -gt $forms[0].Right) {
+    $forms[1].Top = $forms[0].Top + [int](($forms[0].Height - $forms[1].Height) / 2)
+}
 function Publish-State {
     $windows = foreach ($form in $forms) {
         if ($form.IsDisposed) {

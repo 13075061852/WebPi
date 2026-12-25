@@ -60,7 +60,7 @@ try {
         assert.ok(before.focused);
         assert.ok((await call({ action: 'screenshot', hwnd })).clickable);
         const text = '星环 Hello ' + mode + ' ' + round;
-        const result = await measure(mode + 'Batch', () => call({ action: 'batch', hwnd, steps: [
+        const result = await measure(mode + 'Batch', () => call({ action: 'batch', hwnd, observeAfter: true, steps: [
           { action: 'click', x: buttonX + 160, y: buttonY - 46 },
           { action: 'key', key: 'ctrl+a' },
           { action: 'type', text, waitFor: text },

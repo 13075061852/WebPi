@@ -92,6 +92,6 @@ try {
  await window.__haloRestoreView({state:{ready:true,isStreaming:false},messages,turnTimings:{[String(start)]:{start,end:start+125000}}});
  return [...document.querySelectorAll('.process-label')].map(n=>n.textContent);
  })()`);
- if(JSON.stringify(labels)!==JSON.stringify(['用时 2分钟 5秒','约用时 1分钟 15秒','执行过程']))throw Error(JSON.stringify(labels));
+ if(JSON.stringify(labels)!==JSON.stringify(['用时 2分钟 5秒','约用时 1分钟 15秒','查看步骤']))throw Error(JSON.stringify(labels));
  console.log('PASS stored duration, historical estimate and missing timestamps');
 } finally {ws.close();electron.kill();}

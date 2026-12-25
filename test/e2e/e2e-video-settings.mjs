@@ -516,7 +516,7 @@ try {
   assert.equal(await evaluate('document.querySelector(".artifact-video-row").closest(".turn").classList.contains("complete")'), false, 'Video delivery must not wait for finalizeTurn');
   await evaluate('window.__earlyVideo = document.querySelector(".artifact-video .artifact-video-thumbnail"); window.__earlyVideoTime = window.__earlyVideo.currentTime; window.__earlyVideoReloads = 0; window.__earlyVideo.addEventListener("loadstart", () => window.__earlyVideoReloads++)');
   fs.writeFileSync(path.join(dir, 'continue-video-fixture'), 'continue');
-  await until('document.querySelector(".turn-status-text")?.textContent.includes("正在执行 运行")');
+  await until('document.querySelector(".turn-status-text")?.textContent.includes("正在运行命令")');
   assert.equal(await evaluate('document.querySelector(".artifact-video .artifact-video-thumbnail") === window.__earlyVideo && window.__earlyVideo.paused && window.__earlyVideo.currentTime === window.__earlyVideoTime'), true, 'Later tool work must retain the same static thumbnail');
   await screenshot('delivered-while-running');
   await screenshot('delivery-thumbnail-dark');

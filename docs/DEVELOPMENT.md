@@ -23,6 +23,8 @@ Windows x64 开发机可用稳定版 Rust 工具链（MSVC 或 GNU）执行 `npm
 
 - `npm run test:desktop-engine` 编译并检查原生程序、进程退出、超时、取消和回退。
 - `node test/e2e/e2e-desktop-engine.mjs` 在两个临时 Windows 窗口核对可见文字、中英文输入和连续点击。会使用真实键鼠，请在交互桌面空闲时串行运行。
+- `node test/e2e/e2e-desktop-excel.mjs` 需要桌面版 Microsoft Excel 和已构建的观察引擎。新建独立空白工作簿，单次调用按键逐格输入 45 条乘法口诀。仅在第 90 步后截图并只读核对 A1 至 I9、公式状态和剪贴板序号，测试簿关闭时不保存。
+- `node test/e2e/e2e-desktop-paint.mjs` 使用真实 Windows 画图，请先关闭画图并使用默认画笔。测试 24 笔小象和 45 笔加细节的版本，核对实际笔迹并撤销。可追加 `tmp/` 内可信的基线源码目录（需含 `src/main` 和 `src/shared`），同一画布交替对照各三次。记录中的绘制、截图与调用耗时不含模型响应时间。
 - `node test/e2e/e2e-desktop-handoff.mjs` 在临时窗口用独立的 Windows 输入事件测试用户插手。先运行 `npm run test:desktop-engine`，等待交互桌面空闲，串行执行。核对 1.5 秒空闲期、二次介入、回执与焦点字段匹配、绘画断点、失焦等待、轻微移动和 Esc。截图及记录写入 `test/results/`。
 
 启动与聚焦使用单独的等待策略。`open` 和 `focus` 共用单次调用 10 秒的总时限，连续键鼠活动时单次让渡最多等 3.5 秒。还原最小化窗口前只检查输入是否空闲以及用户是否切走。超时不重启应用，返回当前阶段和已知窗口句柄。`node test/verify-desktop-opening.mjs` 验证异常路径，`node test/e2e/e2e-tool-timeline.mjs` 验证状态展示。

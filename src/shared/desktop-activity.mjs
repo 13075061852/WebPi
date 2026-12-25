@@ -11,26 +11,63 @@ const labels = {
 };
 /** @type {Record<string,string>} */
 const apps = { paint: '画图', notepad: '记事本', calculator: '计算器' };
+const maxLabelUnits = 64;
 
 /**
  * @typedef {{ action?:string, app?:string, activity?:string, text?:string, verifyText?:string, selector?:string, waitFor?:string }} Action
- * @param {Action & { steps?:Action[] }} args
- * @param {Action} [step]
+ * @typedef {Action & { steps?:Action[] }} DesktopArgs
  */
-export function desktopActivity(args, step) {
-  const action = step?.action ?? args.action ?? '';
-  const app = args.app ?? '';
-  const activity = step?.activity || args.activity;
-  const label = typeof activity === 'string' && activity.length <= 64 ? activity.trim() : '';
-  const steps = Array.isArray(args.steps) ? args.steps.slice(0, 12) : [];
-  const containsValue = [args, ...steps].some(item =>
-    [item?.text, item?.selector, item?.verifyText, item?.waitFor].some(value =>
-      typeof value === 'string' && value.trim() && label.toLowerCase().includes(value.trim().toLowerCase())));
-  if (label && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029<>@\\/]|[a-z0-9_=-]{20,}|\d{5,}/iu.test(label) &&
-      !containsValue &&
-      !/口令|验证码|密码|密钥|password|token|secret|api[-_ ]?key/i.test(label)) {
+
+// Index private values once for this call, including those in later steps.
+// Match substrings of the short caption instead of rescanning an entire batch
+// for each step. Never cache input across tool calls or streaming updates.
+/** @param {DesktopArgs} args */
+export function prepareDesktopActivity(args) {
+  /** @type {Map<number, Set<string>>} */
+  const values = new Map();
+  /** @param {Action} item */
+  function remember(item) {
+    for (const field of [item?.text, item?.selector, item?.verifyText, item?.waitFor]) {
+      if (typeof field !== 'string') continue;
+      const trimmed = field.trim();
+      // Even after Unicode lowercase expansion, a label cannot contain a longer value.
+      if (!trimmed || trimmed.length > maxLabelUnits * 2) continue;
+      const value = trimmed.toLowerCase();
+      const bucket = values.get(value.length) ?? new Set();
+      bucket.add(value);
+      values.set(value.length, bucket);
+    }
+  }
+  remember(args);
+  if (Array.isArray(args.steps)) for (const step of args.steps) remember(step);
+
+  /** @param {string | undefined} activity */
+  function safeLabel(activity) {
+    const label = typeof activity === 'string' && activity.length <= maxLabelUnits ? activity.trim() : '';
+    if (!label || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029<>@\\/]|[a-z0-9_=-]{20,}|\d{5,}/iu.test(label) ||
+        /口令|验证码|密码|密钥|password|token|secret|api[-_ ]?key/i.test(label)) return '';
+    const folded = label.toLowerCase();
+    for (const [length, bucket] of values) {
+      for (let i = 0; i + length <= folded.length; i++) {
+        if (bucket.has(folded.slice(i, i + length))) return '';
+      }
+    }
     return Array.from(label).slice(0, 32).join('');
   }
-  if (action === 'open' && Object.hasOwn(apps, app)) return '打开' + apps[app];
-  return Object.hasOwn(labels, action) ? labels[action] : '操作当前窗口';
+  const common = safeLabel(args.activity);
+  /** @param {Action} [step] */
+  function labelFor(step) {
+    const label = step?.activity ? safeLabel(step.activity) : common;
+    if (label) return label;
+    const action = step?.action ?? args.action ?? '';
+    const app = args.app ?? '';
+    if (action === 'open' && Object.hasOwn(apps, app)) return '打开' + apps[app];
+    return Object.hasOwn(labels, action) ? labels[action] : '操作当前窗口';
+  }
+  return labelFor;
+}
+
+/** @param {DesktopArgs} args @param {Action} [step] */
+export function desktopActivity(args, step) {
+  return prepareDesktopActivity(args)(step);
 }

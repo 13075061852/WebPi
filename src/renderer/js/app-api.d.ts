@@ -41,7 +41,9 @@ interface AppApi extends PackageActions {
   historyPage(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyPage']>>;
   historyIndex(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyIndex']>>;
   historyImages(sessionId: string, before: number): PanelReply<ReturnType<AppBridge['historyImages']>>;
-  historyImage(sessionId: string, ref: { message: number; part: number; inline?: number }): PanelReply<string>;
+  historyImage(sessionId: string, ref: { message: number; part: number } & (
+    { inline?: number; toolCallId?: never } | { toolCallId: string; inline?: never }
+  )): PanelReply<string>;
   modelQuota(provider: string, force?: boolean): PanelReply<Awaited<ReturnType<AppBridge['modelQuota']>>>;
   refreshModels(options: { force: boolean; providers?: string[] }): PanelReply<{
     models?: (PanelModel | { error: string })[]; addedIds?: string[]; refreshedProviders?: string[];

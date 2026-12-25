@@ -115,6 +115,37 @@ const rect = { x: 0, y: 0, width: 200, height: 120 };
   desktop.revoke();
 }
 
+// Tab already reached Excel before the focus-settling wait was interrupted.
+// Movement alone can resume on the same grid, but never by resending Tab.
+for (const scenario of ['move', 'edit', 'lost-grid']) {
+  const { handoff, move, change, recover, controller, statuses } = fixture();
+  const events = [];
+  const grid = 21;
+  let focus = grid;
+  const result = await runSequence({
+    args: { steps: [{ action: 'key', key: 'tab' }, { action: 'type', text: '二三得六' }] },
+    frame: { rect, focus }, hwnd: win.hwnd, signal: controller.signal, handoff, recover,
+    validate() {}, focus: () => focus, isGrid: child => child === grid,
+    pointer: { checkpoint: () => ({ x: 0, y: 0 }), clear() {} },
+    input: async ({ args, onCommit }) => {
+      events.push(args.key ?? args.text);
+      onCommit();
+      handoff.sent();
+      if (args.key === 'tab') {
+        if (scenario === 'edit') change({});
+        else move(50);
+        if (scenario === 'lost-grid') focus++;
+      }
+    },
+  });
+  const resumed = scenario === 'move';
+  assert.ok(statuses.includes('review'), scenario);
+  assert.equal(result.performed, resumed, scenario);
+  assert.equal(result.completed, resumed ? 2 : 1, scenario);
+  assert.deepEqual(events, resumed ? ['tab', '二三得六'] : ['tab'], scenario);
+  if (!resumed) assert.ok(result.needsReview, scenario);
+}
+
 // A completed prefix, a partial send and an unchanged receipt are separate
 // cases. Simulate a held click, unverified field change and user receipt.
 for (const scenario of ['sent','stale','skip','other-field','partial']) {

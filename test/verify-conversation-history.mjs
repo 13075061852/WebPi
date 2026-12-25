@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { SessionManager, createReadTool } from '@earendil-works/pi-coding-agent';
 import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage } from '../src/main/conversation-history.mjs';
 
 const manager = SessionManager.inMemory('/isolated-history');
@@ -36,6 +36,18 @@ try {
   const reopened = SessionManager.open(file);
   assert.deepEqual(conversationHistory({ sessionManager: reopened, messages: reopened.buildSessionContext().messages }),
     [old, reply, kept, live], 'Reopening a compacted session from disk preserves the full visible history');
+
+  const photo = path.join(directory, 'photo.png');
+  const png = fs.readFileSync(new URL('../assets/model-icons/typesafe.png', import.meta.url));
+  fs.writeFileSync(photo, png);
+  const read = await createReadTool(directory).execute('read-1', { path: photo });
+  fs.unlinkSync(photo);
+  assert.equal(read.content[1].type, 'image');
+  const result = { role:'toolResult', toolName:'read', toolCallId:'read-1', isError:false, content:read.content, timestamp:5 };
+  reopened.appendMessage(result);
+  const saved = conversationHistory({ sessionManager: SessionManager.open(file) });
+  assert.equal(historyImage(saved, { message:4, part:1, toolCallId:'read-1' }), 'data:image/png;base64,' + png.toString('base64'),
+    'The saved read snapshot must survive removal of the source file and reopening the conversation');
 } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 
 manager.branch(keptId);
@@ -89,6 +101,19 @@ assert.equal(historyImage(gallery, {message:2,part:2,inline:1}),'data:image/png;
 for (const ref of [{message:2,part:2,inline:2},{message:1,part:0},{message:2,part:0,inline:0}]) {
   assert.throws(()=>historyImage(gallery, ref), /图片已不可用/);
 }
+const readImage = { role:'toolResult', toolName:'read', toolCallId:'photo', isError:false, content:[image] };
+const withPhoto = [...gallery, readImage];
+const photoRef = { message:4, part:0, toolCallId:'photo' };
+assert.deepEqual(earlierImages(withPhoto, 5), earlierImages(gallery, 4), 'Keep read results out of the chat gallery');
+for (const overrides of [
+  {toolCallId:undefined}, {toolCallId:'wrong'}, {inline:0}, {message:0}, {message:2,part:2,inline:0},
+  {part:1}, {part:-1}, {part:'0'}, {message:'4'}, {message:5}, {message:NaN},
+]) assert.throws(()=>historyImage(withPhoto, {...photoRef, ...overrides}), /图片已不可用/);
+for (const overrides of [
+  {toolName:'desktop_control'}, {toolName:'write'}, {isError:true}, {content:[{...image, type:'text'}]},
+  {content:[{...image, mimeType:'image/svg+xml'}]}, {content:[{...image, mimeType:'text/html'}]}, {content:[{...image, data:''}]},
+]) assert.throws(()=>historyImage([...gallery, {...readImage, ...overrides}], photoRef), /图片已不可用/);
+console.log('PASS SDK image reads survive source cleanup, restricted to the requested read result and part');
 console.log('PASS paginated transcript, live appends, large turns, no dropped tool pairs or missing messages');
 
 const turns = [

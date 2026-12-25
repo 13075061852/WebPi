@@ -329,16 +329,25 @@ const groupedErrors = await evalJS(`(() => {
   const d = window.__haloDispatch;
   const em = '429: {"code":"1113","message":"余额不足或无可用资源包,请充值。"}';
   for (let i = 0; i < 2; i++) d({type:'message_end',message:{role:'assistant',content:[],provider:'zai-coding-cn',model:'glm-5.3-flash',stopReason:'error',errorMessage:em}});
-  const card = [...document.querySelectorAll('.error-card')].find(n => n.dataset.errorCount === '3');
-  if (!card) return false;
-  card.querySelector('.ec-details').open = true;
+  const card = document.querySelector('.error-card');
+  if (!card || card.open || card.querySelector('.ec-details').checkVisibility() ||
+      !card.parentElement.querySelector('.turn-status-text').textContent.includes('自动重试中…')) return false;
+  card.querySelector('summary').click();
   d({type:'message_end',message:{role:'assistant',content:[],provider:'zai-coding-cn',model:'glm-5.3-flash',stopReason:'error',errorMessage:em}});
   d({type:'message_end',message:{role:'assistant',content:[],provider:'zai-coding-cn',model:'glm-5.3-flash',stopReason:'error',errorMessage:'fetch failed'}});
   d({type:'message_end',message:{role:'assistant',content:[],provider:'zai-coding-cn',model:'different-model',stopReason:'error',errorMessage:em}});
   d({type:'auto_retry_end',success:false,finalError:em});
-  return card.querySelector('.ec-count').textContent === '×5' && !card.querySelector('.ec-count').hidden && card.querySelector('.ec-details').open && card.parentElement.querySelectorAll(':scope > .error-card').length === 3;
+  const cards = [...card.parentElement.querySelectorAll(':scope > .error-card')];
+  return cards.length === 3 && cards[0] === card && card.open && card.querySelector('.ec-raw').textContent === em &&
+    cards.every(n => !n.querySelector('.ec-count') && n.querySelector('summary').offsetHeight <= 30) &&
+    cards[1].querySelector('summary').textContent.includes('网络连接异常') &&
+    cards[2].querySelector('.ec-meta').textContent.includes('different-model');
 })()`);
-if (!groupedErrors) { electron.kill(); throw new Error('Repeated errors must show a count while preserving distinct errors and expanded details'); }
+if (!groupedErrors) { electron.kill(); throw new Error('Repeated errors must merge without counts and preserve distinct errors and open details'); }
+await evalJS(`document.querySelector('.error-card[open] .ec-model').click()`);
+if (!await evalJS(`!document.querySelector('#modelModal').hidden`)) { electron.kill(); throw new Error('Quota details must still open the model picker'); }
+await evalJS(`document.querySelector('#modelModal [data-close]').click()`);
+await sleep(350);
 await screenshot("test/shot-error.png");
 
 // ---- zoom clamp sanity（nebula.js 已于 4c0d779 移除，画布不再存在于 UI 中，跳过） ----

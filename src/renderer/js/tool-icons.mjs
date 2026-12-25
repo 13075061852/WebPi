@@ -3,7 +3,7 @@ const shapes = {
   read: '<path d="M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 17h6"/>',
   write: '<path d="M5 3h9l5 5v5 M5 3v18h7 M14 3v6h5 M17 15v6 M14 18h6"/>',
   edit: '<path d="m4 16 11-11 4 4L8 20H4z M13 7l4 4 M14 20h6"/>',
-  terminal: '<path d="m5 6 6 6-6 6 M13 18h6"/>',
+  terminal: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 9 3 3-3 3 M13 15h4"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 5 5 M7 10h6"/>',
   find: '<path d="M13 20H3V5h7l2 3h9v5"/><circle cx="16" cy="16" r="3"/><path d="m18 18 3 3"/>',
   folder: '<path d="M3 5h7l2 3h9v12H3z M7 12h10 M7 16h7"/>',

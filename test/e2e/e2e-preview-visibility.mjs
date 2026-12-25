@@ -76,6 +76,12 @@ for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { o
 child.on('exit', code => { exitCode = code; });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pending = new Map(), exceptions = [], passed = [];
+let pageLoads = 0;
+async function reloadPage() {
+  const previous = pageLoads;
+  await command('Page.reload');
+  await until(() => pageLoads > previous, 'new renderer loaded');
+}
 async function until(check, label, timeout = 18000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -129,6 +135,7 @@ try {
   ws.addEventListener('message', event => {
     const response = JSON.parse(event.data), item = pending.get(response.id);
     if (item) { clearTimeout(item.timer); pending.delete(response.id); item.resolve(response); }
+    if (response.method === 'Page.loadEventFired') pageLoads++;
     if (response.method === 'Runtime.exceptionThrown') exceptions.push(response.params.exceptionDetails);
   });
   await command('Runtime.enable'); await command('Page.enable');
@@ -176,7 +183,8 @@ try {
   assert.equal(await evaluate('document.querySelector("#pvName").textContent'), '未选择文件');
   assert.equal(await evaluate('document.querySelectorAll("#pvBody iframe,#pvBody webview").length'), 0);
 
-  await switchProject(workspace); await assertVisibility(true, 'Returning to project starts collapsed');
+  await switchProject(workspace); await assertVisibility(false, 'Returning to this draft restores its open preview');
+  await until(() => evaluate('document.querySelector("#pvName").textContent==="artifact.html" && !!document.querySelector("#pvBody iframe")'), 'restored HTML preview');
   await treeFile('slow.md');
   await until(() => calls('halo:read-file').some(call => String(call.args[0]).endsWith('slow.md')), 'delayed preview request began');
   await switchProject(otherProject); await assertVisibility(true, 'Project switch closes pending preview');
@@ -197,7 +205,9 @@ try {
   await until(() => evaluate('document.querySelector("#pvBody webview")?.getTitle()==="Local website fixture"'), 'typed loopback website loaded');
   assert.equal(await evaluate('document.querySelector("#previewAddressForm").hidden'), true);
   await click('#btnBrowser');
-  assert.equal(await evaluate('document.activeElement.getAttribute("aria-label")'), '网站地址');
+  await until(() => evaluate('!document.querySelector("#pvBody webview")'), 'browser toggle exits preview');
+  await click('#btnBrowser');
+  await until(() => evaluate('document.querySelector("#pvBody webview")?.getTitle()==="Local website fixture"'), 'browser toggle restores website');
   await evaluate(`const toolbarAddress=document.querySelector('.website-toolbar input');toolbarAddress.value=${JSON.stringify(websiteURL.replace('http://', '') + 'next')};toolbarAddress.dispatchEvent(new Event('input'));document.querySelector('.website-toolbar').requestSubmit()`);
   await until(() => evaluate(`document.querySelector('#pvBody webview')?.getURL()===${JSON.stringify(websiteURL + 'next')}`), 'browser toolbar navigates typed address');
   const browserShot = await command('Page.captureScreenshot', { format: 'png' });
@@ -227,17 +237,19 @@ try {
   const narrowShot = await command('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync(path.join(fixture,'narrow-artifact-expanded.png'),Buffer.from(narrowShot.data,'base64'));
 
-  // Reload starts a fresh renderer even if the previous preview was expanded.
+  // A reload restores the current draft's preview, independently of the next session.
   await evaluate('window.__previousPreviewDocument = true');
-  await command('Page.reload');
+  await reloadPage();
   await until(() => evaluate('!window.__previousPreviewDocument && !!window.__haloDispatch && window.halo.startupState().then(r=>r.data.ready)'), 'reload startup');
-  await assertVisibility(true, 'Reload does not restore an empty expanded preview');
+  await assertVisibility(false, 'Reload restores the expanded preview');
+  await until(() => evaluate('document.querySelector("#pvBody iframe")?.contentDocument?.querySelector(".docx-wrapper article")?.textContent.includes("Narrow window Word artifact")'), 'restored Word preview');
   // Persisted model errors must survive the real snapshot -> reload -> playback path.
   const failedFile = path.join(agent,'sessions','failed-history.jsonl');
-  const savedErrors = ['403 subscription unavailable','402 credits exhausted'];
+  const savedErrors = ['403 subscription unavailable','402 credits exhausted\n<em>details</em>\n' + 'x'.repeat(2000), 'fetch failed: ECONNRESET'];
+  const prompts = ['检查项目文件', '继续整理检查结果', '生成项目报告'];
   const failedMessages = savedErrors.flatMap((error,index)=>[
-    {role:'user',content:[{type:'text',text:`Failed request ${index}`}],timestamp:1000+index*2000},
-    {role:'assistant',content:[],provider:'fixture',model:'a',stopReason:'error',errorMessage:error,timestamp:2000+index*2000},
+    {role:'user',content:[{type:'text',text:prompts[index]}],timestamp:1000+index*2000},
+    {role:'assistant',content:[],provider:'openai-codex',model:index === 1 ? 'model-'.repeat(32) : 'gpt-6.3-astra',stopReason:'error',errorMessage:error,timestamp:2000+index*2000},
   ]);
   fs.mkdirSync(path.dirname(failedFile),{recursive:true});
   fs.writeFileSync(failedFile,JSON.stringify({cwd:workspace,id:'failed-history',messages:failedMessages,model:{provider:'fixture',id:'a',name:'a',contextWindow:10000}}));
@@ -245,18 +257,51 @@ try {
   assert.equal(opening.ok,true);
   for (let reload=0;reload<2;reload++) {
     await evaluate('window.__errorReloadMarker=true');
-    await command('Page.reload');
-    await until(() => evaluate('!window.__errorReloadMarker && document.querySelectorAll(".error-card").length===2 && !document.querySelector("#messages").classList.contains("restoring")'), 'restore saved failures');
+    await reloadPage();
+    await until(() => evaluate(`!window.__errorReloadMarker && document.querySelectorAll(".error-card").length===${savedErrors.length} && !document.querySelector("#messages").classList.contains("restoring")`), 'restore saved failures');
     assert.deepEqual(await evaluate('[...document.querySelectorAll(".ec-raw")].map(node=>node.textContent)'),savedErrors);
     assert.equal(await evaluate('document.querySelectorAll(".process-group>summary").length'),0,'Failed requests with no process must not gain empty disclosures');
     assert.equal(await evaluate('[...document.querySelectorAll(".error-card")].every(card=>card.parentElement.querySelector(".process-group").compareDocumentPosition(card)&Node.DOCUMENT_POSITION_FOLLOWING)'),true,'Restored errors remain below timing/cost');
+    assert.equal(await evaluate('[...document.querySelectorAll(".error-card")].every(card=>!card.open && !card.querySelector(".ec-raw").checkVisibility())'),true,'Restored errors start collapsed');
+    await click('.error-card > summary');
+    assert.equal(await evaluate('document.querySelector(".error-card .ec-raw").checkVisibility()'),true);
   }
   const savedSnapshot=await evaluate('window.halo.snapshotView().then(reply=>reply.data.messages)');
   assert.deepEqual(savedSnapshot.filter(message=>message.role==='assistant').map(message=>message.errorMessage),savedErrors);
   assert.ok(savedSnapshot.filter(message=>message.role==='assistant').every(message=>message.stopReason==='error'));
   passed.push('Saved model errors survive repeated reload without duplicates or empty process controls');
-  assert.deepEqual(exceptions, [], 'No renderer exceptions');
+  await click('.error-card > summary');
   fs.mkdirSync('test/results/preview-visibility', { recursive: true });
+  for (const [width,height,theme] of [[1120,768,'light'],[520,580,'dark']]) {
+    await command('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+    await evaluate(`document.documentElement.dataset.theme='${theme}'`);
+    await sleep(450);
+    const lines = await evaluate(`[...document.querySelectorAll('.error-card')].map(card=>{
+      const head=card.querySelector('summary');
+      return card.offsetHeight===head.offsetHeight && card.offsetHeight<=30 && head.scrollWidth<=head.clientWidth+1 &&
+        head.getBoundingClientRect().right<=innerWidth && !head.textContent.includes('openai-codex');
+    })`);
+    assert.deepEqual(lines,[true,true,true], 'Each failure fits on one line');
+    const shot = await command('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync('test/results/preview-visibility/errors-'+theme+'.png', Buffer.from(shot.data, 'base64'));
+    await evaluate(`[...document.querySelectorAll('.error-card > summary')].at(-1).click()`);
+    await sleep(280);
+    assert.equal(await evaluate('document.querySelector(".error-card[open] .ec-meta").innerText'),'openai-codex · gpt-6.3-astra');
+    const expanded = await command('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync('test/results/preview-visibility/error-details-'+theme+'.png', Buffer.from(expanded.data, 'base64'));
+    await click('.error-card[open] > summary');
+  }
+  assert.equal(await evaluate(`(()=>{
+    const card=document.querySelectorAll('.error-card')[1];
+    card.querySelector('summary').click();
+    const raw=card.querySelector('.ec-raw');
+    raw.scrollTop=raw.scrollHeight;
+    return !raw.children.length && raw.scrollTop>0 && [card,raw,document.querySelector('#messages')].every(el=>el.scrollWidth<=el.clientWidth+1);
+  })()`),true,'Long raw diagnostics stay plain text and scroll vertically');
+  await click('.error-card[open] > summary');
+  await command('Emulation.clearDeviceMetricsOverride');
+  passed.push('Compact errors, metadata disclosure and long diagnostics at desktop and narrow sizes');
+  assert.deepEqual(exceptions, [], 'No renderer exceptions');
   const screenshot = await command('Page.captureScreenshot', { format: 'png' });
   fs.writeFileSync('test/results/preview-visibility/default-collapsed.png', Buffer.from(screenshot.data, 'base64'));
   fs.writeFileSync('test/results/preview-visibility/report.json', JSON.stringify({ fixture, passed }, null, 2));

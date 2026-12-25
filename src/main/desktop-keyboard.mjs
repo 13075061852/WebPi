@@ -11,31 +11,44 @@ const EXTENDED = 1, UP = 2, UNICODE = 4, INPUT_SIZE = 40;
 const packetUnits = 24;
 const segments = new Intl.Segmenter('und', { granularity: 'grapheme' });
 
-export function validateBatchInput(args, limit = 500) {
+export function validateBatchInput(args) {
   if (args?.action === 'key') {
     if (!batchKeys.includes(args.key)) throw Error('不支持该批量快捷键');
     return;
   }
   if (args?.action !== 'type' || typeof args.text !== 'string' || !args.text.length ||
-      args.text.length > limit || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(args.text)) {
-    throw Error('键盘输入须为 1–' + limit + ' 个 UTF-16 代码单元的单行文本，不支持控制字符或无效字符');
+      /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(args.text)) {
+    throw Error('键盘输入须为非空单行文本，不支持控制字符或无效字符。换行或制表请单独发送 Enter 或 Tab');
   }
-  for (const { segment } of segments.segment(args.text)) {
-    if (segment.length > packetUnits) throw Error('组合字符过长，请用窗口定向输入');
-  }
+  if (args.inputMode !== undefined && args.inputMode !== 'keyboard') throw Error('批量输入仅支持键盘模式');
 }
 
 export function createFocusReader(user) {
   const foreground = user.func('uintptr_t GetForegroundWindow()');
   const threadInfo = user.func('int GetGUIThreadInfo(uint, void*)');
   const ancestor = user.func('uintptr_t GetAncestor(uintptr_t, uint)');
+  const className = user.func('int GetClassNameW(uintptr_t, void*, int)');
+  const findChild = user.func('uintptr_t FindWindowExW(uintptr_t, uintptr_t, str16, uintptr_t)');
+  const name = Buffer.alloc(64);
+  const classOf = handle => name.toString('utf16le', 0, className(handle, name, name.length / 2) * 2);
   // Win64 GUITHREADINFO: cbSize, flags, six HWNDs, RECT.
   const info = Buffer.alloc(72);
   info.writeUInt32LE(info.length);
   function focus(hwnd) {
     if (foreground() !== hwnd || !threadInfo(0, info) || Number(info.readBigUInt64LE(8)) !== hwnd) return 0;
     const child = Number(info.readBigUInt64LE(16));
-    return child && ancestor(child, 2 /* GA_ROOT */) === hwnd && foreground() === hwnd ? child : 0;
+    if (!child || ancestor(child, 2 /* GA_ROOT */) !== hwnd) return 0;
+    // Excel moves focus between its grid and its in-cell editor even while
+    // handling a single input packet. Bind only to a unique sibling grid
+    // in this workbook. Ribbon controls and other sheets keep their own IDs.
+    if (classOf(child) === 'EXCEL6' && classOf(hwnd) === 'XLMAIN') {
+      const parent = ancestor(child, 1 /* GA_PARENT */);
+      const grid = parent && findChild(parent, 0, 'EXCEL7', 0);
+      if (grid && !findChild(parent, grid, 'EXCEL7', 0) && ancestor(grid, 2) === hwnd) {
+        return foreground() === hwnd ? grid : 0;
+      }
+    }
+    return foreground() === hwnd ? child : 0;
   }
   return focus;
 }
@@ -46,8 +59,19 @@ function windowsKeyboard() {
   return { focus: createFocusReader(user), send: buffer => send(buffer.length / INPUT_SIZE, buffer, INPUT_SIZE) };
 }
 
-// Each packet is balanced. Never split a surrogate pair or a joined emoji
-// across the focus checks between consecutive packets.
+// Keep normal graphemes intact. Exceptional long clusters still stream in
+// bounded packets at code point boundaries so cancellation stays responsive.
+function* textParts(text) {
+  if (text.length <= packetUnits) {
+    yield text;
+    return;
+  }
+  for (const { segment } of segments.segment(text)) {
+    if (segment.length <= packetUnits) yield segment;
+    else yield* segment;
+  }
+}
+
 function* packets(args) {
   if (args.action === 'key') {
     const down = (chords[args.key] ?? singleKeys[args.key]).map(vk => [vk, 0, (vk >= 37 && vk <= 40) || vk === 46 ? EXTENDED : 0]);
@@ -55,7 +79,7 @@ function* packets(args) {
     return;
   }
   let packet = [];
-  for (const { segment } of segments.segment(args.text)) {
+  for (const segment of textParts(args.text)) {
     if (packet.length && packet.length / 2 + segment.length > packetUnits) {
       yield packet;
       packet = [];
@@ -101,7 +125,7 @@ function releasePartial(io, events, sent) {
 export function createDesktopKeyboard(io = windowsKeyboard()) {
   return async function input({ args, hwnd, signal, validate, handoff = undefined, onCommit = undefined, single = false }) {
     if (!(single && args.action === 'key' && Object.hasOwn(singleKeys, args.key))) {
-      validateBatchInput(args, args.inputMode === 'keyboard' ? 4000 : 500);
+      validateBatchInput(args);
     }
     if (signal.aborted) throw Error('键盘输入已停止');
     const initial = io.focus(hwnd);

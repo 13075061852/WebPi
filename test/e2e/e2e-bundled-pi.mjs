@@ -201,7 +201,7 @@ try {
       steps: [
         { action: 'click', x: buttonX + 160, y: buttonY - 46 },
         { action: 'key', key: 'ctrl+a' },
-        { action: 'type', text: batchText },
+        ...Array.from(batchText, text => ({ action: 'type', inputMode: 'keyboard', text })),
         { action: 'click', activity: '确认图画说明', x: buttonX, y: buttonY },
       ] };
   }
@@ -261,6 +261,9 @@ try {
       const properties = desktop.parameters.properties;
       assert.equal(properties.activity?.type, 'string');
       assert.equal(properties.steps.items.properties.activity?.type, 'string');
+      assert.equal(properties.steps.maxItems, undefined);
+      assert.equal(properties.steps.items.properties.text.maxLength, undefined);
+      assert.equal(properties.strokes.maxItems, undefined);
       assert.ok(windows.some(win => win.hwnd === hwnd));
       assert.ok(JSON.stringify(toolResults.find(m => m.tool_call_id === 'tool-3')?.content || '').includes('NoteInput'));
       assert.ok(sawBorder, 'Pi desktop tool must mark its target until the agent settles');
@@ -294,6 +297,7 @@ try {
       assert.ok(summary.action === 'batch' && summary.performed && summary.completed === batch.steps.length,
         summary.stoppedReason || 'Real SDK must complete every batch step');
       assert.ok(summary.observed && summary.clickable, 'Expected a usable post-batch observation');
+      assert.ok(summary.completed > 12);
       assert.deepEqual(summary.region, batch.region);
       await until(() => {
         const win = fixture.state()[0];

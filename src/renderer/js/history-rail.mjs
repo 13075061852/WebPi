@@ -27,7 +27,6 @@ export function initHistoryRail(state, toast) {
 
   function dismiss() {
     clearTimeout(timer);
-    tick(peek)?.classList.remove('is-peek');
     card.hidden = true;
     peek = -1;
   }
@@ -120,9 +119,7 @@ export function initHistoryRail(state, toast) {
       const marked = marks.has(key(i));
       button.dataset.turn = String(i + 1);
       button.tabIndex = i === (peek >= 0 ? peek : active) ? 0 : -1;
-      button.toggleAttribute('data-edge', (i === 0 || i === last) && capacity <= last);
       button.toggleAttribute('data-marked', marked);
-      button.classList.toggle('is-peek', i === peek);
       if (i === active) button.setAttribute('aria-current', 'step');
       else button.removeAttribute('aria-current');
       button.setAttribute('aria-label', '第 ' + (i + 1) + ' 轮' + (marked ? '，已添加书签' : ''));
@@ -135,7 +132,7 @@ export function initHistoryRail(state, toast) {
     const current = visibleTurn();
     if (!force && current === active) return;
     active = current;
-    start = active - Math.floor((capacity - 2) / 2);
+    if (!tick(active)?.matches(':hover')) start = active - Math.floor((capacity - 2) / 2);
     draw();
   }
 
@@ -178,9 +175,12 @@ export function initHistoryRail(state, toast) {
     card.style.top = clamp(center - card.offsetHeight / 2, top + 4, top + height - card.offsetHeight - 4) + 'px';
   }
 
-  async function visit(i) {
+  async function visit(i, pointerTick = null) {
     if (state.switchingSession || !turns[i]) return;
     const ticket = ++request, row = turns[i];
+    // Loading a history page can redraw the virtualized rail. Keep a clicked
+    // interior turn in its original slot until the pointer leaves it.
+    const clickedStart = start;
     const wanted = () => ticket === request && !state.switchingSession && session === state.state?.sessionId;
     dismiss();
     if (!row.node) {
@@ -198,7 +198,8 @@ export function initHistoryRail(state, toast) {
     const top = node.getBoundingClientRect().top - messages.getBoundingClientRect().top + messages.scrollTop - 16;
     messages.scrollTo({ top, behavior: 'instant' });
     active = i;
-    start = i - Math.floor((capacity - 2) / 2);
+    start = i > 0 && i < turns.length - 1 && pointerTick?.matches(':hover')
+      ? clickedStart : i - Math.floor((capacity - 2) / 2);
     draw();
     tick(i)?.focus({preventScroll:true});
   }
@@ -209,7 +210,7 @@ export function initHistoryRail(state, toast) {
   });
   rail.addEventListener('click', event => {
     const button = event.target instanceof Element && event.target.closest('.history-tick');
-    if (button) void visit(indexOf(button));
+    if (button) void visit(indexOf(button), button);
   });
   rail.addEventListener('wheel', event => {
     if (capacity >= turns.length || !event.deltaY) return;

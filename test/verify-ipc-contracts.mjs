@@ -60,6 +60,11 @@ assert.throws(() => api.historyIndex(' ', 0), /请求参数/);
 for (const before of [-1, 1.5, NaN, undefined, '1']) assert.throws(() => api.historyIndex(id, before), /请求参数/);
 assert.throws(() => api.historyImage(id,{message:-1,part:0}), /请求参数/);
 assert.throws(() => api.historyImage(id,{message:0,part:0,inline:-1}), /请求参数/);
+const readRef = {message:0,part:2,toolCallId:'photo'};
+api.historyImage(id,readRef);
+assert.equal(calls.get('halo:history-image')[0].ref.toolCallId,'photo');
+for (const toolCallId of [42,'',' ','a\0b',null]) assert.throws(() => api.historyImage(id,{...readRef,toolCallId}), /请求参数/);
+assert.throws(() => api.historyImage(id,{...readRef,inline:0}), /请求参数/);
 assert.throws(() => api.ptyResize({id,cols:Infinity,rows:24}), /请求参数/);
 assert.throws(() => api.prompt('next',{images:[{...image,data:42}]},id), /请求参数/);
 assert.throws(() => api.saveEditableFile({...saved,revision:''}), /请求参数/);
@@ -91,6 +96,16 @@ try {
     const original = bridge.session.sessionId;
     assert.deepEqual(bridge.historyIndex(original, 0), []);
     assert.throws(() => bridge.historyIndex(original, 1), /历史记录已变化/);
+    const photo = {role:'toolResult',toolName:'read',toolCallId:'photo',isError:false,
+      content:[{type:'omitted'}, {type:'text',text:'Read image file [image/png]'}, {...image,data:'AAA'.repeat(100000)}]};
+    bridge.session.messages.push(photo);
+    const page = bridge.historyPage(original);
+    assert.deepEqual(page.messages[0].content, [photo.content[1], {type:'image',part:2,mimeType:'image/png'}]);
+    assert.ok(JSON.stringify(page).length<1000, 'History pages should only carry references for read snapshots');
+    assert.equal(bridge.historyImage(original, readRef), 'data:image/png;base64,' + photo.content[2].data);
+    assert.throws(() => bridge.historyImage('other-session', readRef), /会话已切换/);
+    assert.throws(() => bridge.historyImage(original, {...readRef,part:1}), /图片已不可用/);
+    bridge.session.messages.pop();
     let release;
     bridge.startingPromise = new Promise(resolve => {release=resolve;});
     const pending = bridge.prompt('must never reach the new session', {}, original);

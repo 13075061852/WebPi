@@ -1,6 +1,33 @@
 import assert from 'node:assert/strict';
 import { createStatusLayer, renderStatus, statusStyle } from '../src/main/desktop-status.mjs';
 import { createInputReader } from '../src/main/desktop-window.mjs';
+import { desktopActivity, prepareDesktopActivity } from '../src/shared/desktop-activity.mjs';
+
+// A value from the last step must never appear in any earlier public caption.
+for (const field of ['text', 'selector', 'verifyText', 'waitFor']) {
+  const steps = Array.from({ length: 90 }, () => ({ action: 'type' }));
+  const args = { action: 'batch', activity: '填写 LiMing 的信息', steps };
+  assert.equal(desktopActivity(args), args.activity);
+  steps.at(-1)[field] = '  liming ';
+  steps[0].activity = '核对 LIMING';
+  const labelFor = prepareDesktopActivity(args);
+  assert.equal(desktopActivity(args), '连续操作', 'renderer must not cache an earlier partial batch');
+  assert.equal(labelFor(), '连续操作');
+  assert.equal(labelFor(steps[0]), '输入文字');
+  assert.equal(labelFor(steps.at(-1)), '输入文字');
+  assert.equal(labelFor({ action: 'key', activity: '前往下一格' }), '前往下一格');
+}
+{
+  let reads = 0;
+  const steps = Array.from({ length: 1000 }, (_, i) => ({
+    action: 'type', activity: '输入第 ' + i + ' 项',
+    get text() { reads++; return '私有值' + i; },
+  }));
+  const labelFor = prepareDesktopActivity({ action: 'batch', steps });
+  for (const step of steps) assert.equal(labelFor(step), step.activity);
+  assert.equal(reads, steps.length, 'index each private value once for the entire batch');
+}
+console.log('PASS full-batch caption redaction, renderer refresh and one-pass indexing');
 
 // Use real text measurement and rasterization, but never load user32, create
 // an actual popup, or change focus while running the offline regression.
@@ -122,6 +149,10 @@ assert.ok(!state.visible, 'tracking refresh cannot reintroduce the caption durin
 restore();
 assert.ok(state.visible && !state.image.equals(first));
 assert.deepEqual([state.paints, state.flushes], [2, 1]);
+show({ ...phase, index: 1000, total: 1001 });
+const thousand = state.image;
+show({ ...phase, index: 1001, total: 1001 });
+assert.ok(!state.image.equals(thousand), 'Long sequences must still display progress');
 
 const short = { ...frame, width: 420, height: 240 };
 show({ label: '核对细节并给大象上色'.repeat(10), index: 12, total: 12 }, short, 1, true);

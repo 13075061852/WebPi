@@ -19,7 +19,7 @@ import { OutputRate } from '../shared/output-rate.mjs';
 import { refreshBillingFx } from './billing-fx.mjs';
 import { forgetConversation, renameConversation } from './conversation-meta.mjs';
 import { ConversationIndex } from './conversation-index.mjs';
-import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage } from './conversation-history.mjs';
+import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage, isReadImagePart } from './conversation-history.mjs';
 import { imageTool, resolveImageCredential } from "./image-generation.mjs";
 import { videoTool } from "./video-generation.mjs";
 import { videoSubtitlesTool } from "./video-subtitles.mjs";
@@ -2000,9 +2000,12 @@ async _doStart() {
       content: typeof m.content === "string"
         ? [{ type: "text", text: m.content }]
         : Array.isArray(m.content)
-          ? m.content.map((c) => {
+          ? m.content.map((c, part) => {
               if (!c) return null;
               if (c.type === "text") return { type: "text", text: c.text };
+              // Preserve the original part offset even when other content is
+              // filtered out. The renderer requests bytes only on expansion.
+              if (isReadImagePart(m, c)) return { type: "image", part, mimeType: c.mimeType };
               if (c.type === "image") return m.role === "user" && c.data && c.mimeType ? { type: "image", data: c.data, mimeType: c.mimeType } : null;
               if (c.type === "thinking") return { type: "thinking", thinking: c.thinking || "" };
               if (c.type === "toolCall") return { type: "toolCall", id: c.id, name: c.name, arguments: c.arguments };

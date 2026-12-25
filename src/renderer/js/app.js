@@ -115,8 +115,8 @@ const S = {
   streaming: false,
   usageDays: 7,
   usageCache: new Map(),      // days -> 统计结果（切换天数避免重复扫描）
-  streamingTool: null,
-  retrying: null,             // {attempt, maxAttempts} | null
+  activeTools: new Map(),     // toolCallId -> name, in start order
+  retrying: false,
   files: [],                  // local file attachments [{name, path, size}]
   images: [],                 // pending attachments [{name, mediaType, data}]
   composerRevision: 0,        // protects a newer text/attachment draft from delayed send failures
@@ -561,10 +561,7 @@ function applyState(st) {
   thinking.sync(st);
 
   renderStats(st.usage);
-  for (const label of $$('.turn-cost')) {
-    const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
-    if (cost) { const value = cost.format(st.billingFx, S.models); label.textContent = value.text; label.title = value.title; }
-  }
+  refreshTurnCosts(st.billingFx);
 
   const ready = !!st.ready;
   $("#btnSend").disabled = !ready;
@@ -724,14 +721,14 @@ function handlePiEvent(event, sessionId, seq) {
 
       case "agent_start":
         quotaRefreshedTools.clear();
-        S.retrying = null;
-        S.streamingTool = null;
+        S.retrying = false;
+        S.activeTools.clear();
         S.agentStartedAt = Date.now();
         setStreamingUI(true);
         ensureTurn(); // Claude 式回合块立即出现，头像只出现一次
         break;
       case "agent_end":
-        S.streamingTool = null;
+        S.activeTools.clear();
         finalizeMessage();
         if (!event.willRetry) { setStreamingUI(false); finalizeTurn(); }
         else setStreamingUI(true); // keep busy visual during retry gap
@@ -739,12 +736,11 @@ function handlePiEvent(event, sessionId, seq) {
         break;
 
       case "auto_retry_start":
-        S.retrying = { attempt: event.attempt, maxAttempts: event.maxAttempts };
-        toast(`请求失败，自动重试中 (${event.attempt}/${event.maxAttempts})`, "warn");
+        S.retrying = true;
         setStreamingUI(true);
         break;
       case "auto_retry_end":
-        S.retrying = null;
+        S.retrying = false;
         if (!event.success) {
           setStreamingUI(false);
           renderFatalError(event.finalError || "请求失败");
@@ -752,7 +748,8 @@ function handlePiEvent(event, sessionId, seq) {
         }
         break;
       case "agent_settled":
-        S.retrying = null;
+        S.activeTools.clear();
+        S.retrying = false;
         setStreamingUI(false);
         finalizeMessage();
         finalizeTurn();
@@ -817,38 +814,76 @@ function ensureTurn(context = S) {
   return wrap;
 }
 
-// Keep the latest step visible; archive it only when a newer step arrives.
-// Move the original nodes so live output, detail toggles and confirmations survive.
+const turnChevron = '<svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>';
+
+// A run of steps shares one disclosure. Keep the real cards (including their
+// open details and live output) in order, and never group across reply text.
 function compactToolTimeline(turn) {
   const latest = [...turn.children].findLast(node => node.matches('.tool, .think'));
+  const changed = new Set();
   let archive = null;
   for (const node of Array.from(turn.children)) {
-    if (node === latest) continue;
-    if (node.matches('.md, .error-card') || node.querySelector('.video-confirmation')) { archive = null; continue; }
     if (node.matches('.tool-history')) { archive = node; continue; }
-    if (!node.matches('.tool, .think')) continue;
+    if (!node.matches('.tool, .think')) { archive = null; continue; }
+    if (node.matches('.has-progress-card, .running[data-tool="video_generate"]') || node.querySelector('.video-confirmation')) { archive = null; continue; }
+    if (node === latest && (!archive || node.matches('.think'))) continue;
     if (!archive) {
       archive = document.createElement('details');
       archive.className = 'process-group tool-history';
-      archive.innerHTML = '<summary title="展开或收起执行过程"><span class="process-label">执行过程</span><svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg></summary><div class="process-body"></div>';
+      archive.innerHTML = `<summary><span class="step-summary"></span>${turnChevron}</summary><div class="process-body"></div>`;
+      historyStats.set(archive, newStepStats());
       turn.insertBefore(archive, node);
     }
     archive.querySelector('.process-body').appendChild(node);
+    if (node.matches('.tool')) recordStep(historyStats.get(archive), node);
+    changed.add(archive);
   }
+  for (const group of changed) updateToolHistory(group);
 }
 
-function updateProcessActivity(turn) {
-  if (!turn) return;
-  const groups = [...turn.querySelectorAll(':scope > .tool-history')];
-  const anyTools = !!turn.querySelector('.tool.running');
-  for (const group of groups) {
-    const running = !!group.querySelector('.tool.running');
-    const thinking = !!S.thinking && group.contains(S.thinking.el);
-    const waiting = S.streaming && !S.assistant && !anyTools && !S.thinking && group === turn.lastElementChild;
-    const active = running || thinking || waiting;
-    group.classList.toggle('is-running', active);
-    group.setAttribute('aria-busy', String(active));
-    group.querySelector('.process-label').textContent = active ? (running ? '执行中' : '思考中') : '执行过程';
+// Update only the affected card. Recounting every command on each output
+// event makes long batches progressively slower.
+const historyStats = new WeakMap();
+function newStepStats() {
+  return { count: 0, commands: 0, photos: 0, names: new Set(), running: new Set() };
+}
+function recordStep(stats, card) {
+  const name = card.dataset.tool;
+  stats.count++;
+  stats.names.add(name);
+  if (['bash', 'powershell', 'ssh_exec'].includes(name)) stats.commands++;
+  if (card.classList.contains('running')) stats.running.add(card);
+  if (card.classList.contains('has-read-image')) stats.photos++;
+}
+function stepSummary({ count, commands, photos, names }) {
+  if (!count) return { icon: thinkingIcon(), label: '已思考' };
+  const name = names.size === 1 ? names.values().next().value : 'task';
+  let label = `已执行 ${count} 个步骤`;
+  if (commands === count) label = `已运行 ${count} 条命令`;
+  else if (name === 'web_search') label = `已联网搜索 ${count} 次`;
+  else if (name === 'read') label = photos === count ? `已读取 ${count} 张图片` : `已读取文件 ${count} 次`;
+  return { icon: toolIcon(commands === count ? 'bash' : name), label };
+}
+
+function updateToolHistory(group, finished = null) {
+  const stats = historyStats.get(group);
+  if (!stats) return;
+  if (finished && stats.running.delete(finished) && finished.classList.contains('has-read-image')) stats.photos++;
+  const current = [...stats.running].at(-1);
+  const summary = group.querySelector('.step-summary');
+  group.classList.toggle('is-running', !!current);
+  group.classList.toggle('thoughts-only', !stats.count);
+  group.setAttribute('aria-busy', String(!!current));
+  if (current) {
+    const name = current.querySelector('.tool-name').textContent;
+    const arg = current.querySelector('.tool-arg');
+    const target = arg.querySelector('.tool-file-name')?.textContent || arg.textContent;
+    summary.textContent = [name, target].filter(Boolean).join(' ');
+    summary.title = summary.textContent;
+  } else {
+    const { icon, label } = stepSummary(stats);
+    summary.innerHTML = icon + esc(label);
+    summary.removeAttribute('title');
   }
 }
 
@@ -1082,6 +1117,19 @@ function collectArtifactResult(turn, toolName, text, toolDurationMs, details) {
   } catch {}
 }
 
+function renderTurnCost(label, cost, fx) {
+  const value = cost.format(fx, S.models);
+  label.textContent = value.text;
+  label.title = value.text + '\n' + value.title;
+}
+
+function refreshTurnCosts(fx) {
+  for (const label of $$('.turn-cost')) {
+    const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
+    if (cost) renderTurnCost(label, cost, fx);
+  }
+}
+
 /** @param {TurnContext} [context] */
 function finalizeTurn(context = S) {
   const turn = context.turn;
@@ -1092,9 +1140,12 @@ function finalizeTurn(context = S) {
     rec.videoProgressCard?.finish('ended');
     if (rec.desktopProgress) {
       delete rec.desktopProgress;
-      rec.card.classList.replace('running', 'done');
       rec.out.textContent = '桌面操作已结束，未收到执行结果';
+    } else if (!rec.out.dataset.has) {
+      rec.out.textContent = '操作已结束，未收到执行结果';
     }
+    rec.card.classList.replace('running', 'done');
+    rec.card.querySelector('.video-confirmation')?.remove();
   }
   $$(".tool.has-progress-card", turn).forEach((el) => el.classList.remove("has-progress-card"));
   if (context === S) collapseThink();
@@ -1112,23 +1163,25 @@ function finalizeTurn(context = S) {
     const elapsed = turn.__history
       ? (turn.__startedAt > 0 && turn.__endedAt > turn.__startedAt ? Math.max(1, Math.round((turn.__endedAt - turn.__startedAt) / 1000)) : null)
       : Math.max(1, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
-    const durationLabel = elapsed == null ? '执行过程' : (turn.__estimated ? '约用时 ' : '用时 ') +
-      formatDuration(elapsed);
     const hasProcess = processNodes.length > 0;
+    const avgRate = turn.__outputRate?.average() || '';
+    const durationLabel = elapsed == null ? (hasProcess && !avgRate && !turn.__turnCost?.messages.size ? '查看步骤' : '') : (turn.__estimated ? '约用时 ' : '用时 ') +
+      formatDuration(elapsed);
     const group = document.createElement(hasProcess ? 'details' : 'div');
     group.className = "process-group";
     const head = hasProcess ? 'summary' : 'div';
-    const avgRate = turn.__outputRate?.average() || '';
-    const labelHtml = `<span class="process-label"><span class="process-duration">${durationLabel}</span>${avgRate ? `<span class="process-sep"> · </span><span class="process-rate">${avgRate}</span>` : ''}</span>`;
-    const costHtml = turn.__turnCost
-      ? `<span class="turn-cost" title="${esc(turn.__turnCost.format(S.state?.billingFx, S.models).title)}">${esc(turn.__turnCost.format(S.state?.billingFx, S.models).text)}</span>`
-      : '';
+    const labelParts = [
+      durationLabel && `<span class="process-duration">${durationLabel}</span>`,
+      avgRate && `<span class="process-rate">${avgRate}</span>`,
+    ].filter(Boolean);
+    const labelHtml = labelParts.length ? `<span class="process-label">${labelParts.join('<span class="process-sep"> · </span>')}</span>` : '';
     group.innerHTML = `
-      <${head} ${hasProcess ? 'title="展开或收起执行过程"' : 'class="process-static"'}>
-        ${labelHtml}${costHtml}
-        ${hasProcess ? '<svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>' : ''}
+      <${head} ${hasProcess ? '' : 'class="process-static"'}>
+        ${labelHtml}${turn.__turnCost ? '<span class="turn-cost"></span>' : ''}
+        ${hasProcess ? turnChevron : ''}
       </${head}>
       ${hasProcess ? '<div class="process-body"></div>' : ''}`;
+    if (turn.__turnCost) renderTurnCost($('.turn-cost', group), turn.__turnCost, S.state?.billingFx);
     const anchor = processNodes[0] || finalAnswer;
     if (anchor) anchor.parentNode.insertBefore(group, anchor);
     else insertTurnContent(turn, group);
@@ -1145,36 +1198,36 @@ function finalizeTurn(context = S) {
 
 /* 回合内等待状态：π 动画图标 + 当前动作 + Esc 提示（行首，替代文末光标） */
 let _statusTimer = null;
-function turnStatusText(desktopProgress) {
-  if (S.retrying) return `自动重试中 (${S.retrying.attempt}/${S.retrying.maxAttempts})`;
-  if (desktopProgress) return desktopProgress;
-  if (S.streamingTool === 'image_generate') {
-    const rec = [...S.toolCards.values()].reverse().find(item => item.toolName === 'image_generate' && item.card.classList.contains('running'));
+function turnStatusText(toolName, rec) {
+  if (S.retrying) return "自动重试中…";
+  if (rec?.desktopProgress) return rec.desktopProgress;
+  if (toolName === 'image_generate') {
     return `${rec?.imageProgress?.statusText || '正在生成'}图片…`;
   }
-  if (S.streamingTool === 'video_generate') {
-    const rec = [...S.toolCards.values()].reverse().find(item => item.toolName === 'video_generate' && item.card.classList.contains('running'));
+  if (toolName === 'video_generate') {
     if (rec?.videoProgressCard) return rec.videoProgressCard.statusText;
     if (rec?.videoProgress) return rec.videoProgress;
   }
-  if (S.streamingTool) return `正在执行 ${toolLabel(S.streamingTool)}`;
+  if (toolName === 'bash' || toolName === 'powershell') return '正在运行命令…';
+  if (toolName === 'web_search') return '正在联网搜索…';
+  if (toolName) return `正在执行 ${toolLabel(toolName)}`;
   if (S.assistant) return "正在回复…";
   if (S.streaming) return "正在思考…";
   return "";
 }
 function updateTurnStatus() {
-  let desktopProgress = '';
-  for (const rec of S.toolCards.values()) if (rec.card.classList.contains('running')) {
-    rec.imageProgress?.tick();
-    rec.videoProgressCard?.tick();
-    // A late event from a folded step must not replace the newest action.
-    if (rec.desktopProgress && rec.card.parentElement === S.turn) desktopProgress = rec.desktopProgress;
-  }
   const turn = S.turn;
-  updateProcessActivity(turn);
   const row = turn && $(".turn-status", turn);
   if (!row) return;
-  const txt = turnStatusText(desktopProgress);
+  // A late completion must not clear the status of another, still active tool.
+  let toolName, current;
+  for (const [id, name] of S.activeTools) {
+    toolName = name;
+    current = S.toolCards.get(id);
+    current?.imageProgress?.tick();
+    current?.videoProgressCard?.tick();
+  }
+  const txt = turnStatusText(toolName, current);
   const clearMergedHistory = (keep = null) => {
     for (const group of turn.querySelectorAll(':scope > .tool-history.has-turn-status')) {
       if (group !== keep) group.classList.remove('has-turn-status');
@@ -1188,12 +1241,12 @@ function updateTurnStatus() {
   }
   const label = $(".turn-status-text", row);
   label.textContent = txt;
-  if (desktopProgress) label.title = txt;
+  if (current?.desktopProgress) label.title = txt;
   else label.removeAttribute('title');
   const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
   const liveRate = turn.__outputRate?.live() || '';
-  const hasRichProgress = (S.streamingTool === 'image_generate' && !!turn.querySelector(':scope > .image-generation-progress'))
-    || (S.streamingTool === 'video_generate' && !!turn.querySelector(':scope > .video-generation-progress'));
+  const hasRichProgress = (toolName === 'image_generate' && !!turn.querySelector(':scope > .image-generation-progress'))
+    || (toolName === 'video_generate' && !!turn.querySelector(':scope > .video-generation-progress'));
   const hideIdleRate = !liveRate || liveRate === '约 0.0 token/s';
   const metaParts = hasRichProgress ? [] : [
     elapsed < 2 ? "" : formatDuration(elapsed),
@@ -1203,7 +1256,7 @@ function updateTurnStatus() {
   metaEl.textContent = metaParts.join(' · ');
   metaEl.hidden = !metaParts.length;
   const firstContent = [...turn.children].find((node) => node !== row);
-  const leadingHistory = firstContent?.matches('.tool-history') ? firstContent : null;
+  const leadingHistory = firstContent?.matches('.tool-history.thoughts-only') ? firstContent : null;
   const leadingSummary = leadingHistory?.querySelector(':scope > summary') || null;
   if (leadingSummary) {
     clearMergedHistory(leadingHistory);
@@ -1385,12 +1438,12 @@ function renderAssistant() {
 function classifyError(msg = "") {
   const m = String(msg);
   if (/429|余额|资源包|quota|billing|insufficient/i.test(m))
-    return { kind: "quota", hint: "当前模型额度不足或限流，可以切换到其他可用模型继续。" };
+    return { kind: "quota", reason: "额度不足或限流", hint: "请稍后重试，或切换到其他可用模型。" };
   if (/fetch failed|network|ECONN|timeout|socket|WebSocket/i.test(m))
-    return { kind: "network", hint: "网络请求失败：请检查网络连接或代理设置（该模型可能需要科学上网）。" };
+    return { kind: "network", reason: "网络连接异常", hint: "请检查网络连接或代理设置后重试。" };
   if (/401|403|auth|unauthorized|api key|login/i.test(m))
-    return { kind: "auth", hint: "鉴权失败：请重新登录或在环境变量中配置 API Key。" };
-  return { kind: "generic", hint: null };
+    return { kind: "auth", reason: "身份验证失败", hint: "请重新登录或检查 API Key 配置。" };
+  return { kind: "generic", reason: "", hint: "" };
 }
 
 /** @param {TurnContext} [context] */
@@ -1406,30 +1459,23 @@ function renderModelError(raw, meta = {}, context = S) {
     const saved = JSON.parse(existing.dataset.errorKey);
     saved[1] ||= identity[1]; saved[2] ||= identity[2];
     existing.dataset.errorKey = JSON.stringify(saved);
-    $(".ec-meta", existing).textContent = saved[1] + (saved[2] ? ' · ' + saved[2] : '');
-    const count = Number(existing.dataset.errorCount) + 1;
-    existing.dataset.errorCount = String(count);
-    const badge = $(".ec-count", existing);
-    badge.hidden = false;
-    badge.textContent = `×${count}`;
-    badge.title = `同一错误出现 ${count} 次`;
-    if (!context.historyHost) scrollDown();
+    $(".ec-meta", existing).textContent = saved.slice(1).filter(Boolean).join(' · ');
     return;
   }
   const cls = classifyError(raw);
-  const n = document.createElement("div");
+  const n = document.createElement("details");
   n.className = "error-card";
   n.dataset.errorKey = key;
-  n.dataset.errorCount = '1';
   n.innerHTML = `
-    <div class="ec-head"><span class="ec-dot"></span><b>请求失败</b>
-      <span class="ec-count" hidden></span>
-      ${cls.hint ? `<span class="ec-hint">${esc(cls.hint)}</span>` : ''}
-      ${cls.kind === "quota" ? `<div class="ec-actions"><button class="ec-model">切换模型</button></div>` : ""}
+    <summary><span class="ec-dot" aria-hidden="true"></span>请求失败${cls.reason ? `<span class="ec-reason"> · ${esc(cls.reason)}</span>` : ""}${turnChevron}</summary>
+    <div class="ec-details">
+      ${cls.hint ? `<div class="ec-hint">${esc(cls.hint)}</div>` : ""}
+      <div class="ec-info">
+        <span class="ec-meta">${esc(identity.slice(1).filter(Boolean).join(' · '))}</span>
+        ${cls.kind === "quota" ? '<button type="button" class="ec-model">切换模型</button>' : ""}
       </div>
-    <details class="ec-details"><summary>错误详情<span class="ec-meta">${esc(meta.provider || "")}${meta.model ? " · " + esc(meta.model) : ""}</span></summary>
       <div class="ec-raw">${esc(String(raw))}</div>
-    </details>`;
+    </div>`;
   const mb = $(".ec-model", n);
   if (mb) mb.addEventListener("click", () => openModal("modelModal"));
   parent.appendChild(n);
@@ -1485,6 +1531,27 @@ function openToolFile(rawPath) {
   const resolved = resolvePreviewPath(rawPath, S.state?.cwd);
   if (!resolved) return;
   void setPreview(resolved, true).catch((err) => toast(`预览失败：${err.message}`, "err"));
+}
+// Prefer what Pi actually read, even when it was a temporary file or the
+// original has since changed. Older text-only records use the project sandbox.
+function readImageSource(rec, content, text, message = undefined, toolCallId = undefined) {
+  if (rec.toolName !== 'read') return;
+  const part = content.find(item => item?.type === 'image' && /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(item.mimeType));
+  const open = openImagePreview;
+  if (typeof part?.data === 'string' && part.data) {
+    return { open, load: async () => `data:${part.mimeType};base64,${part.data}` };
+  }
+  if (Number.isSafeInteger(part?.part) && toolCallId && message != null) {
+    const sessionId = S.state?.sessionId;
+    const ref = { message, part: part.part, toolCallId };
+    return { open, load: async () => {
+      const reply = await window.halo.historyImage(sessionId, ref);
+      return reply?.ok && sessionId === S.state?.sessionId ? reply.data : '';
+    } };
+  }
+  if (!/^Read image file \[image\/(?:png|jpe?g|gif|webp|bmp|avif)\]$/i.test(text.trim())) return;
+  const path = resolvePreviewPath(rec.args.path || rec.args.file, S.state?.cwd);
+  if (path && /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(path)) return { open, load: async () => previewURL(path) };
 }
 function renderToolArg(el, toolName, args = {}) {
   const a = args || {};
@@ -1555,8 +1622,9 @@ function setDesktopProgress(rec, message = undefined) {
 
 function onToolStart(ev) {
   const { toolCallId, toolName, args } = ev;
+  if (S.activeTools.has(toolCallId) && S.toolCards.has(toolCallId)) return;
   collapseThink(); // 工具开跑前收起思考阶段，只留一行摘要
-  S.streamingTool = toolName;
+  S.activeTools.set(toolCallId, toolName);
   setStreamingUI(true);
   const turn = ensureTurn();
   turn.__toolCount = (turn.__toolCount || 0) + 1;
@@ -1565,6 +1633,7 @@ function onToolStart(ev) {
   // 时间线工具步骤：动作 + 目标；输出按需展开，搜索类结果默认展示。
   const card = document.createElement("div");
   card.className = "tool running" + (FILE_TOOLS.has(toolName) ? " is-file-tool" : "");
+  card.dataset.tool = toolName;
   card.innerHTML = `
     <div class="tool-line" title="${esc(toolName)}">
       ${toolIcon(toolName)}
@@ -1577,6 +1646,9 @@ function onToolStart(ev) {
     <div class="tool-out" hidden></div>`;
   renderToolArg($(".tool-arg", card), toolName, args);
   wireToolDetails(card, args, { toolName, onOpenFile: openToolFile });
+  if (toolName === 'image_generate' || (toolName === 'video_generate' && args?.action === 'status')) {
+    card.classList.add('has-progress-card');
+  }
   insertTurnContent(turn, card);
   compactToolTimeline(turn);
   updateTurnStatus();
@@ -1595,7 +1667,6 @@ function onToolStart(ev) {
     if (setDesktopProgress(S.toolCards.get(toolCallId))) updateTurnStatus();
   } else if (toolName === 'image_generate') {
     const rec = S.toolCards.get(toolCallId);
-    rec.card.classList.add('has-progress-card');
     rec.imageProgress = mountImageProgress(turn, {
       startedAt: rec.startedAt,
       prompt: args?.prompt || '',
@@ -1662,6 +1733,7 @@ function onToolUpdate(ev) {
       const status = { awaiting_confirmation: '等待确认', preparing: '提交中', queued: '排队中', running: '正在生成', succeeded: '正在下载', failed: '生成失败', cancelled: '已取消' }[details.status] || '正在生成';
       rec.videoProgress = `${details.provider_name || details.provider} · ${details.model} · ${status}`;
       rec.arg.textContent = rec.videoProgress;
+      updateToolHistory(rec.card.closest('.tool-history'));
       if (!details.confirmation && details.status !== 'awaiting_confirmation') {
         ensureVideoProgress(rec, { ...details, prompt: details.prompt || rec.args?.prompt || rec.prompt || '' });
       }
@@ -1674,6 +1746,7 @@ function onToolUpdate(ev) {
   if (args) {
     rec.args = args;
     renderToolArg(rec.arg, rec.toolName, args);
+    updateToolHistory(rec.card.closest('.tool-history'));
     updateToolDetailsArgs(rec.card, args, { toolName: rec.toolName, onOpenFile: openToolFile });
     if (rec.imageProgress) {
       rec.imageProgress.update({
@@ -1687,9 +1760,9 @@ function onToolUpdate(ev) {
 function onToolEnd(ev) {
   const { toolCallId, isError, result } = ev;
   const rec = S.toolCards.get(toolCallId);
+  if (!S.activeTools.delete(toolCallId)) return;
   if (rec) delete rec.desktopProgress;
-  S.streamingTool = null;
-  setStreamingUI(true);
+  updateTurnStatus();
 
   if (!rec) return;
   // elapsed + 状态点
@@ -1718,7 +1791,6 @@ function onToolEnd(ev) {
     else rec.videoProgressCard.finish('ended', details.message || '');
   }
   const turn = rec.card.closest('.turn');
-  updateProcessActivity(turn);
   if (!isError) {
     collectArtifactResult(turn, rec.toolName, text, secs * 1000, result?.details);
     // The completed file is deliverable now, even if the assistant continues
@@ -1765,8 +1837,10 @@ function onToolEnd(ev) {
     text,
     details: result?.details,
     isError,
+    readImage: readImageSource(rec, contents, text),
     onOpenFile: openToolFile,
   });
+  updateToolHistory(rec.card.closest('.tool-history'), rec.card);
   if (!isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
   scrollDown();
 }
@@ -2116,7 +2190,7 @@ function abort() {
   window.halo.abort(S.state.sessionId).then(result => {
     if (!result?.ok) toast(result?.error || "中止失败", "err");
   }).catch(error => toast(error.message || "中止失败", "err"));
-  S.retrying = null;
+  S.retrying = false;
   toast("已请求中止");
 }
 
@@ -2185,6 +2259,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
           text,
           details: m.details,
           isError: m.isError,
+          readImage: readImageSource(rec, m.content || [], text, (view.before || 0) + index, m.toolCallId),
           onOpenFile: openToolFile,
         });
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
@@ -2224,6 +2299,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         // 与实时渲染一致的工具时间线，输出区待对应 toolResult 回填
         const card = document.createElement("div");
         card.className = "tool running" + (FILE_TOOLS.has(c.name) ? " is-file-tool" : "");
+        card.dataset.tool = c.name;
         card.innerHTML = `
           <div class="tool-line" title="${esc(c.name)}">
             ${toolIcon(c.name)}
@@ -2286,7 +2362,13 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
   // 没等到结果的工具调用：会话仍在执行则交给实时事件流续接（同步到 S.toolCards），否则标成完成
   const live = !earlier && !!view.state?.isStreaming;
   for (const [id, rec] of toolCards) {
-    if (rec.card.classList.contains("running") && live) {
+    if (rec.card.classList.contains("running") && live && context.turn?.contains(rec.card)) {
+      // The SDK may already have streamed the next call's arguments. Its
+      // real tool_execution_start event will create the row once it starts.
+      if (view.activeTools && !Object.hasOwn(view.activeTools, id)) {
+        rec.card.remove();
+        continue;
+      }
       if (rec.toolName === 'image_generate') {
         rec.card.classList.add('has-progress-card');
         const ownerTurn = rec.card.closest('.turn');
@@ -2318,7 +2400,8 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
     turn.__startedAt = view.startedAt || turnStart || Date.now();
     turn.__toolCount = $$(".tool", turn).length;
     compactToolTimeline(turn);
-    S.streamingTool = Object.values(view.activeTools || {}).join("、") || null;
+    S.activeTools = view.activeTools ? new Map(Object.entries(view.activeTools))
+      : new Map([...S.toolCards].map(([id, rec]) => [id, rec.toolName]));
     setStreamingUI(true);
     updateTurnStatus();
     showTurnArtifacts(turn);
@@ -2349,6 +2432,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         if (archive) archive.open = true;
         rec.videoProgress = `${request.providerName} · ${request.model} · 等待确认`;
         rec.arg.textContent = rec.videoProgress;
+        updateToolHistory(archive);
         updateTurnStatus();
         scrollDown();
       }
@@ -2608,8 +2692,8 @@ function clearChat(preserveMessages = false) {
   S.turn = null;
   S.assistantText = "";
   S.thinking = null;
-  S.streamingTool = null;
-  S.retrying = null;
+  S.activeTools.clear();
+  S.retrying = false;
   S.activity = [];
   S.queued = { steering: [], followUp: [], steeringAttachments: [], followUpAttachments: [] };
   renderQueue();
@@ -2633,10 +2717,7 @@ async function loadModels() {
   S.models = (r?.data || []).filter((m) => !m.error);
   S.defaultModel = dr?.data || "";
   renderModelList($("#modelSearch")?.value || "");
-  for (const label of $$('.turn-cost')) {
-    const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
-    if (cost) { const value = cost.format(S.state?.billingFx, S.models); label.textContent = value.text; label.title = value.title; }
-  }
+  refreshTurnCosts(S.state?.billingFx);
 }
 function setModelSyncStatus(text, tone = "") {
   const el = $("#modelSyncStatus");

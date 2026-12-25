@@ -54,6 +54,10 @@ export function createDesktopWindow() {
     const length = windowText(hwnd, text, text.length / 2);
     return text.toString('utf16le', 0, length * 2);
   }
+  function isGrid(child) {
+    const length = className(child, name, 256);
+    return !!length && name.toString('utf16le', 0, length * 2) === 'EXCEL7';
+  }
   function inputStamp() {
     return input(stamp) ? stamp[1] : undefined;
   }
@@ -72,7 +76,7 @@ export function createDesktopWindow() {
     }
   }
   return { read, hit, title, activate, inputStamp, foreground, ...createInputReader(user, inputStamp),
-    focus: createFocusReader(user), placement: createPlacement(user, read, minimized, ancestor),
+    focus: createFocusReader(user), isGrid, placement: createPlacement(user, read, minimized, ancestor),
     ...createBorder(user, koffi.load('gdi32.dll')) };
 }
 

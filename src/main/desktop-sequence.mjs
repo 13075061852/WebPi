@@ -1,4 +1,4 @@
-import { setTimeout as wait } from 'node:timers/promises';
+import { setImmediate as yieldControl, setTimeout as wait } from 'node:timers/promises';
 import { Handoff } from './desktop-handoff.mjs';
 import { batchKeys, validateBatchInput } from './desktop-keyboard.mjs';
 import { comparePatch, createFrameSampler, regionRect } from './desktop-observation.mjs';
@@ -11,21 +11,21 @@ export const sequenceProperties = {
   activity,
   region: { type: 'object', description: '截图或回看时只取窗口内这一块。区域相对整窗，下一次操作的 x/y 相对返回图片。', required: ['x','y','width','height'],
     additionalProperties: false, properties: { x: integer, y: integer, width: integer, height: integer } },
-  pace: { type: 'string', enum: pace, description: 'batch 默认 auto，稳定目标快速执行。需看清或有风险的动作请单独操作并选 careful。' },
-  steps: { type: 'array', minItems: 1, maxItems: 12,
-    description: 'batch 用同一前台窗口最近30秒截图，默认回看。点位用 x/y 或本次 inspect 的 ref。滚动、Enter、Escape 须放在末尾。换字段优先点击，Tab 后无法确认焦点切换会停下。布局改变时分批。', items: {
+  pace: { type: 'string', enum: pace, description: '默认 auto，稳定目标和 draw 快速执行，绘制保留完整曲线采样。需要放慢时选 normal 或 careful。' },
+  steps: { type: 'array', minItems: 1,
+    description: '同一前台窗口的连续操作。按任务自行安排步数和检查点，需回看时设 observeAfter=true。纯键盘可直接连续输入，type 只发键盘事件，换格或换行单独发 key。鼠标点位用当前截图内 x/y 或最近 inspect 的 ref。若后续依赖新画面则先观察。', items: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: { action: { type: 'string', enum: actions }, x: integer, y: integer, activity,
         ref: { type: 'string', maxLength: 16 }, deltaX: integer, deltaY: integer,
-        key: { type: 'string', enum: batchKeys }, text: { type: 'string', maxLength: 500 },
+        key: { type: 'string', enum: batchKeys }, text: { type: 'string', minLength: 1 },
+        inputMode: { type: 'string', enum: ['keyboard'], description: '仅用于 type，批次内默认键盘输入。' },
         waitFor: { type: 'string', maxLength: 150, description: '本步后须与某个可见控件的完整名称或值一致，忽略首尾空白。超时即停。' },
         pace: { type: 'string', enum: pace } },
     } },
 };
 
-function plan(args, frame, resolve, now) {
-  if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 12) throw Error('批量操作需要 1 到 12 步');
-  if (!frame || now() - frame.at >= 30_000) throw Error('请先获取最新的前台截图');
+function plan(args, frame, resolve) {
+  if (!Array.isArray(args.steps) || !args.steps.length) throw Error('批量操作至少需要一步');
   const area = regionRect(frame.rect, frame.region);
   return Array.from(args.steps, (item, index) => {
     const invalid = () => Error('批量操作第 ' + (index + 1) + ' 步参数无效');
@@ -35,16 +35,15 @@ function plan(args, frame, resolve, now) {
         (step.waitFor !== undefined && (typeof step.waitFor !== 'string' || !step.waitFor.trim() ||
           step.waitFor.length > 150 || step.waitFor.includes('\0')))) throw invalid();
     const input = step.action === 'type' || step.action === 'key';
-    const fields = input ? [step.action === 'type' ? 'text' : 'key'] : ['x','y','ref'];
+    const fields = step.action === 'type' ? ['text', 'inputMode'] : step.action === 'key' ? ['key'] : ['x','y','ref'];
     if (step.action === 'scroll') fields.push('deltaX','deltaY');
     if (Object.keys(step).some(key => !['action','activity','waitFor','pace',...fields].includes(key))) throw invalid();
     if (input) {
       validateBatchInput(step);
-      if (['enter', 'escape'].includes(step.key) && index !== args.steps.length - 1) throw invalid();
       return { step };
     }
+    if (!frame.png) throw Error('鼠标操作需要最新的前台截图');
     if (step.action === 'scroll') {
-      if (index !== args.steps.length - 1) throw invalid();
       const deltas = [step.deltaX, step.deltaY].filter(value => value !== undefined);
       if (!deltas.some(Boolean) || deltas.some(n => !Number.isInteger(n) || Math.abs(n) > 10)) throw invalid();
     }
@@ -64,10 +63,10 @@ function plan(args, frame, resolve, now) {
 // A plan is validated before any input. Never replay a step that may have
 // already reached an app. All observations and control refs are single-use.
 export async function runSequence({ args, frame, hwnd, pointer, input, signal, validate, resolve, capture, hasText, focus, onStep,
-  now = () => performance.now(), handoff = undefined, recover = undefined, focusedText = undefined }) {
-  const steps = plan(args, frame, resolve, now);
+  isGrid = undefined, onFocus = undefined, handoff = undefined, recover = undefined, focusedText = undefined }) {
+  const steps = plan(args, frame, resolve);
   const timingsMs = [];
-  let started = performance.now();
+  let lastYield = performance.now();
   const completedByUser = [];
   let cursor = handoff ? undefined : pointer.checkpoint(), completed = 0, attempted = 0;
   let expectedFocus = frame.focus;
@@ -75,7 +74,6 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     if (signal.aborted) throw Error('桌面操作已停止');
     handoff?.guard();
     validate(point);
-    if (performance.now() - started > 15000) throw Error('连续操作已超时');
   }
   function check(point = undefined) {
     guard(point);
@@ -83,7 +81,7 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     if (handoff) cursor = actual;
   }
   async function waitFor(text) {
-    const until = Math.min(started + 15000, performance.now() + 2000);
+    const until = performance.now() + 2000;
     while (performance.now() < until) {
       check();
       const found = await hasText(text, Math.max(1, Math.ceil(until - performance.now())));
@@ -96,13 +94,16 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     throw Error('未看到预期界面');
   }
   async function afterTab() {
+    const inGrid = isGrid?.(expectedFocus);
     // A browser may reuse one native child for every field. If the switch
     // can't be verified, observe again instead of guessing where keys go.
     for (let i = 0; i < 6; i++) {
       await wait(32, undefined, { signal });
       check();
       const next = focus();
-      if (next && next !== expectedFocus) {
+      // A worksheet navigates within a single native grid. Do not require a
+      // new child HWND for each cell, or extend this exception to other fields.
+      if (next && (inGrid ? next === expectedFocus : next !== expectedFocus)) {
         await wait(24, undefined, { signal });
         check();
         if (next === focus()) return next;
@@ -113,6 +114,12 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
   try {
     const sample = steps.some(s => s.point) ? await createFrameSampler(frame.png, frame.rect, frame.region) : undefined;
     for (const { step, point } of steps) {
+      // Short SendInput calls can complete synchronously. Keep stop and
+      // handoff events responsive without a model round-trip or a screenshot.
+      if (performance.now() - lastYield >= 16) {
+        await yieldControl(undefined, { signal });
+        lastYield = performance.now();
+      }
       const start = performance.now();
       let sent = false, attemptedStep = false, done = false, receiptBefore;
       const markAttempt = () => { if (!attemptedStep) attempted++; attemptedStep = true; };
@@ -179,7 +186,10 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
             await execute();
             done = true;
           }
-          if (completed + 1 < steps.length && ['tab', 'shift+tab'].includes(step.key)) expectedFocus = await afterTab();
+          if (completed + 1 < steps.length) {
+            if (['tab', 'shift+tab'].includes(step.key)) expectedFocus = await afterTab();
+            if (['enter', 'escape'].includes(step.key)) await wait(32, undefined, { signal });
+          }
           if (step.waitFor) await waitFor(step.waitFor);
           break;
         } catch (error) {
@@ -195,12 +205,15 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
                 await focusedText(step.text) === true) return 'confirmed';
             if (step.action !== 'type' && step.waitFor && receiptBefore === false &&
                 await hasText(step.waitFor, 1400)) return 'confirmed';
+            // Tab was delivered. Resume only the pending grid focus check,
+            // never the key itself, if the user simply moved the pointer.
+            if (done && !edited && ['tab', 'shift+tab'].includes(step.key) &&
+                expectedFocus && focus() === expectedFocus && isGrid?.(expectedFocus)) return 'retry';
             if (sent || done || edited || error.partialInput) return 'review';
             validate(point);
             if (!point && (!expectedFocus || expectedFocus !== focus())) return 'review';
             return 'retry';
           });
-          started += resumed.elapsed;
           if (resumed.result === 'review') {
             if (done) { completed++; timingsMs.push(Math.round(performance.now() - start)); }
             throw new Handoff();
@@ -223,8 +236,10 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
       timingsMs.push(Math.round(performance.now() - start));
     }
     // Don't turn an already delivered final click into an unexecuted step.
-    if (!steps.at(-1).point) await wait(45, undefined, { signal });
+    const endsWithInput = !steps.at(-1).point;
+    if (endsWithInput) await wait(45, undefined, { signal });
     if (!handoff?.pending) check();
+    onFocus?.(endsWithInput ? expectedFocus : undefined);
     return { performed: true, action: 'batch', completed, timingsMs,
       ...(completedByUser.length ? { completedByUser } : {}) };
   } catch (error) {
