@@ -1,4 +1,6 @@
 // Inline, fixed SVG geometry: tool names never become markup.
+export const turnChevron = '<svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>';
+
 const shapes = {
   read: '<path d="M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 17h6"/>',
   write: '<path d="M5 3h9l5 5v5 M5 3v18h7 M14 3v6h5 M17 15v6 M14 18h6"/>',

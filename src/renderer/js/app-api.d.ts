@@ -7,7 +7,7 @@ type AppPiEvent = { type: string };
 type AppPiImage = { type: 'image'; data: string; mimeType: string };
 type AppImage = { name: string; data: string; mediaType: string };
 type AppFile = { name: string; path: string; size: number };
-type AppQueueItem = { sessionId: string; queue: string[]; index: number };
+type AppQueueItem = { sessionId: string; queue: string[]; index: number; revision: number };
 // previewDocument's cache is untyped, so describe the two serializable results.
 type AppDocument =
   | { ext: 'docx' | 'xlsx' | 'pptx'; bytes: Uint8Array }
@@ -52,7 +52,7 @@ interface AppApi extends PackageActions {
   setThinking(level: string): PanelReply<AppState>;
   listResources(): PanelReply<ReturnType<AppBridge['listResources']>>;
   promoteQueued(item: AppQueueItem): PanelReply<AppState>;
-  removeQueued(item: AppQueueItem & { revision: number; edit: boolean; kind: 'steering' | 'followUp' }):
+  removeQueued(item: AppQueueItem & { edit: boolean; kind: 'steering' | 'followUp' }):
     PanelReply<AppState & { queuedDraft?: { text: string; images: AppImage[] } }>;
   compact(instructions: string, sessionId: string): PanelReply<{
     ok?: boolean; error?: string; tokensBefore?: number; estimatedTokensAfter?: number; summary?: string;

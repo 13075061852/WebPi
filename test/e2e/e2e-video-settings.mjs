@@ -480,7 +480,7 @@ try {
   await evaluate('document.querySelector("#settingsModal .set-close").click()');
   await until('window.halo.getState().then(result => result.data.ready)');
   await evaluate('window.__videoPrompt = window.halo.prompt("生成测试视频"); void 0');
-  await until('document.querySelector(".turn-status-text")?.textContent.includes("正在生成视频") && document.querySelector(".video-generation-model")?.innerText.includes("MiniMax-H3")');
+  await until('document.querySelector(".video-generation-stage")?.innerText.includes("正在生成视频") && document.querySelector(".video-generation-model")?.innerText.includes("MiniMax-H3")');
   await screenshot('generation-status');
   await until('document.querySelector(".artifact-video .artifact-art .artifact-video-thumbnail")?.readyState >= 2 && !document.querySelector(".artifact-video-thumbnail").seeking');
   assert.match(await evaluate('document.querySelector(".artifact-video .artifact-video-model").textContent'), /APIMart · MiniMax-H3/);

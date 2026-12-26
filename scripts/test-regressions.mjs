@@ -37,7 +37,7 @@ const tests = [
   'verify-project-concurrency', 'verify-project-focus', 'verify-session-models', 'verify-server-exec',
   'verify-server-groups', 'verify-server-history', 'verify-server-latency', 'verify-server-ports', 'verify-server-workspace', 'verify-servers', 'verify-server-tool', 'verify-office-runtime',
   'verify-mentions', 'verify-project-new-session', 'verify-conversation-history', 'verify-history-render', 'verify-session-delete-ui', 'verify-session-preview-state', 'verify-project-groups',
-  'verify-composer-events', 'verify-queue-images', 'verify-queue-promotion', 'verify-queue-remove', 'verify-office-protocol', 'verify-ipc-sender',
+  'verify-composer-events', 'verify-queue-images', 'verify-queue-promotion', 'verify-immediate-steering', 'verify-queue-remove', 'verify-office-protocol', 'verify-ipc-sender',
   'verify-session-queue', 'verify-preview-races', 'verify-preview-refresh', 'verify-preview-motion',
   'verify-server-preview', 'verify-preview-cleanup', 'verify-preview-file', 'verify-preview-inspection', 'verify-workspace-path', 'verify-website-address',
   'verify-trusted-ui-url', 'verify-thinking-batch', 'verify-user-message', 'verify-attachment-preview',

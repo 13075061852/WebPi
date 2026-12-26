@@ -104,6 +104,9 @@ function parseStatusV2Summary(text) {
   const records = text.split('\0');
   let branch = '', hasCommits = true, detached = false, upstream = null, ahead = 0, behind = 0, hasAb = false;
   let filesCount = 0, conflicts = 0;
+  // The sidebar already paid for this Git scan. Retain a complete, bounded
+  // first paint for the dialog, never a partial set of selectable files.
+  let files = text.length <= 256 * 1024 ? [] : null;
   for (let i = 0; i < records.length; i++) {
     const row = records[i];
     if (!row) continue;
@@ -118,17 +121,26 @@ function parseStatusV2Summary(text) {
     } else if (row.startsWith('# branch.ab ')) {
       const match = /\+(\d+)\s+-(\d+)/.exec(row.slice(12));
       if (match) { ahead = Number(match[1]); behind = Number(match[2]); hasAb = true; }
-    } else if (row.startsWith('1 ') || row.startsWith('? ')) {
+    } else if (/^[12u?] /.test(row)) {
       filesCount++;
-    } else if (row.startsWith('2 ')) {
-      filesCount++;
-      if (i + 1 < records.length) i++;
-    } else if (row.startsWith('u ')) {
-      filesCount++;
-      conflicts++;
+      if (row[0] === 'u') conflicts++;
+      const original = row[0] === '2' ? records[++i] : null;
+      if (filesCount > 512) files = null;
+      if (!files) continue;
+      // Porcelain v2 has 8, 9 or 10 metadata fields before the raw path.
+      // Only consume those separators: spaces and newlines in names are data.
+      const fields = { '1': 8, '2': 9, u: 10, '?': 1 }[row[0]];
+      let start = 0;
+      for (let field = 0; field < fields; field++) {
+        start = row.indexOf(' ', start) + 1;
+        if (!start) break;
+      }
+      if (!start || start >= row.length) { files = null; continue; }
+      const status = row[0] === '?' ? '??' : row.slice(2, 4).replaceAll('.', ' ');
+      files.push({ path: row.slice(start), status, ...(original && status.includes('R') ? { oldPath: original } : {}) });
     }
   }
-  return { branch, hasCommits, detached: detached && hasCommits, upstream, hasUpstream: !!upstream, ahead, behind, hasAb, filesCount, dirty: filesCount > 0, conflicts };
+  return { branch, hasCommits, detached: detached && hasCommits, upstream, hasUpstream: !!upstream, ahead, behind, hasAb, filesCount, dirty: filesCount > 0, conflicts, ...(files && { files }) };
 }
 
 function samePath(a, b) { return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b; }
@@ -136,6 +148,7 @@ function folderId(stat) { return stat.dev + ':' + stat.ino; }
 
 export class GitRepositories {
   #refreshes = new Set();
+  #viewReads = new Map();
   /**
    * @param {{
    *   auth?: Pick<import('./github-auth.mjs').GitHubAuth, 'status' | 'credential' | 'invalidate'>,
@@ -149,6 +162,7 @@ export class GitRepositories {
     this.generation = 0; this.accountGenerations = new Map();
   }
   invalidate(account) {
+    this.#viewReads.clear();
     if (account) { this.cache.delete(account); this.users.delete(account); this.accountGenerations.set(account, (this.accountGenerations.get(account) || 0) + 1); }
     else { this.cache.clear(); this.users.clear(); this.generation++; }
   }
@@ -383,7 +397,12 @@ export class GitRepositories {
     const base = { account, fullName, localPath: cwd || '', branch: '', detached: false, ahead: 0, behind: 0, dirty: false, filesCount: 0, conflicts: 0, hasRepository: false, hasCommits: false, hasUpstream: false, upstream: null, remoteBranchMissing: false };
     if (!cwd) return base;
     let real;
-    try { real = await this.directory(cwd); } catch { return base; }
+    try {
+      real = await this.directory(cwd);
+      // Without its own .git, status would walk up and list a parent checkout.
+      const gitDir = await fs.promises.lstat(path.join(real, '.git'));
+      if (!gitDir.isFile() && !gitDir.isDirectory()) return base;
+    } catch { return base; }
     base.localPath = real;
     let raw;
     try {
@@ -460,7 +479,7 @@ export class GitRepositories {
                 }
               }
             }
-            statuses[key] = summary;
+            statuses[key] = { ...summary, folderId: repo.folderId };
           } catch (error) {
             statuses[key] = { account: repo.account, fullName: repo.fullName, localPath: repo.localPath,
               branch: '', detached: false, ahead: 0, behind: 0, dirty: false, filesCount: 0, conflicts: 0,
@@ -473,12 +492,25 @@ export class GitRepositories {
     this.statusPending.set(pendingKey, work);
     try { return await work; } finally { this.statusPending.delete(pendingKey); }
   }
+  // The opening status and its preview can arrive together. Share only the
+  // in-flight read; mutations and explicit refreshes always inspect independently.
+  async #readView(account, fullName, cwd) {
+    const key = JSON.stringify([account, fullName, cwd]);
+    let pending = this.#viewReads.get(key);
+    if (!pending) {
+      pending = this.inspect(account, fullName, cwd, { canPush: false }).finally(() => {
+        if (this.#viewReads.get(key) === pending) this.#viewReads.delete(key);
+      });
+      this.#viewReads.set(key, pending);
+    }
+    return pending;
+  }
   /** @param {RepositoryRequest & {file?: string}} [options] */
   async filePreview({ account: value, fullName, file } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
     const cwd = await this.directory(this.localPath(account, fullName));
     // Local previews need fresh file membership, but no remote repository metadata or push permission.
-    const state = await this.inspect(account, fullName, cwd, { canPush: false });
+    const state = await this.#readView(account, fullName, cwd);
     const changed = state.files.find(item => item.path === file);
     if (typeof file !== 'string' || (!changed && !state.pendingFiles?.includes(file))) throw Error('文件不在待推送列表中');
     if (changed?.status === '??') {
@@ -568,11 +600,20 @@ export class GitRepositories {
     return context;
   }
   /** @param {RepositoryRequest & {cwd?: string, refreshRemote?: boolean}} [options] */
-  async status({ account: value, fullName, cwd, refreshRemote = false } = {}) {
+  async status({ account: value, fullName, cwd, refreshRemote = false } = {}, { localView = false } = {}) {
     const account = await this.account(value); fullName = githubRepositoryName(fullName);
-    const repository = await this.repository(account, fullName);
     const localPath = cwd || this.localPath(account, fullName);
+    // Only the read-only dialog may use the last known permissions for display.
+    // Legacy mappings without permissions still require live metadata.
+    const mapped = localView && !cwd && !refreshRemote && localPath;
+    const metadata = mapped && (this.cache.get(account)?.repositories.find(row => row.fullName.toLowerCase() === fullName.toLowerCase())
+      || this.mappings()[this.mappingKey(account, fullName)]);
+    const repository = metadata && typeof metadata.canPush === 'boolean' ? metadata : await this.repository(account, fullName);
     try {
+      if (mapped) {
+        const state = await this.#readView(account, fullName, localPath);
+        return { ...state, canPush: repository.canPush && !repository.archived };
+      }
       let state = await this.inspect(account, fullName, localPath, repository);
       // The normal view is intentionally local-only. An explicit refresh updates
       // origin/<branch> first, so its ahead/behind values describe the remote now.

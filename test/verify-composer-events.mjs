@@ -24,7 +24,7 @@ function harness() {
     queued: { steering: [], followUp: [] } };
   const invoke = (method, ...args) => new Promise((resolve, reject) => calls.push({ method, args, resolve, reject }));
   const context = vm.createContext({ setConversationWaiting() {}, conversationMotion: { cancel() {}, reveal() {} },
-    S, Map, Date, performance, clearChat() { S.historyHost = null; }, compactingSessions: new Set(), userMessageParts, userMessageText,
+    S, Map, Date, performance, clearChat() { S.historyHost = null; }, compactingSessions: new Map(), userMessageParts, userMessageText,
     $: selector => ({ '#input': input, '#attachRow': attachments, '#messages': messages, '#projList': node() })[selector] || node(),
     $$: () => [], document: { createElement: node },
     window: { __piDebug: { ignored: 0 }, halo: Object.fromEntries(['prompt', 'steer', 'followUp', 'projectAdd', 'projectSwitch', 'pickAttachments', 'droppedFileInfo'].map(method => [method, (...args) => invoke(method, ...args)])) },
@@ -275,7 +275,7 @@ console.log('PASS Escape respects stacked dialogs, workspace menu, address box, 
 // Both the immediate local flag and restored backend state queue during compaction.
 for (const local of [true, false]) {
   const h = harness(); h.draft('压缩后继续', [image], [{ name: '报告.pdf', path: 'C:/report.pdf' }]);
-  if (local) vm.runInContext("compactingSessions.add('A')", h.context);
+  if (local) h.context.compactingSessions.set('A', node());
   else h.S.state.isCompacting = true;
   const pending = h.context.send();
   assert.equal(h.calls[0].method, 'followUp');

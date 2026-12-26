@@ -27,12 +27,18 @@ try {
     };
     const compacting = bridge.compact();
     assert.equal(bridge.publicState().isCompacting, true);
+    assert.equal(bridge.snapshotView(true).compactionSaved, false);
     await bridge.followUp('继续 @"C:/报告.pdf"', { images: [image], names: ['截图.png'] });
     await bridge.followUp('第二条');
     assert.equal(starts.length, 0, 'no run starts during compaction');
     assert.deepEqual(events.at(-1).followUp, ['继续 @"C:/报告.pdf"', '第二条']);
     assert.deepEqual(events.at(-1).followUpAttachments, [['截图.png'], []]);
-    finish({ summary: 'summary' }); await compacting;
+    const summary = '已核对项目文件。'.repeat(160) + '\n## Next Steps\n继续编写文档。';
+    session.sessionManager.appendCompaction(summary, undefined, 12000);
+    const written = bridge.snapshotView(true);
+    assert.equal(written.compactionSaved, true, 'A committed entry replaces its pending notice even before IPC settles');
+    assert.equal(written.compactions[0].summary, summary);
+    finish({ summary }); assert.equal((await compacting).summary,summary,'Keep the final section of a long summary');
     assert.equal(bridge.publicState().isCompacting, false);
     assert.equal(starts.length, 1);
     assert.equal(starts[0].prompt, '继续 @"C:/报告.pdf"');
@@ -53,6 +59,7 @@ try {
       return followUp(...args);
     };
     const nextCompaction = bridge.compact();
+    assert.equal(bridge.snapshotView(true).compactionSaved, false, 'A previous summary must not hide a new request');
     const submitting = bridge.prompt('延迟接收', { images: [image] });
     finish({});
     await new Promise(resolve => setImmediate(resolve));
@@ -61,6 +68,23 @@ try {
     assert.equal(starts[2].prompt, '延迟接收');
     assert.deepEqual(starts[2].images, [image]);
     session.followUp = followUp;
+
+    // An explicit intervention takes priority even during manual compaction.
+    // Keep the ordinary queue intact and deliver the selected attachment once.
+    const abortCompaction = session.abortCompaction;
+    session.abortCompaction = () => finish({});
+    const interrupted = bridge.compact();
+    await bridge.followUp('稍后处理');
+    await bridge.followUp('立即调整', { images: [image], names: ['调整.png'] });
+    const { followUp: queue, revision } = bridge.snapshotView().queued;
+    await bridge.promoteQueued({ sessionId: session.sessionId, index: 1, queue, revision });
+    await interrupted;
+    session.abortCompaction = abortCompaction;
+    assert.equal(starts.at(-1).prompt, '立即调整');
+    assert.deepEqual(starts.at(-1).images, [image]);
+    assert.deepEqual(session.getSteeringMessages(), []);
+    assert.deepEqual(session.getFollowUpMessages(), ['稍后处理']);
+    session.clearQueue();
 
     // Failed preparation retains both the text and images for a retry.
     await bridge.followUp('准备失败', { images: [image], names: ['保留.png'] });

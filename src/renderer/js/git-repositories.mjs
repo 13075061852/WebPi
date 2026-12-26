@@ -89,6 +89,18 @@ export function renderGitStatusBadges(container, summary) {
 const LOCAL_STATUS_POLL_MS = 8000;
 const REMOTE_STATUS_POLL_MS = 60000;
 
+// Keep the live controls (including an IME composition) when the background
+// check confirms the same review. The preview has its own content refresh.
+function sameReview(previous, current) {
+  if (!previous?.localPath || !current.localPath) return false;
+  const keys = ['localPath', 'branch', 'detached', 'ahead', 'behind', 'dirty', 'conflicts', 'hasCommits', 'hasUpstream', 'canPush'];
+  if (keys.some(key => previous[key] !== current[key]) || (previous.remoteMatches === false) !== (current.remoteMatches === false)) return false;
+  const before = previous.pendingFiles || [], after = current.pendingFiles || [];
+  return before.length === after.length && before.every((path, i) => path === after[i]) &&
+    previous.files.length === current.files.length && previous.files.every((file, i) =>
+      file.path === current.files[i].path && file.status === current.files[i].status && file.oldPath === current.files[i].oldPath);
+}
+
 /** @param {RepositoryPanelOptions} [options] */
 export function initGitRepositories({ root = document, api = window.halo, onOpenProject, onClone, onChanged, onRemoveLocal, renderLocalProjects, modalMotion } = {}) {
   /** @returns {HTMLElement} */
@@ -114,7 +126,11 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   let localSeq = 0, localLoading = false;
   let listSeq = 0, authSeq = 0, dialogSeq = 0, alive = true, refreshPending = null, refreshPendingForce = false;
   let view = 'closed', origin = 'local', loadedAccount = '';
+  let pickerScroll = 0;
   const localStatuses = new Map();
+  // First diff only, in memory. Never use a cached diff for commit or push.
+  const firstDiffs = new Map();
+  let signedIn = null;
   let lastRemoteCheckAt = 0, statusRefreshing = false, localPollTimer = null, remotePollTimer = null, workspaceChangeTimer = null;
   const listeners = [];
   const listen = (element, event, action) => { element.addEventListener(event, action); listeners.push(() => element.removeEventListener(event, action)); };
@@ -160,7 +176,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   function message(text = '', error = false) {
     remote.message.textContent = text; remote.message.title = text; remote.message.classList.toggle('error', error);
-    remote.message.hidden = !text;
+    remote.message.hidden = !text || !hasPickerData();
   }
   function controls() {
     remote.create.disabled = !account || authenticating || mutating;
@@ -188,10 +204,30 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       renderGitStatusBadges(badgeHost, summary);
     });
   }
-  function recordLocalStatus(state, fallback = {}) {
+  function rememberStatus(state, repo) {
+    const summary = normalizeGitStatusSummary(state, repo);
+    if (!summary || summary.localPath !== repo.localPath) return;
+    const key = gitStatusKey(repo.account, repo.fullName);
+    const entry = localStatuses.get(key);
+    const previous = entry?.folderId === repo.folderId && entry?.localPath === repo.localPath ? entry.snapshot : null;
+    const sameBranch = previous && previous.branch === summary.branch && previous.ahead === summary.ahead;
+    const files = state.files ?? (sameBranch && previous.files.length === summary.filesCount ? previous.files : null);
+    const snapshot = summary.hasRepository && !summary.error && files && files.length === summary.filesCount
+      ? { ...summary, files, pendingFiles: state.pendingFiles ?? (sameBranch ? previous.pendingFiles : undefined),
+          canPush: state.canPush ?? (repo.archived ? false : repo.canPush), remoteMatches: state.remoteMatches }
+      : null;
+    const first = snapshot?.pendingFiles?.[0] || snapshot?.files[0]?.path;
+    if (!first || !sameBranch || first !== firstDiffs.get(key)?.path ||
+        previous.files[0]?.status !== snapshot.files[0]?.status) firstDiffs.delete(key);
+    localStatuses.set(key, { ...summary, folderId: repo.folderId, snapshot });
+  }
+  function recordLocalStatus(state, fallback = {}, keepPreview = false) {
     const summary = normalizeGitStatusSummary(state, fallback);
     if (!summary?.fullName) return;
-    localStatuses.set(gitStatusKey(summary.account, summary.fullName), summary);
+    const key = gitStatusKey(summary.account, summary.fullName);
+    if (!keepPreview) firstDiffs.delete(key);
+    const repo = localRepositories.find(item => gitStatusKey(item.account, item.fullName) === key);
+    if (repo) rememberStatus(state, repo);
     applyLocalStatusBadges();
   }
   const isPaneActive = () => pane.classList.contains('active') && !doc.hidden;
@@ -201,11 +237,14 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     if (refreshRemote) lastRemoteCheckAt = Date.now();
     if (manual) { statusRefreshing = true; controls(); }
     try {
+      const before = new Map(localStatuses);
       const data = await call('gitLocalStatuses', { refreshRemote });
       if (!alive || !data?.statuses) return;
-      for (const [key, summary] of Object.entries(data.statuses)) {
-        const normalized = normalizeGitStatusSummary(summary);
-        if (normalized) localStatuses.set(key.toLowerCase(), normalized);
+      for (const repo of localRepositories) {
+        const key = gitStatusKey(repo.account, repo.fullName), summary = data.statuses[key];
+        // A slow poll may finish after an explicit refresh, push or re-clone.
+        if (!summary || (summary.folderId && summary.folderId !== repo.folderId) || before.get(key) !== localStatuses.get(key)) continue;
+        rememberStatus(summary, repo);
       }
       applyLocalStatusBadges();
       if (manual) { elements.message.textContent = ''; elements.message.classList.remove('error'); }
@@ -239,13 +278,11 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   async function refreshSingleRepository(repo) {
     if (!repo || mutating) return;
-    const key = gitStatusKey(repo.account, repo.fullName);
     elements.message.textContent = ''; elements.message.classList.remove('error');
     try {
       const result = await call('gitRepositoryRefreshStatus', { account: repo.account || account, fullName: repo.fullName });
       if (!alive) return;
-      const summary = normalizeGitStatusSummary(result, repo);
-      if (summary) { localStatuses.set(key, summary); applyLocalStatusBadges(); }
+      recordLocalStatus(result, repo);
     } catch (error) {
       if (alive) { elements.message.textContent = error.message; elements.message.classList.add('error'); }
     }
@@ -274,9 +311,10 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
         await onRemoveLocal({ account, fullName, expectedPath: localPath, expectedId: folderId });
         if (!alive) return;
         localStatuses.delete(gitStatusKey(account, fullName));
+        firstDiffs.delete(gitStatusKey(account, fullName));
         if (loadedAccount === account) {
           const row = repositories.find(item => item.fullName === fullName);
-          if (row) row.localPath = '';
+          if (row) { row.localPath = ''; renderRepositories(); }
         }
         await loadLocalRepositories();
       } catch (error) {
@@ -292,14 +330,52 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     dialogMessage(); openDialog(); cancel.focus();
   }
   function renderAccounts() {
-    remote.account.textContent = account || '未登录';
-    remote.account.title = account ? `GitHub · ${account}` : '未登录 GitHub';
+    remote.account.textContent = account || (loading ? '' : '未登录');
+    remote.account.title = account ? `GitHub · ${account}` : remote.account.textContent;
     controls();
   }
-  function renderRepositories() {
+  function resetPicker() {
+    loadedAccount = '';
+    repositories = [];
+    remote.search.value = '';
+    pickerScroll = 0;
+    remote.list.replaceChildren();
+  }
+  function syncAccounts(names) {
+    signedIn = new Set(names);
+    if (loadedAccount && !signedIn.has(loadedAccount)) resetPicker();
+    for (const [key, state] of localStatuses) {
+      if (!signedIn.has(state.account)) firstDiffs.delete(key);
+    }
+  }
+  function hasPickerData() {
+    return !!account && loadedAccount === account;
+  }
+  function renderRepositories({ keepAnchor = false } = {}) {
+    if (loading && !hasPickerData()) {
+      if (remote.list.firstElementChild?.classList.contains('git-picker-placeholder')) return;
+      const placeholder = node('div', 'git-picker-placeholder');
+      placeholder.setAttribute('aria-hidden', 'true');
+      for (const width of [24, 32, 18, 26, 22, 30, 20, 28]) {
+        const row = node('div');
+        row.style.setProperty('--name-width', width + '%');
+        row.append(node('span'), node('span'), node('span'));
+        placeholder.append(row);
+      }
+      remote.list.replaceChildren(placeholder);
+      return;
+    }
     const query = remote.search.value.trim().toLocaleLowerCase();
     const filtered = repositories.filter(repo => `${repo.fullName} ${repo.description || ''}`.toLocaleLowerCase().includes(query));
-    remote.list.replaceChildren();
+    const fragment = doc.createDocumentFragment();
+    // GitHub orders results by recent activity. Keep the first visible repo in
+    // place if rows were inserted or moved above it during a background read.
+    const anchor = keepAnchor && pickerScroll > 0
+      ? Array.from(remote.list.querySelectorAll('button')).find(item => item.offsetTop + item.offsetHeight > pickerScroll)
+      : null;
+    const offset = anchor ? pickerScroll - anchor.offsetTop : 0;
+    const focused = remote.list.contains(doc.activeElement) ? doc.activeElement.closest('.git-repo-row')?.getAttribute('data-repository') : '';
+    let nextFocus, nextAnchor;
     for (const repo of filtered) {
       const row = button('', '', () => void openRepository(repo), 'git-repo-row');
       row.removeAttribute('id'); row.dataset.repository = repo.fullName; row.title = repo.description ? `${repo.fullName}\n${repo.description}` : repo.fullName;
@@ -315,9 +391,20 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       if (repo.localPath) trailing.append(node('span', 'git-repo-local', '已克隆'));
       else trailing.append(icon(['m9 5 7 7-7 7'], 'ic git-repo-arrow'));
       row.append(icon(['M5 3h13a1 1 0 0 1 1 1v16H7a3 3 0 0 1-3-3V5a2 2 0 0 1 1-2', 'M4 17a3 3 0 0 1 3-3h12M8 3v11'], 'ic git-repo-icon'), content, trailing);
-      remote.list.append(row);
+      if (focused === repo.fullName) nextFocus = row;
+      if (anchor?.dataset.repository === repo.fullName) nextAnchor = row;
+      fragment.append(row);
     }
-    if (!filtered.length && !loading) remote.list.append(node('p', 'git-repo-empty', !account ? '请在设置的环境配置中登录 GitHub' : query ? '没有匹配的仓库' : '暂无可访问的仓库'));
+    if (!filtered.length) {
+      const empty = !account ? '请在设置的环境配置中登录 GitHub' : query ? '没有匹配的仓库' : '暂无可访问的仓库';
+      fragment.append(node('p', 'git-repo-empty', !hasPickerData() && remote.message.textContent ? remote.message.textContent : empty));
+    }
+    remote.list.replaceChildren(fragment);
+    if (view === 'picker' && dialog.open) {
+      if (nextAnchor) pickerScroll = nextAnchor.offsetTop + offset;
+      remote.list.scrollTop = pickerScroll;
+      if (focused) (nextFocus || remote.search).focus({ preventScroll: true });
+    }
   }
   function updateProjects() {
     if (!alive) return;
@@ -355,8 +442,13 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       const result = await call('gitLocalRepositories');
       if (!alive || request !== localSeq) return;
       localRepositories = result.repositories || [];
-      const activeKeys = new Set(localRepositories.map(repo => gitStatusKey(repo.account, repo.fullName)));
-      for (const key of localStatuses.keys()) if (!activeKeys.has(key)) localStatuses.delete(key);
+      const active = new Map(localRepositories.map(repo => [gitStatusKey(repo.account, repo.fullName), repo]));
+      for (const [key, entry] of localStatuses) {
+        const repo = active.get(key);
+        if (!repo || repo.folderId !== entry.folderId || repo.localPath !== entry.localPath) {
+          localStatuses.delete(key); firstDiffs.delete(key);
+        }
+      }
       elements.message.textContent = ''; elements.message.classList.remove('error');
     } catch (error) {
       if (alive && request === localSeq) { elements.message.textContent = error.message; elements.message.classList.add('error'); }
@@ -366,20 +458,33 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   async function loadRepositories({ force = false } = {}) {
     const request = ++listSeq, requestedAccount = account;
-    repositories = []; loading = !!requestedAccount;
-    renderRepositories(); controls();
-    if (!requestedAccount) { message(); return; }
-    message('正在获取仓库…');
+    if (loadedAccount && loadedAccount !== requestedAccount) resetPicker();
+    loading = !!requestedAccount;
+    message(); renderAccounts();
+    if (!hasPickerData()) renderRepositories();
+    if (!requestedAccount) return;
     try {
       const result = await call('gitRepositories', { account: requestedAccount, force });
       if (!alive || request !== listSeq || requestedAccount !== account || view !== 'picker') return;
-      repositories = result.repositories || [];
+      const rows = result.repositories || [];
+      // The cached rows are already interactive. An unchanged response must
+      // not replace their DOM, interrupt keyboard focus or reset scrolling.
+      if (hasPickerData() && rows.length === repositories.length && rows.every((row, i) =>
+        ['fullName', 'name', 'description', 'private', 'localPath', 'defaultBranch', 'canPush', 'archived']
+          .every(field => row[field] === repositories[i][field]))) return;
+      pickerScroll = remote.list.scrollTop;
+      repositories = rows;
       loadedAccount = requestedAccount;
-      message();
+      renderRepositories({ keepAnchor: true });
     } catch (error) {
-      if (alive && request === listSeq) message(error.message, true);
+      if (!alive || request !== listSeq || view !== 'picker') return;
+      if (/授权|登录|权限不足/.test(error.message)) resetPicker();
+      message(error.message, true);
     } finally {
-      if (alive && request === listSeq) { loading = false; controls(); renderRepositories(); }
+      if (alive && request === listSeq && view === 'picker') {
+        loading = false; controls();
+        if (!hasPickerData()) renderRepositories();
+      }
     }
   }
   async function refreshState({ force = false } = {}) {
@@ -389,10 +494,14 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       const result = await call('githubStatus');
       if (!alive || request !== authSeq || view !== 'picker') return;
       accounts = result.accounts || [];
+      syncAccounts(accounts);
       account = accounts.includes(result.selectedAccount) ? result.selectedAccount : accounts.includes(account) ? account : accounts[0] || '';
-      renderAccounts();
       await loadRepositories({ force });
-    } catch (error) { if (alive && request === authSeq) message(error.message, true); }
+    } catch (error) {
+      if (!alive || request !== authSeq || view !== 'picker') return;
+      loading = false; resetPicker(); account = '';
+      message(error.message, true); renderAccounts(); renderRepositories();
+    }
   }
   function refreshRemote(options = {}) {
     const wantForce = !!options.force;
@@ -426,6 +535,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   function closeDialog() {
     if (mutating) return;
+    if (view === 'picker') pickerScroll = remote.list.scrollTop;
+    body.removeAttribute('aria-busy');
     dialogSeq++; authSeq++; listSeq++; loading = false; view = 'closed'; selected = null; status = null;
     if (modalMotion) modalMotion.close(dialog);
     else { dialog.close(); dialog.hidden = true; dialog.classList.remove('show'); }
@@ -443,12 +554,14 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     dialog.dataset.view = 'picker';
     back.hidden = true;
     title.textContent = '克隆 GitHub 仓库';
-    heading.append(remote.account);
-    body.replaceChildren(remote.toolbar, remote.message, remote.list);
-    dialogMessage(); renderAccounts(); renderRepositories();
+    heading.append(remote.account, remote.message);
+    body.replaceChildren(remote.toolbar, remote.list);
+    dialogMessage(); message(); renderAccounts();
+    if (!hasPickerData() || !remote.list.childElementCount) renderRepositories();
   }
   async function openPicker({ create = false, refresh = true } = {}) {
     if (mutating || authenticating) return;
+    body.removeAttribute('aria-busy');
     dialogSeq++; authSeq++; listSeq++; refreshPending = null; refreshPendingForce = false;
     if (create) {
       const request = dialogSeq;
@@ -460,6 +573,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
         const result = await call('githubStatus');
         if (!alive || request !== dialogSeq || view !== 'create-loading') return;
         accounts = result.accounts || [];
+        syncAccounts(accounts);
         account = accounts.includes(result.selectedAccount) ? result.selectedAccount : accounts[0] || '';
         renderAccounts();
         if (account) createRepository();
@@ -469,10 +583,14 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       }
       return;
     }
-    if (loadedAccount !== account) repositories = [];
+    // Local management may have temporarily selected a different repo owner.
+    if (refresh) account = loadedAccount;
+    if (loadedAccount && loadedAccount !== account) resetPicker();
+    loading = refresh || !hasPickerData();
     renderPicker(); openDialog();
+    remote.list.scrollTop = pickerScroll;
     if (refresh) await refreshRemote();
-    else if (loadedAccount !== account) await loadRepositories();
+    else if (!hasPickerData()) await loadRepositories();
   }
   function summary(items) {
     const list = node('dl', 'git-repo-summary');
@@ -504,7 +622,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       message: commitInput()?.value || '',
     };
   }
-  function renderManagement(draft = null) {
+  function renderManagement(draft = null, { opening = false, restore = null } = {}) {
     if (!selected || !status) return;
     view = 'manage';
     dialog.dataset.view = 'manage';
@@ -608,7 +726,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       fileColumn.append(fileHeader, navigation);
       const detail = node('section', 'git-pending-detail'), detailTitle = node('div', 'git-pending-detail-title');
       const detailPath = node('span', 'git-detail-path');
-      detailTitle.append(node('span', 'git-detail-label', '改动预览'), detailPath);
+      const previewLabel = node('span', 'git-detail-label', '改动预览');
+      detailTitle.append(previewLabel, detailPath);
       const content = node('pre', 'git-pending-content', files.size ? '请选择文件查看改动' : '暂无内容');
       const showPreview = result => {
         content.replaceChildren();
@@ -632,6 +751,13 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       const previewCache = new Map(), pendingPreviews = new Map();
       let activePreview = '', firstPreview = null;
       const request = dialogSeq, repositoryTarget = target();
+      const key = gitStatusKey(repositoryTarget.account, repositoryTarget.fullName);
+      const folderId = localStatuses.get(key)?.folderId;
+      const firstPath = files.keys().next().value;
+      const savedDiff = opening && firstDiffs.get(key);
+      const firstResult = savedDiff?.path === firstPath && savedDiff?.branch === status.branch &&
+        savedDiff.localPath === status.localPath ? savedDiff.result : null;
+      const branch = status.branch, cwd = status.localPath;
       const checkboxes = [];
       const syncSelectionMeta = () => {
         if (!uncommittedCount) return;
@@ -667,32 +793,55 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
           detailPath.textContent = path; detailPath.title = path;
           content.classList.remove('is-empty', 'is-loading'); content.replaceChildren();
           content.scrollTop = 0; content.scrollLeft = 0;
-          if (previewCache.has(path)) { showPreview(previewCache.get(path)); return; }
+          if (previewCache.has(path)) {
+            content.removeAttribute('aria-busy'); previewLabel.textContent = '改动预览';
+            showPreview(previewCache.get(path)); return;
+          }
           const isCurrent = () => alive && request === dialogSeq && preview === previewSeq && list.isConnected;
+          const previous = path === firstPath && firstResult;
+          content.setAttribute('aria-busy', 'true');
+          previewLabel.textContent = previous ? '改动预览 · 更新中' : '改动预览';
+          if (previous) showPreview(previous);
           const loadingTimer = setTimeout(() => {
-            if (isCurrent()) { content.classList.add('is-loading'); content.textContent = '正在读取…'; }
+            if (!previous && isCurrent()) { content.classList.add('is-loading'); content.textContent = '正在读取…'; }
           }, 150);
           try {
             if (!pendingPreviews.has(path)) {
               const pending = call('gitFilePreview', { ...repositoryTarget, file: path }).then(result => {
                 previewCache.set(path, result);
                 if (previewCache.size > 20) previewCache.delete(previewCache.keys().next().value);
+                if (path === firstPath && alive && request === dialogSeq && list.isConnected &&
+                    folderId && localStatuses.get(key)?.folderId === folderId && localStatuses.get(key)?.localPath === cwd &&
+                    (!signedIn || signedIn.has(repositoryTarget.account))) {
+                  firstDiffs.delete(key);
+                  firstDiffs.set(key, { path, branch, localPath: cwd, result });
+                  if (firstDiffs.size > 8) firstDiffs.delete(firstDiffs.keys().next().value);
+                }
                 return result;
               }).finally(() => pendingPreviews.delete(path));
               pendingPreviews.set(path, pending);
             }
             const result = await pendingPreviews.get(path);
-            if (isCurrent()) showPreview(result);
+            if (isCurrent() && (!previous || previous.text !== result.text || previous.truncated !== result.truncated)) showPreview(result);
+            if (isCurrent() && restore?.path === path) {
+              content.scrollTop = restore.top; content.scrollLeft = restore.left;
+            }
           } catch (error) {
-            if (isCurrent()) { activePreview = ''; content.classList.remove('is-loading'); content.textContent = error.message; }
-          } finally { clearTimeout(loadingTimer); }
+            if (isCurrent()) {
+              if (path === firstPath) firstDiffs.delete(key);
+              activePreview = ''; content.classList.remove('is-loading', 'is-empty'); content.textContent = error.message;
+            }
+          } finally {
+            clearTimeout(loadingTimer);
+            if (isCurrent()) { content.removeAttribute('aria-busy'); previewLabel.textContent = '改动预览'; }
+          }
         };
         const row = button('', '', () => {
           if (mutating) return;
           if (checkbox && !checkbox.disabled) { checkbox.checked = !checkbox.checked; checkbox.dispatchEvent(new Event('change', { bubbles: true })); }
           else void loadPreview();
         }, 'git-pending-row');
-        firstPreview ||= loadPreview;
+        if (!firstPreview || restore?.path === path) firstPreview = loadPreview;
         row.removeAttribute('id'); row.setAttribute('aria-pressed', 'false'); row.title = path;
         const badge = node('span', 'git-pending-status', label); badge.dataset.kind = label;
         row.append(icon(['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z', 'M14 2v6h6']), node('span', 'git-pending-path', path), badge);
@@ -700,7 +849,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
         if (fileStatusByPath.has(path)) {
           const code = fileStatusByPath.get(path) || '';
           checkbox = node('input'); checkbox.type = 'checkbox'; checkbox.value = path; checkbox.setAttribute('aria-label', '推送 ' + path);
-          checkbox.checked = draft?.paths.has(path) ? draft.selected.has(path) : defaultSelectedFile(path, code);
+          checkbox.checked = !/U|AA|DD/.test(code) && (draft?.paths.has(path) ? draft.selected.has(path)
+            : !restore?.edited && defaultSelectedFile(path, code));
           checkbox.disabled = !canPush || /U|AA|DD/.test(code);
           checkbox.addEventListener('change', () => { syncSelectionMeta(); void loadPreview(); });
           checkboxes.push(checkbox);
@@ -710,11 +860,14 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       }
       syncSelectionMeta();
       body.append(list);
+      if (restore) navigation.scrollTop = restore.listTop;
       void firstPreview?.();
       const footer = node('div', 'git-commit-footer');
       if (status.files?.length) {
         const label = node('label', 'git-field', '提交说明');
-        const commit = node('input'); commit.id = 'gitCommitMessage'; commit.type = 'text'; commit.placeholder = '说明这次修改，留空由 AI 自动填写'; commit.maxLength = 500; commit.value = draft?.message || '';
+        const commit = restore?.input || node('input');
+        commit.id = 'gitCommitMessage'; commit.type = 'text'; commit.placeholder = '说明这次修改，留空由 AI 自动填写';
+        commit.maxLength = 500; commit.value = draft?.message || '';
         label.append(commit); footer.append(label);
       }
       /** @type {HTMLButtonElement} */
@@ -722,6 +875,7 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       upload.disabled = !canPush || !!status.detached || (!status.files?.length && !status.ahead && !(status.hasCommits && status.hasUpstream === false));
       actions.append(upload); actions.classList.add('git-bottom-actions');
       footer.append(actions); body.append(footer); placeDialogFeedback();
+      if (restore?.focused && restore.input?.isConnected) restore.input.focus({ preventScroll: true });
     }
     syncDialogControls();
   }
@@ -764,28 +918,81 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     } finally { if (alive) operationControls(false); }
   }
   const target = () => ({ account: selected.account || account, fullName: selected.fullName });
-  async function openRepository(repo, { from = view === 'picker' ? 'picker' : origin } = {}) {
+  function openingView(repo, key) {
+    const entry = localStatuses.get(key);
+    if (!repo.localPath || entry?.localPath !== repo.localPath || entry.folderId !== repo.folderId ||
+        (signedIn && !signedIn.has(repo.account || account))) return null;
+    return entry.snapshot;
+  }
+  function renderKnownDetails(repo, key) {
+    const entry = localStatuses.get(key);
+    const branch = entry?.branch || repo.defaultBranch;
+    const rows = [['账号', repo.account || account], [entry?.branch ? '分支' : '默认分支', branch]];
+    if (repo.localPath) rows.push(['本地目录', repo.localPath]);
+    if (entry?.filesCount) rows.push(['待提交', `${entry.filesCount} 个文件`]);
+    if (repo.description) rows.push(['说明', repo.description]);
+    body.replaceChildren(summary(rows));
+  }
+  async function openRepository(repo, { from = view === 'picker' ? 'picker' : origin, retry = null } = {}) {
     if (mutating || authenticating) return;
+    if (view === 'picker') pickerScroll = remote.list.scrollTop;
     if (repo.account) account = repo.account;
     const request = ++dialogSeq, requestedAccount = repo.account || account;
     origin = from; view = 'manage'; listSeq++; loading = false;
     back.hidden = origin !== 'picker';
     dialog.dataset.view = 'manage';
-    selected = repo; status = null; title.textContent = repo.fullName;
-    body.replaceChildren(node('p', 'git-loading', '正在读取仓库状态…')); dialogMessage(); openDialog();
+    const key = gitStatusKey(requestedAccount, repo.fullName);
+    const initial = retry ? null : openingView(repo, key);
+    selected = repo; status = initial; title.textContent = repo.fullName;
+    const read = call('gitRepositoryStatus', { account: requestedAccount, fullName: repo.fullName });
+    let edited = false;
+    const markEdited = () => { edited = true; };
+    const locked = [];
+    if (initial) {
+      renderManagement(null, { opening: true });
+      // A snapshot is usable for review, but never authorizes a mutation.
+      for (const id of ['gitRepoUpload', 'gitRepoUpdate', 'gitRepoRefresh', 'gitRepoOpen']) {
+        const control = getButton(id);
+        if (control && !control.disabled) { control.disabled = true; locked.push(control); }
+      }
+      body.addEventListener('input', markEdited);
+      body.addEventListener('change', markEdited);
+    } else {
+      renderKnownDetails(repo, key);
+    }
+    body.setAttribute('aria-busy', 'true');
+    dialogMessage(); openDialog();
     try {
-      const result = await call('gitRepositoryStatus', { account: requestedAccount, fullName: repo.fullName });
+      const result = await read;
       if (!alive || request !== dialogSeq || requestedAccount !== account) return;
       status = result;
-      if (status.localPath) recordLocalStatus(status, repo);
-      renderManagement();
+      if (status.localPath) recordLocalStatus(status, repo, true);
+      else { localStatuses.delete(key); firstDiffs.delete(key); }
+      if (retry && retry.localPath === result.localPath && retry.branch === result.branch) {
+        renderManagement(retry.draft);
+      } else if (sameReview(initial, result)) {
+        locked.forEach(control => { control.disabled = false; });
+      } else if (initial && initial.localPath === result.localPath && initial.branch === result.branch) {
+        const input = commitInput(), content = body.querySelector('.git-pending-content');
+        const restore = { input, focused: input === doc.activeElement, edited,
+          listTop: body.querySelector('#gitUploadFiles')?.scrollTop || 0,
+          path: body.querySelector('.git-detail-path')?.textContent, top: content?.scrollTop || 0, left: content?.scrollLeft || 0 };
+        renderManagement(captureUploadDraft(), { restore });
+      } else renderManagement();
     } catch (error) {
       if (!alive || request !== dialogSeq) return;
+      firstDiffs.delete(key);
+      localStatuses.delete(key);
+      const saved = initial && edited ? { localPath: initial.localPath, branch: initial.branch, draft: captureUploadDraft() } : retry;
       const actions = node('div', 'git-repo-actions');
-      actions.append(button('gitRepoRetry', '重试', () => void openRepository(repo)), button('gitRepoAuth', '登录或切换账号', () => void openPicker()));
+      actions.append(button('gitRepoRetry', '重试', () => void openRepository(repo, { retry: saved })), button('gitRepoAuth', '登录或切换账号', () => void openPicker()));
       if (repo.localPath) actions.append(button('gitRepoOpen', '打开文件夹', () => void openFolder(repo)));
       body.replaceChildren(actions);
       dialogMessage(error.message, true);
+    } finally {
+      body.removeEventListener('input', markEdited);
+      body.removeEventListener('change', markEdited);
+      if (request === dialogSeq) body.removeAttribute('aria-busy');
     }
   }
   function syncDialogControls() {
@@ -822,9 +1029,10 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
       const repository = result.repository || repo;
       if (repository && repo) Object.assign(repo, repository);
       status = result.status || await call('gitRepositoryStatus', target());
+      if (openCloned) await loadLocalRepositories();
       if (status.localPath) recordLocalStatus(status, repository || repo);
       renderManagement(); dialogMessage(progressButton ? '' : success); progress('正在刷新…'); renderRepositories();
-      await loadLocalRepositories();
+      if (!openCloned) await loadLocalRepositories();
       try { await onChanged?.(status.localPath); }
       catch (error) { dialogMessage(`${success}，刷新文件列表失败：${error.message}`, true); }
       if (openCloned) {
@@ -882,6 +1090,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
   }
   function createRepository() {
     if (!account || mutating) return;
+    if (view === 'picker') pickerScroll = remote.list.scrollTop;
+    if (loadedAccount !== account) resetPicker();
     const request = ++dialogSeq, requestedAccount = account;
     view = 'create'; origin = 'picker';
     dialog.dataset.view = 'create';
@@ -914,7 +1124,8 @@ export function initGitRepositories({ root = document, api = window.halo, onOpen
     name.addEventListener('input', () => { submit.disabled = !name.value.trim(); });
     actions.append(submit); body.append(nameLabel, descriptionLabel, privateLabel, actions); openDialog(); name.focus();
   }
-  listen(remote.search, 'input', renderRepositories);
+  listen(remote.search, 'input', () => { pickerScroll = 0; renderRepositories(); });
+  listen(doc, 'halo:github-accounts', event => syncAccounts(event.detail));
   listen(elements.browse, 'click', () => void openPicker());
   listen(elements.create, 'click', () => void openPicker({ create: true }));
   if (elements.refresh) {

@@ -33,7 +33,7 @@ const image = shape({ type: oneOf('image'), data: name, mimeType: value => typeo
 const imageRef = value => record(value) && index(value.message) && index(value.part) &&
   (value.toolCallId === undefined ? optional(index)(value.inline) : name(value.toolCallId) && value.inline === undefined);
 const submission = [text, optional(shape({ images: optional(array(image)), names: optional(array(text)), preview: nullable(record) })), optional(name)];
-const queue = { sessionId: name, index, queue: array(text) };
+const queue = { sessionId: name, index, queue: array(text), revision: index };
 const recording = shape({ enabled: bool });
 const file = shape({ path: name, content: text, revision: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) });
 const state = shape({ ready: bool, sessionId: nullable(name), cwd: nullable(name) });
@@ -48,7 +48,7 @@ const requests = {
   'halo:abort': [optional(name)],
   'halo:compact': [optional(text), optional(name)],
   'halo:queue-promote': [shape(queue)],
-  'halo:queue-remove': [shape({ ...queue, kind: oneOf('steering','followUp'), revision: index, edit: optional(bool) })],
+  'halo:queue-remove': [shape({ ...queue, kind: oneOf('steering','followUp'), edit: optional(bool) })],
   'halo:get-state': [],
   'halo:snapshot-view': [optional(bool)],
   'halo:history-page': [shape({ sessionId: name, before: index })],

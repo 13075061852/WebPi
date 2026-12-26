@@ -1,10 +1,10 @@
 import { historyQuestion, historyAnswer } from '../shared/message-files.mjs';
 
 /** The model context is compacted/edited; it is not the visible transcript. */
-export function conversationHistory(session) {
+export function conversationHistory(session, branch = session?.sessionManager?.getBranch?.()) {
   const live = session?.messages || [];
-  if (!session?.sessionManager?.getBranch) return live;
-  const messages = session.sessionManager.getBranch()
+  if (!branch) return live;
+  const messages = branch
     .filter(entry => entry.type === 'message')
     .map(entry => entry.message);
   // Public message events arrive before SDK persistence. Retain that live tail
@@ -24,6 +24,37 @@ export function conversationHistory(session) {
     else messages.push(message);
   }
   return messages;
+}
+
+// Pi saves the summary and pre-compaction count. Rebuild its original estimate
+// at that entry, without moving the active leaf or including later messages.
+const compactionEstimates = new WeakMap();
+export function historyCompactions(branch, page, sdk) {
+  const records = [];
+  const end = page.before + page.messages.length;
+  let offset = 0, byId;
+  for (const entry of branch || []) {
+    if (entry.type === 'message') {
+      if (++offset > end) break;
+      continue;
+    }
+    // A boundary belongs to the page containing the preceding message.
+    if (entry.type !== 'compaction' || (page.before && offset <= page.before)) continue;
+    let after = entry.estimatedTokensAfter ?? compactionEstimates.get(entry);
+    if (after == null && entry.id && sdk?.buildSessionProjection && sdk.estimateTokens) {
+      try {
+        byId ??= new Map(branch.map(item => [item.id, item]));
+        const { messages } = sdk.buildSessionProjection(branch, entry.id, byId);
+        after = messages.reduce((sum, message) => sum + sdk.estimateTokens(message), 0);
+        compactionEstimates.set(entry, after);
+      } catch { /* Older sessions can still show the saved summary without counts. */ }
+    }
+    records.push({
+      offset, id: entry.id, summary: typeof entry.summary === 'string' ? entry.summary : '',
+      tokensBefore: entry.tokensBefore, estimatedTokensAfter: after,
+    });
+  }
+  return records;
 }
 
 // Use an exclusive offset from the *start* of the branch. New events at the

@@ -5,6 +5,7 @@ export function initGitHubSettings({ root = document, api = window.halo } = {}) 
   let busy = false, seq = 0;
   /** @param {GitHubStatus} state */
   function render(state) {
+    get('githubAccounts').ownerDocument.dispatchEvent(new CustomEvent('halo:github-accounts', { detail: state.accounts || [] }));
     get('githubAuthStatus').textContent = state.accounts?.length ? '已授权' : '未授权';
     get('githubAuthStatus').classList.toggle('ready', !!state.accounts?.length);
     get('githubSettings').dataset.state = state.accounts?.length ? 'ready' : 'unknown';

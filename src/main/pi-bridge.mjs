@@ -13,13 +13,13 @@ import { serverTools } from './server-tools.mjs';
 import { registerNaiveProvider } from './naive-provider.mjs';
 import { registerStepfunProvider } from './stepfun-provider.mjs';
 import { createDynamicModelManager } from './dynamic-models.mjs';
-import { promoteQueuedMessage, removeQueuedMessage } from './queue-promotion.mjs';
+import { installImmediateSteering, promoteQueuedMessage, removeQueuedMessage } from './queue-promotion.mjs';
 import { startCompactionQueue } from './compaction-queue.mjs';
 import { OutputRate } from '../shared/output-rate.mjs';
 import { refreshBillingFx } from './billing-fx.mjs';
 import { forgetConversation, renameConversation } from './conversation-meta.mjs';
 import { ConversationIndex } from './conversation-index.mjs';
-import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage, isReadImagePart } from './conversation-history.mjs';
+import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage, isReadImagePart } from './conversation-history.mjs';
 import { imageTool, resolveImageCredential } from "./image-generation.mjs";
 import { videoTool } from "./video-generation.mjs";
 import { videoSubtitlesTool } from "./video-subtitles.mjs";
@@ -686,6 +686,7 @@ async _doStart() {
     const ctx = {
       key: PiBridge.normPath(runtime.session.sessionFile || file || cwd),
       runtime,
+      interruptForSteering: installImmediateSteering(runtime.session),
       cwd,
       createdAt: Date.now(),
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
@@ -732,6 +733,8 @@ async _doStart() {
         }
       } catch {}
       ctx.eventSeq = (ctx.eventSeq || 0) + 1;
+      if (event.type === 'compaction_start') ctx.compactionReason = event.reason;
+      if (event.type === 'compaction_end') ctx.compactionReason = undefined;
       if (event.type === "agent_start") { ctx.startedAt = Date.now(); ctx.activeTools = {}; ctx.imageProgress = {}; ctx.videoProgress = {}; ctx.partial = null; }
       if (event.type === 'message_start' && event.message?.role === 'user') {
         ctx.outputRate = new OutputRate();
@@ -1546,7 +1549,7 @@ async _doStart() {
       if (disposition === 'handled') {
         const index = bucket.indexOf(names);
         if (index >= 0) bucket.splice(index, 1);
-      }
+      } else ctx.interruptForSteering(ctx.compactionEnqueues ? 'manual' : ctx.compactionReason);
       return this.publicState();
     } catch (error) {
       const index = bucket.indexOf(names);
@@ -1585,15 +1588,20 @@ async _doStart() {
     }
   }
 
-  async promoteQueued({ sessionId, index, queue }) {
+  async promoteQueued({ sessionId, index, queue, revision }) {
+    this.assertCurrentSession(sessionId);
     const ctx = this.#focusedCtx();
     if (!ctx || ctx.runtime.session.sessionId !== sessionId) throw new Error('会话已切换，请重新确认');
+    if (!Number.isSafeInteger(revision) || revision !== (ctx.queueRevision || 0)) throw new Error('队列已变化，请重新确认');
+    const session = ctx.runtime.session;
+    if (!session.isStreaming && !ctx.compactionEnqueues) throw new Error('当前任务已结束，消息仍在队列中');
     const names = ctx.queueAttachments || { steering: [], followUp: [] };
-    const previous = { steering: names.steering.map(items => [...items]), followUp: names.followUp.map(items => [...items]) };
-    await promoteQueuedMessage(ctx.runtime.session, index, queue, (kind, oldIndex) => {
-      const bucket = (ctx.queueAttachments ||= { steering: [], followUp: [] })[kind];
-      bucket.push(oldIndex === -1 ? previous.followUp[index] || [] : previous[kind][oldIndex] || []);
+    if (names.steering.length !== session.getSteeringMessages().length ||
+        names.followUp.length !== session.getFollowUpMessages().length) throw new Error('队列正在更新，请稍后重试');
+    promoteQueuedMessage(session, index, queue, () => {
+      names.steering.push(...names.followUp.splice(index, 1));
     });
+    ctx.interruptForSteering(ctx.compactionEnqueues ? 'manual' : ctx.compactionReason);
     return this.publicState();
   }
 
@@ -1634,12 +1642,13 @@ async _doStart() {
     const ctx = this.#focusedCtx();
     if (!ctx) throw new Error("Session not ready");
     if (ctx.busy || ctx.runtime.session.isStreaming) throw new Error('任务进行中，请等待完成后再压缩上下文');
+    ctx.compactionStartLeaf = ctx.runtime.session.sessionManager?.getLeafId?.();
     ctx.compactionEnqueues = new Set();
     ctx.compactionCancelled = false;
     ctx.busy = (ctx.busy || 0) + 1;
     try {
       const res = await ctx.runtime.session.compact(customInstructions);
-      return { ok: true, summary: String(res?.summary || "").slice(0, 1200), tokensBefore: res?.tokensBefore, estimatedTokensAfter: res?.estimatedTokensAfter };
+      return { ok: true, summary: String(res?.summary || ""), tokensBefore: res?.tokensBefore, estimatedTokensAfter: res?.estimatedTokensAfter };
     } finally {
       // Input handlers can still be accepting a message as compaction finishes.
       // Keep this context captured even if the user focuses another session.
@@ -1649,6 +1658,7 @@ async _doStart() {
         await Promise.allSettled(submissions);
       }
       ctx.compactionEnqueues = null;
+      delete ctx.compactionStartLeaf;
       const running = ctx.compactionCancelled ? Promise.resolve() : startCompactionQueue(ctx.runtime.session);
       void running.catch(error => this.emit('halo:error', { message: `队列执行失败：${error?.message || error}` }))
         .finally(() => this.pushState());
@@ -1949,11 +1959,13 @@ async _doStart() {
   snapshotView(recent = false) {
     const ctx = this.#pool.get(this.#focusedKey);
     const queue = ctx?.queueAttachments || { steering: [], followUp: [] };
-    const page = recent && this.session?.sessionId ? this.historyPage(this.session.sessionId) : {
-      before: 0, messages: this.snapshotMessages(), turnTimings: this.store.data.turnTimings?.[this.session?.sessionId] || {},
-    };
+    const page = this.#snapshotHistory(recent && !!this.session?.sessionId);
+    // Pi can save the entry before the compact IPC reply (extension hooks or queued input).
+    const latest = page.compactions.at(-1);
+    const compactionSaved = !!(ctx?.compactionEnqueues && latest?.id && latest.id !== ctx.compactionStartLeaf &&
+      latest.id === this.session.sessionManager?.getLeafId?.());
     return {
-      state: this.publicState(), ...page, seq: ctx?.eventSeq || 0,
+      state: this.publicState(), ...page, compactionSaved, seq: ctx?.eventSeq || 0,
       queued: { steering: [...(this.session?.getSteeringMessages?.() || [])], followUp: [...(this.session?.getFollowUpMessages?.() || [])],
         steeringAttachments: queue.steering.map(names => [...names]), followUpAttachments: queue.followUp.map(names => [...names]), revision: ctx?.queueRevision || 0 },
       partial: ctx?.partial ? structuredClone(ctx.partial) : null,
@@ -1961,8 +1973,12 @@ async _doStart() {
     };
   }
 
-  #focusedHistory(sessionId) {
+  #checkHistorySession(sessionId) {
     if (!this.session || !sessionId || sessionId !== this.session.sessionId) throw Error('会话已切换，请重新打开对话');
+  }
+
+  #focusedHistory(sessionId) {
+    this.#checkHistorySession(sessionId);
     return conversationHistory(this.session);
   }
 
@@ -1979,13 +1995,23 @@ async _doStart() {
   }
 
   historyPage(sessionId, before = undefined) {
-    const page = historyPage(this.#focusedHistory(sessionId), before);
-    const timings = this.store.data.turnTimings?.[sessionId] || {};
-    const turnTimings = {};
-    for (const message of page.messages) {
-      if (message.role === 'user' && Object.hasOwn(timings, message.timestamp)) turnTimings[message.timestamp] = timings[message.timestamp];
+    this.#checkHistorySession(sessionId);
+    return this.#snapshotHistory(true, before);
+  }
+
+  #snapshotHistory(paginate, before = undefined) {
+    const branch = this.session?.sessionManager?.getBranch?.();
+    const messages = conversationHistory(this.session, branch);
+    const page = paginate ? historyPage(messages, before) : { before: 0, messages };
+    const compactions = historyCompactions(branch, page, pi);
+    const timings = this.store.data.turnTimings?.[this.session?.sessionId] || {};
+    const turnTimings = paginate ? {} : timings;
+    if (paginate) {
+      for (const message of page.messages) {
+        if (message.role === 'user' && Object.hasOwn(timings, message.timestamp)) turnTimings[message.timestamp] = timings[message.timestamp];
+      }
     }
-    return { before: page.before, messages: this.snapshotMessages(page.messages), turnTimings };
+    return { before: page.before, messages: this.snapshotMessages(page.messages), compactions, turnTimings };
   }
 
   snapshotMessages(msgs = conversationHistory(this.session)) {
@@ -2043,6 +2069,7 @@ async _doStart() {
     try {
       for (const { runtime } of sessions) {
         await runtime.session.reload();
+        runtime.session.agent.steeringMode = 'all';
         runtime.session.agent.followUpMode = 'one-at-a-time';
       }
       this.pushState();

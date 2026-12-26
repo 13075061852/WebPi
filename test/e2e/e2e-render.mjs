@@ -4,10 +4,12 @@
  * Verifies the full renderer pipeline without depending on network/model access.
  */
 import { spawn } from "node:child_process";
-import { writeFileSync, mkdtempSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import net from 'node:net';
+import { pathToFileURL } from 'node:url';
+import { resolvePiSdkEntry } from '../../src/main/pi-runtime.mjs';
 import { devElectronExecutable } from '../../scripts/dev-electron-icon.mjs';
 
 const probe = net.createServer();
@@ -19,6 +21,52 @@ const profile = path.join(fixture, 'profile'), workspace = path.join(fixture, 'w
 for (const dir of [profile, workspace, agent]) mkdirSync(dir);
 writeFileSync(path.join(profile, 'halo-settings.json'), JSON.stringify({ cwd:workspace, projects:[{cwd:workspace}] }));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL|ELECTRON_RUN_AS_NODE)/i.test(key)));
+// Keep the actual SDK and bridge. The provider deliberately never finishes
+// either response, so only a real abort + resumed request can pass this test.
+const sdkUrl = JSON.stringify(pathToFileURL(resolvePiSdkEntry()).href);
+env.PI_HALO_PI_PATH = path.join(fixture, 'steering-sdk.mjs');
+writeFileSync(env.PI_HALO_PI_PATH, `
+export * from ${sdkUrl};
+import * as sdk from ${sdkUrl};
+import { readFile } from 'node:fs/promises';
+import { createAssistantMessageEventStream } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
+export async function createAgentSessionRuntime(...args) {
+  const runtime = await sdk.createAgentSessionRuntime(...args);
+  const session = runtime.session;
+  session.compact = async outcome => {
+    const file = new URL('./compact-' + outcome + '.json', import.meta.url);
+    for (let i = 0; i < 600; i++) {
+      try {
+        const result = JSON.parse(await readFile(file, 'utf8'));
+        if (result.error) throw new Error(result.error);
+        return result;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+    throw new Error('Compaction fixture timed out');
+  };
+  const original = session.prompt.bind(session);
+  session.prompt = (prompt, ...options) => {
+    if (prompt !== '测试即时介入') return original(prompt, ...options);
+    session.agent.streamFunction = (model, context, {signal}) => {
+      const stream = createAssistantMessageEventStream();
+      const text = context.messages.filter(m => m.role === 'user').at(-1).content[0].text === '直接介入'
+        ? '正在按新指令处理' : '正在处理原指令';
+      const partial = { role:'assistant', model:model.id, api:model.api, provider:model.provider,
+        timestamp:Date.now(), content:[{type:'text', text}], stopReason:'stop',
+        usage:{input:1,output:1,totalTokens:2,cacheWrite:0,cacheRead:0,cost:{total:0}} };
+      stream.push({type:'start',partial});
+      stream.push({type:'text_delta',contentIndex:0,delta:text,partial});
+      const stop = () => stream.push({type:'error',reason:'aborted',error:{...partial,stopReason:'aborted'}});
+      if (signal.aborted) stop(); else signal.addEventListener('abort',stop,{once:true});
+      return stream;
+    };
+    return session._startRun({messageType:'user',prompt});
+  };
+  return runtime;
+}`);
 Object.assign(env, { USERPROFILE:fixture, HOME:fixture, APPDATA:path.join(fixture,'roaming'), LOCALAPPDATA:path.join(fixture,'local'), PI_CODING_AGENT_DIR:agent, PI_OFFLINE:'1', GH_CONFIG_DIR:path.join(fixture,'gh'), GCM_CREDENTIAL_STORE:'plaintext', GCM_PLAINTEXT_STORE_PATH:path.join(fixture,'empty-gcm-store') });
 const electron = spawn(
   process.platform === "win32" ? await devElectronExecutable(path.resolve('.')) : "node_modules/.bin/electron",
@@ -159,6 +207,28 @@ if (!domCheck.turns || !domCheck.mdText.includes("项目结构") || !domCheck.ha
   process.exit(1);
 }
 console.log("DOM VERIFY OK");
+// Exercise the real preload/IPC/SDK queue, not just a synthetic queue event.
+let sessionReady = false;
+for (let i = 0; i < 60; i++) {
+  sessionReady = await evalJS('(async () => !!(await window.halo.getState()).data?.ready)()');
+  if (sessionReady) break;
+  await sleep(250);
+}
+if (!sessionReady) { electron.kill(); throw new Error('Queue removal test requires an initialized session'); }
+const queueSetup = await evalJS(`(async () => {
+  window.__steeringRun = window.halo.prompt('测试即时介入');
+  for (let i = 0; i < 60 && !document.querySelector('#messages').textContent.includes('正在处理原指令'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  if (!document.querySelector('#messages').textContent.includes('正在处理原指令')) return false;
+  const first = await window.halo.followUp('等待撤回');
+  const second = await window.halo.followUp('继续等待');
+  const third = await window.halo.followUp('直接介入');
+  return first.ok && second.ok && third.ok;
+})()`);
+if (!queueSetup) { electron.kill(); throw new Error('Could not create real queued messages'); }
+await send('Emulation.setDeviceMetricsOverride', { width: 720, height: 580, deviceScaleFactor: 1, mobile: false });
+await sleep(300);
 await evalJS("document.querySelector('#queueRow').style.width = '400px'");
 const queueVisible = await evalJS(`(() => {
   const button = document.querySelector('.queue-promote');
@@ -172,33 +242,24 @@ if (!queueVisible) { electron.kill(); throw new Error('Queue actions must be dir
 await screenshot('test/shot-queue-compact.png');
 await evalJS("document.querySelector('#queueRow').style.width = ''");
 
-// Exercise the real preload/IPC/SDK queue, not just a synthetic queue event.
-let sessionReady = false;
-for (let i = 0; i < 60; i++) {
-  sessionReady = await evalJS('(async () => !!(await window.halo.getState()).data?.ready)()');
-  if (sessionReady) break;
-  await sleep(250);
-}
-if (!sessionReady) { electron.kill(); throw new Error('Queue removal test requires an initialized session'); }
-const queueSetup = await evalJS(`(async () => {
-  const first = await window.halo.followUp('等待撤回');
-  const second = await window.halo.followUp('继续等待');
-  const third = await window.halo.followUp('直接介入');
-  return first.ok && second.ok && third.ok;
-})()`);
-if (!queueSetup) { electron.kill(); throw new Error('Could not create real queued messages'); }
+await send('Emulation.clearDeviceMetricsOverride');
 const queuePromote = await evalJS(`(async () => {
   const target = [...document.querySelectorAll('#queueRow .queue-chip')].find(row => row.querySelector('.queue-text')?.textContent === '直接介入');
   target.querySelector('.queue-promote').click();
   for (let i = 0; i < 30; i++) {
     await new Promise(resolve => setTimeout(resolve, 50));
-    const row = [...document.querySelectorAll('#queueRow .queue-chip')].find(row => row.querySelector('.queue-text')?.textContent === '直接介入');
-    if (row?.textContent.includes('调整方向') && !row.querySelector('.queue-promote')) return true;
+    const messages = document.querySelector('#messages');
+    if (messages.textContent.includes('正在按新指令处理')) {
+      return messages.textContent.split('直接介入').length === 2 && !messages.querySelector('.error-card') &&
+        document.querySelector('#btnSend').classList.contains('streaming') &&
+        !document.querySelector('#queueRow').textContent.includes('直接介入');
+    }
   }
   return false;
 })()`);
 if (!queuePromote) { electron.kill(); throw new Error('One click must promote the real queued message immediately'); }
 console.log('QUEUE DIRECT PROMOTE UI OK');
+await sleep(500);
 await screenshot('test/shot-queue-remove.png');
 const queueRemove = await evalJS(`(async () => {
   const rows = [...document.querySelectorAll('#queueRow .queue-chip')];
@@ -237,40 +298,161 @@ const queueEdit = await evalJS(`(async () => {
 })()`);
 if (!queueEdit) { electron.kill(); throw new Error('Editing must restore text, file references and images, preserving the existing draft and other queued messages'); }
 await screenshot('test/shot-queue-edit.png');
+await evalJS(`(async () => {
+  await window.halo.abort();
+  await window.__steeringRun;
+  delete window.__steeringRun;
+})()`);
+if (!await evalJS("document.querySelector('#queueRow .queue-promote')?.hidden")) {
+  electron.kill(); throw new Error('Stopped tasks must not offer steering');
+}
 await evalJS(`document.querySelector('#input').value = ''; document.querySelector('#input').dispatchEvent(new Event('input', { bubbles:true })); document.querySelector('#attachRow .attach-remove').click()`);
 console.log('QUEUE EDIT UI OK (text, file reference, image and existing draft)');
 
-// Exercise the production compaction renderer with a controlled pending API.
-// This keeps the waiting state observable without making a model request.
-const rendererSource = readFileSync('src/renderer/js/app.js', 'utf8');
-const compactSource = rendererSource.slice(rendererSource.indexOf('async function compactConversation('), rendererSource.indexOf('\nasync function send()', rendererSource.indexOf('async function compactConversation(')));
+// Keep the real renderer, IPC, session pool and history restoration path.
+// Only the provider-backed compaction itself is held by the offline fixture.
+async function waitForCompactionUI(condition, label) {
+  for (let i = 0; i < 100; i++) {
+    if (await evalJS(`(async () => !!(${condition}))()`)) return;
+    await sleep(50);
+  }
+  await screenshot('shot-compaction-failed.png');
+  electron.kill();
+  throw new Error(label);
+}
+const summaryText = [
+  '## Goal', '使用 Windows 画图绘制一只赛博虎，并保存成品。',
+  '## Constraints & Preferences', '- 保留像素风格和霓虹配色。',
+  '## Progress', '### Done', '- [x] 完成机械虎头与装甲。', '- [x] 保存为 `output/赛博虎.png`。',
+  '### In Progress', '- [ ] 补充夜景背景。', '## Key Decisions', '- **图像格式**  使用 PNG 保留细节。',
+  '## Next Steps', '1. 核对成品。', '## Critical Context', '<img src=x onerror=alert(1)>',
+  '![缩略图](https://example.invalid/preview.png)', '', '```', '## Goal', '```', '',
+  '<modified-files>', 'output/' + '长路径'.repeat(40) + '/赛博虎.png', '</modified-files>',
+].join('\n');
+const compactionSizes = [[684, 754, 'light'], [520, 580, 'dark']];
+await evalJS("document.querySelector('#queueRow .queue-remove').click()");
+await waitForCompactionUI("document.querySelector('#queueRow').hidden", 'Could not clear the stopped run queue');
+const owner = await evalJS("(async () => (await window.halo.getState()).data)()");
+const ownerId = JSON.stringify(owner.sessionId);
+const ownerButton = `[...document.querySelectorAll('.project-conversation-name')].find(el => el.dataset.conversationFile === ${JSON.stringify(owner.sessionFile)})`;
+async function startCompaction(outcome) {
+  await evalJS(`(() => {
+    const input = document.querySelector('#input');
+    input.value = '/compact ${outcome}';
+    input.dispatchEvent(new Event('input', { bubbles:true }));
+    document.querySelector('#btnSend').click();
+  })()`);
+  await waitForCompactionUI("(await window.halo.getState()).data.isCompacting && document.querySelector('.compaction-notice.is-compacting')", 'Compaction did not start');
+  await evalJS("window.__compactTest = document.querySelector('.compaction-notice.is-compacting'); true");
+}
+async function switchAway() {
+  await evalJS("document.querySelector('#btnChatNewSession').click()");
+  await waitForCompactionUI(`(await window.halo.getState()).data.sessionId !== ${ownerId} &&
+    document.querySelector('#conversationWaiting').hidden && ${ownerButton}`, 'Could not switch away from the compacting session');
+  if (await evalJS("!!document.querySelector('.compaction-notice')")) {
+    electron.kill(); throw new Error('Compaction notice leaked to another session');
+  }
+}
+async function restoreOwner() {
+  await evalJS(`${ownerButton}.click()`);
+  await waitForCompactionUI(`(await window.halo.getState()).data.sessionId === ${ownerId} &&
+    document.querySelector('#conversationWaiting').hidden && document.querySelector('#messages .msg.user')`, 'Could not restore the compacting session');
+}
+async function finishCompaction(outcome) {
+  const resultFile = path.join(fixture, 'compact-' + outcome + '.json');
+  writeFileSync(resultFile + '.tmp', JSON.stringify(outcome === 'failure'
+    ? { error: '测试失败' }
+    : { summary: summaryText, tokensBefore: 139047, estimatedTokensAfter: 27074 }));
+  renameSync(resultFile + '.tmp', resultFile);
+  await waitForCompactionUI(`window.__compactTest.isConnected === ${outcome !== 'background'} && !window.__compactTest.hasAttribute('aria-busy') &&
+    !document.querySelector('.compaction-notice.is-compacting') &&
+    window.__compactTest.textContent.includes('${outcome === 'failure' ? '压缩失败' : '上下文压缩完成'}')`, 'Compaction animation must stop on ' + outcome);
+  await evalJS("delete window.__compactTest");
+}
 await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
 for (const outcome of ['success', 'failure']) {
-  await evalJS(`(() => {
-    const state = { state: { sessionId: 'compact-test' } };
-    let resolve;
-    const pending = new Promise(done => { resolve = done; });
-    const run = new Function('S', 'compactingSessions', '$', 'scrollDown', 'window', 'toast', 'applyState', ${JSON.stringify(compactSource + '; return compactConversation;')});
-    const compact = run(state, new Set(), selector => document.querySelector(selector), () => {}, { halo: { compact: () => pending, getState: async () => ({ ok: false }) } }, () => {}, () => {});
-    window.__compactTest = { resolve, done: compact() };
-  })()`);
+  await startCompaction(outcome);
+  for (let visit = 0; visit < (outcome === 'success' ? 2 : 1); visit++) {
+    await switchAway();
+    await restoreOwner();
+    if (!await evalJS(`(async () => {
+      const notes = document.querySelectorAll('#messages .compaction-notice.is-compacting');
+      return (await window.halo.getState()).data.isCompacting && notes.length === 1 &&
+        notes[0].checkVisibility() && notes[0].innerText.includes('正在生成上下文摘要');
+    })()`)) {
+      await screenshot('shot-compaction-restore-failed.png');
+      electron.kill(); throw new Error('Restoring a compacting conversation must display one waiting notice');
+    }
+  }
   const waiting = await evalJS(`(() => {
-    const note = document.querySelector('.extension-notice.is-compacting');
-    const style = getComputedStyle(note.querySelector('pre'), '::before');
-    return note.getAttribute('aria-busy') === 'true' && style.animationName === 'spin' && style.animationPlayState === 'running' && style.content !== 'none';
+    const note = document.querySelector('.compaction-notice.is-compacting');
+    const style = getComputedStyle(note.querySelector('span'), '::before');
+    return getComputedStyle(note).borderBottomWidth === '0px' && note.getAttribute('aria-busy') === 'true' &&
+      style.animationName === 'spin' && style.animationPlayState === 'running' && style.content !== 'none';
   })()`);
-  if (!waiting) { electron.kill(); throw new Error('Compaction must show a running waiting animation'); }
+  if (!waiting) { electron.kill(); throw new Error('Compaction must show a running animation without a bottom divider'); }
   if (outcome === 'success') await screenshot('test/shot-compaction-waiting.png');
-  const finished = await evalJS(`(async () => {
-    const note = document.querySelector('.extension-notice.is-compacting');
-    window.__compactTest.resolve(${outcome === 'success' ? "{ ok: true, data: { summary: '测试摘要', tokensBefore: 1000, estimatedTokensAfter: 200 } }" : "{ ok: false, error: '测试失败' }"});
-    await window.__compactTest.done;
-    delete window.__compactTest;
-    return !note.classList.contains('is-compacting') && !note.hasAttribute('aria-busy') && note.textContent.includes('${outcome === 'success' ? '上下文压缩完成' : '压缩失败'}');
-  })()`);
-  if (!finished) { electron.kill(); throw new Error('Compaction animation must stop on ' + outcome); }
+  await finishCompaction(outcome);
+  if (outcome === 'success') {
+    const folded = await evalJS(`(() => {
+      const d = document.querySelector('.compaction-result');
+      return d && !d.open && d.offsetHeight <= 30 && !d.querySelector('.compaction-body').hasChildNodes();
+    })()`);
+    if (!folded) { electron.kill(); throw new Error('Summary should start folded on one line'); }
+    await screenshot('shot-compaction-folded.png');
+    for (const [width, height, theme] of compactionSizes) {
+      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await evalJS(`document.documentElement.dataset.theme = '${theme}';
+        if (innerHeight < 640) window.__haloDispatch({type:'queue_update', steering:['调整方向'], followUp:['继续等待']});
+        document.querySelector('#chatJump').click()`);
+      await evalJS("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+      const title = await evalJS("document.querySelector('.compaction-result summary').innerText");
+      const compactTitle = title.replace(/\s+/g, '');
+      if (!compactTitle.includes('139k→约27.1ktokens') || !compactTitle.includes('降低约80.5%')) {
+        electron.kill(); throw new Error('Invalid compaction counts or reduction in ' + theme + ': ' + title);
+      }
+      await evalJS("document.querySelector('.compaction-result summary').click()");
+      await sleep(420);
+      const valid = await evalJS(`(() => {
+        const body = document.querySelector('.compaction-body'), head = document.querySelector('.compaction-result summary');
+        const chat = document.querySelector('#messages').getBoundingClientRect();
+        body.scrollTop = body.scrollHeight;
+        const fits = head.parentElement.open && body.scrollTop > 0 && body.scrollWidth <= body.clientWidth + 1 && head.offsetHeight <= 30 &&
+          head.getBoundingClientRect().top >= chat.top && body.getBoundingClientRect().bottom <= chat.bottom &&
+          document.querySelector('#chatJump').hidden;
+        body.scrollTop = 0;
+        const probe = body.appendChild(document.createElement('span'));
+        probe.style.cssText = 'color:var(--ok);background-color:var(--txt-dim)';
+        const { color: green, backgroundColor: dim } = getComputedStyle(probe);
+        probe.remove();
+        const [done, active] = body.querySelectorAll('h3');
+        const boxes = [...body.querySelectorAll('input[type=checkbox]')];
+        const colors = done?.textContent === '已完成' && getComputedStyle(done).color === green &&
+          active?.textContent === '进行中' && getComputedStyle(active).color === dim &&
+          boxes.length === 3 && boxes.filter(box => box.checked).length === 2 &&
+          boxes.every(box => (getComputedStyle(box).backgroundColor === green) === box.checked &&
+            getComputedStyle(box.parentElement).color === getComputedStyle(body).color);
+        return fits && colors && body.querySelector('h2')?.textContent === '目标' &&
+          body.querySelector('b')?.textContent === '图像格式' && !body.querySelector('img') &&
+          body.querySelector('pre code')?.textContent === '## Goal' && body.innerText.includes('已修改文件');
+      })()`);
+      await screenshot('shot-compaction-' + theme + '.png');
+      if (!valid) { electron.kill(); throw new Error('Invalid summary layout or content at ' + width); }
+      await evalJS("document.querySelector('.compaction-result summary').click()");
+      await evalJS("Promise.all(document.querySelector('.compaction-result').getAnimations({subtree:true}).map(a => a.finished))");
+    }
+    await evalJS("document.documentElement.dataset.theme = 'light'; window.__haloDispatch({type:'queue_update', steering:[], followUp:[]})");
+    await send('Emulation.clearDeviceMetricsOverride');
+  }
 }
-console.log('COMPACTION WAITING ANIMATION OK (success and failure cleanup)');
+await startCompaction('background');
+await switchAway();
+await finishCompaction('background');
+await restoreOwner();
+if (await evalJS("!!document.querySelector('.compaction-notice.is-compacting')")) {
+  electron.kill(); throw new Error('Background completion left stale compaction progress on return');
+}
+console.log('COMPACTION UI OK (session switching, background finish, folding, formatted summary, small window and failure cleanup)');
 
 // Long tool errors in a narrow chat must never overlap the live status row.
 await evalJS(`
@@ -280,12 +462,18 @@ await evalJS(`
   document.querySelector('#messages').style.width = '460px';
   const d = window.__haloDispatch;
   d({ type: 'agent_start' });
+  d({ type: 'tool_execution_start', toolCallId: 'steered-command', toolName: 'powershell', args: { command: 'Start-Sleep 12' } });
+  d({ type: 'tool_execution_end', toolCallId: 'steered-command', isError: true,
+    result: { content: [{ type: 'text', text: 'started-now\\n\\nCommand aborted' }] } });
   d({ type: 'tool_execution_start', toolCallId: 'layout-error', toolName: 'bash', args: { command: 'python -c "import matplotlib"' } });
   d({ type: 'tool_execution_end', toolCallId: 'layout-error', isError: true,
     result: { content: [{ type: 'text', text: 'Traceback (most recent call last):\\n' + '    diagnostic output\\n'.repeat(24) + "ModuleNotFoundError: No module named 'matplotlib'" }] } });
 `);
 await sleep(700);
 const errorCollapsed = await evalJS("document.querySelector('.tool.error .tool-out').hidden");
+if (!await evalJS("document.querySelectorAll('.tool.error').length === 1 && !!document.querySelector('.tool.cancelled')")) {
+  electron.kill(); throw new Error('A cancelled command must not be displayed as a failed one');
+}
 if (!errorCollapsed) { electron.kill(); throw new Error('Failed tools should start collapsed'); }
 await evalJS("const errorTool=document.querySelector('.tool.error');const history=errorTool.closest('.tool-history');if(history)history.open=true;errorTool.querySelector('.tool-line').click()");
 await evalJS("Promise.all(document.querySelector('.tool.error .tool-details').getAnimations().map(animation => animation.finished))");
@@ -293,7 +481,7 @@ for (const theme of ['light', 'dark']) {
   await evalJS(`document.documentElement.dataset.theme = '${theme}'`);
   const layout = await evalJS(`(() => {
     const messages = document.querySelector('#messages');
-    const tool = messages.querySelector('.tool');
+    const tool = messages.querySelector('.tool.error');
     const status = messages.querySelector('.turn-status');
     return { separated: status.getBoundingClientRect().bottom <= tool.getBoundingClientRect().top,
       scrolls: messages.scrollHeight > messages.clientHeight,
@@ -612,6 +800,17 @@ if (!rateHistory.exact.includes('60.0 token/s') || rateHistory.exact !== rateHis
 console.log('PASS saved generation rate after reopening, legacy duration estimate and unknown timing', rateHistory);
 await sleep(250);
 await screenshot('test/shot-history-rate.png');
+// Automatic compaction has no renderer-owned /compact promise to reattach.
+const autoCompaction = await evalJS(`(async () => {
+  const state = (await window.halo.getState()).data;
+  await window.__haloRestoreView({state:{...state, isCompacting:true}, messages:[], seq:0});
+  const pending = () => document.querySelectorAll('#messages .compaction-notice.is-compacting').length;
+  if (pending() !== 1) return false;
+  window.__haloDispatch({type:'compaction_end', reason:'threshold'}, state.sessionId);
+  return pending() === 0;
+})()`);
+if (!autoCompaction) { electron.kill(); throw Error('Automatic compaction progress must restore and clear on completion'); }
+console.log('PASS automatic compaction snapshot and end event');
 ws.close();
 electron.kill();
 process.exit(0);

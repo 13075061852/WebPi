@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SessionManager, createReadTool } from '@earendil-works/pi-coding-agent';
-import { conversationHistory, historyPage, historyIndex, earlierImages, historyImage } from '../src/main/conversation-history.mjs';
+import { SessionManager, createReadTool, buildSessionProjection, estimateTokens } from '@earendil-works/pi-coding-agent';
+import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage } from '../src/main/conversation-history.mjs';
+
+const sdk = { buildSessionProjection, estimateTokens };
+const estimate = messages => messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 
 const manager = SessionManager.inMemory('/isolated-history');
 const user = (text, timestamp) => ({ role: 'user', content: [{ type: 'text', text }], timestamp });
@@ -13,7 +16,7 @@ const kept = user('Recent question', 3);
 manager.appendMessage(old);
 manager.appendMessage(reply);
 const keptId = manager.appendMessage(kept);
-manager.appendCompaction('Summary replacing earlier model context', keptId, 12000);
+const firstId = manager.appendCompaction('Summary replacing earlier model context', keptId, 12000);
 const context = manager.buildSessionContext().messages;
 assert.ok(!context.includes(old), 'Real installed SDK must reproduce shortened model context');
 const session = { sessionManager: manager, messages: context };
@@ -25,7 +28,7 @@ session.messages = [...context, live];
 assert.deepEqual(conversationHistory(session), [old, reply, kept, live], 'Event emitted before disk persistence remains visible');
 manager.appendMessage(live);
 assert.deepEqual(conversationHistory(session), [old, reply, kept, live], 'Persisted live tail appears only once');
-manager.appendCompaction('Second summary', keptId, 14000);
+const secondId = manager.appendCompaction('Second summary', keptId, 14000);
 session.messages = manager.buildSessionContext().messages;
 assert.deepEqual(conversationHistory(session), [old, reply, kept, live], 'Repeated compaction cannot discard transcript');
 
@@ -36,6 +39,21 @@ try {
   const reopened = SessionManager.open(file);
   assert.deepEqual(conversationHistory({ sessionManager: reopened, messages: reopened.buildSessionContext().messages }),
     [old, reply, kept, live], 'Reopening a compacted session from disk preserves the full visible history');
+  const branch = reopened.getBranch();
+  const latest = historyCompactions(branch, {before:3, messages:[live]}, sdk);
+  const earlier = historyCompactions(branch, {before:0, messages:[old, reply, kept]}, sdk);
+  assert.deepEqual(earlier, [{offset:3, id:firstId, summary:'Summary replacing earlier model context',
+    tokensBefore:12000, estimatedTokensAfter:estimate(context)}]);
+  assert.deepEqual(latest, [{offset:4, id:secondId, summary:'Second summary',
+    tokensBefore:14000, estimatedTokensAfter:estimate(session.messages)}]);
+  assert.deepEqual(historyCompactions(branch, {before:0,messages:[old, reply, kept, live]}, sdk),
+    [...earlier, ...latest], 'Each compaction belongs to exactly one page, including boundary entries');
+  assert.equal(reopened.getLeafId(), secondId);
+  assert.deepEqual(reopened.buildSessionContext().messages, session.messages, 'Replay leaves the active context untouched');
+  const legacy = historyCompactions([{type:'compaction', id:'legacy', summary:'可读取的旧摘要'}],
+    {before:0, messages:[]}, {estimateTokens, buildSessionProjection() { throw Error('unavailable'); }});
+  assert.equal(legacy[0].summary, '可读取的旧摘要');
+  assert.equal(legacy[0].estimatedTokensAfter, undefined);
 
   const photo = path.join(directory, 'photo.png');
   const png = fs.readFileSync(new URL('../assets/model-icons/typesafe.png', import.meta.url));
@@ -55,6 +73,7 @@ const alternate = user('Alternative branch', 5);
 manager.appendMessage(alternate);
 session.messages = manager.buildSessionContext().messages;
 assert.deepEqual(conversationHistory(session), [old, reply, kept, alternate], 'Other branches must stay out of the selected transcript');
+assert.deepEqual(historyCompactions(manager.getBranch(), historyPage(conversationHistory(session)), sdk), []);
 assert.deepEqual(historyIndex(conversationHistory(session), 4), [
   {offset:0, question:'Earlier conversation must remain visible', answer:'Earlier answer', timestamp:1},
   {offset:2, question:'Recent question', answer:'', timestamp:3},

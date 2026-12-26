@@ -62,7 +62,7 @@ export function registerGitAndEnvIpc({
     try { if (typeof saved === 'string' && path.isAbsolute(saved) && fs.statSync(saved).isDirectory()) return saved; } catch { /* Fall back when the saved directory was removed. */ }
     try { return app.getPath('documents'); } catch { return app.getPath('home'); }
   };
-  handle('halo:git-repository-status', async input => ({ ...await gitRepositories.status(input), cloneDirectory: defaultCloneDirectory() }));
+  handle('halo:git-repository-status', async input => ({ ...await gitRepositories.status(input, { localView: true }), cloneDirectory: defaultCloneDirectory() }));
   handle('halo:git-repository-refresh-status', async input => ({ ...await gitRepositories.status({ ...input, refreshRemote: true }), cloneDirectory: defaultCloneDirectory() }));
 
   const validateCloneDirectory = value => {

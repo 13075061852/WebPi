@@ -26,7 +26,12 @@ fs.writeFileSync(path.join(agent, 'auth.json'), '{}');
 fs.writeFileSync(path.join(fixture, 'gitconfig'), ''); fs.writeFileSync(path.join(fixture, 'npmrc'), '');
 const controlFile = path.join(fixture, 'control.json'), callsFile = path.join(fixture, 'calls.ndjson');
 let control = { cancelPick: true, holdList: false, holdUpload: false, holdTree: false, failUpload: false, projectBusy: false, busyPath: null, untrusted: false, seedSession: null };
-const configure = patch => { control = { ...control, ...patch }; fs.writeFileSync(controlFile, JSON.stringify(control)); };
+const configure = patch => {
+  control = { ...control, ...patch };
+  // The Electron process polls this file while steps change. Publish complete JSON.
+  fs.writeFileSync(controlFile + '.tmp', JSON.stringify(control));
+  fs.renameSync(controlFile + '.tmp', controlFile);
+};
 configure({}); fs.writeFileSync(callsFile, '');
 const calls = kind => fs.readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(item => !kind || item.kind === kind);
 const repository = (fullName, isPrivate = false, canPush = true, description = '') => ({ id: fullName, name: fullName.split('/')[1], fullName, description, private: isPrivate, url: `https://github.com/${fullName}`, defaultBranch: 'main', canPush, localPath: null });
@@ -68,9 +73,12 @@ const find=(account,fullName)=>{
 };
 const snapshot=input=>{
  const row=find(input.account,input.fullName),localPath=input.cwd||row.localPath;
- const files=localPath?(dirty.get(input.account+'/'+input.fullName)||[]):[];
+ const files=localPath?[...(dirty.get(input.account+'/'+input.fullName)||[])]:[];
+ if(localPath&&input.fullName==='alice/private-demo'&&read().manyFiles){
+  for(let i=0;i<48;i++)files.push({path:'android/app/src/main/feature-'+i+'.kt',status:' M',staged:false});
+ }
  const behind=localPath&&read().behindRepo===input.fullName?(read().behindCount||2):0;
- return {account:input.account,fullName:input.fullName,localPath,branch:localPath?'main':null,ahead:read().pendingOnly?1:0,behind,dirty:!!files.length,conflicts:0,files,remote:row.url,hasRepository:!!localPath,hasCommits:!!localPath,canPush:row.canPush};
+ return {account:input.account,fullName:input.fullName,localPath,branch:localPath?'main':null,detached:false,ahead:read().pendingOnly?1:0,behind,dirty:!!files.length,conflicts:0,files,remote:row.url,hasRepository:!!localPath,hasCommits:!!localPath,hasUpstream:!!localPath,canPush:row.canPush};
 };
 const outcome=input=>({repository:find(input.account,input.fullName),status:snapshot(input),cwd:snapshot(input).localPath});
 app.on('session-created',created=>created.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_details,done)=>done({cancel:true})));
@@ -96,9 +104,14 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
  const {GitRepositories}=await import(${JSON.stringify(pathToFileURL(path.join(root, 'src/main/git-repositories.mjs')).href)});
  GitRepositories.prototype.invalidate=function(){};
  const listLocal=GitRepositories.prototype.local;
+ const folderId=cwd=>{const stat=fs.statSync(cwd,{bigint:true});return stat.dev+':'+stat.ino+(read().replacedFolder?':new':'');};
  GitRepositories.prototype.local=async function(input={}){
   record('local',{input});const {repositories}=await listLocal.call(this,input);
-  if(!input.account||input.account==='alice')repositories.unshift({...find('alice','team/shared-readonly'),account:'alice'});
+  for(const row of repositories)row.folderId=folderId(row.localPath);
+  if(!input.account||input.account==='alice'){
+   const row=find('alice','team/shared-readonly');
+   repositories.unshift({...row,account:'alice',folderId:folderId(row.localPath)});
+  }
   return {account:input.account||'',repositories,total:repositories.length};
  };
  GitRepositories.prototype.localStatuses=async function(input={}){
@@ -109,7 +122,7 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
    if(input.account&&input.account!==account)continue;
    if(!fs.existsSync(localPath))continue;
    const snap=snapshot({account,fullName});
-   statuses[account.toLowerCase()+':'+fullName.toLowerCase()]={...snap,filesCount:snap.files.length,remoteCheckedAt:input.refreshRemote?Date.now():0};
+   statuses[account.toLowerCase()+':'+fullName.toLowerCase()]={...snap,folderId:folderId(localPath),filesCount:snap.files.length,remoteCheckedAt:input.refreshRemote?Date.now():0};
   }
   return {checkedAt:Date.now(),refreshRemote:!!input.refreshRemote,statuses};
  };
@@ -126,10 +139,18 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
  GitRepositories.prototype.list=async function(input={}){
   const account=input.account||selectedAccount;record('list-start',{account});
   if(account==='alice')while(read().holdList)await pause(20);
+  if(account==='bob')while(read().holdBobList)await pause(20);
   const repositories=(rows[account]||[]).map(row=>({...row,localPath:locals.get(account+'/'+row.fullName)||null}));
-  record('list-end',{account});return {account,repositories,total:repositories.length};
+  if(account==='alice'&&read().promoteRepo)repositories.unshift(...repositories.splice(repositories.findIndex(row=>row.fullName==='alice/offline-fixtures'),1));
+  record('list-end',{account});
+  if(read().failList)throw Error('无法连接 GitHub，请检查网络和代理设置后重试');
+  return {account,repositories,total:repositories.length};
  };
- GitRepositories.prototype.status=async function(input){record('status',{input});return snapshot(input);};
+ GitRepositories.prototype.status=async function(input){
+  record('status',{input});while(read().holdStatus)await pause(20);
+  if(read().failStatus)throw Error('Fixture status failed');
+  return snapshot(input);
+ };
  GitRepositories.prototype.clone=async function(input){
   record('clone',{input});const row=find(input.account,input.fullName),cwd=path.join(input.parent,row.name);
   fs.mkdirSync(cwd);fs.writeFileSync(path.join(cwd,'README.md'),'Offline clone fixture');fs.writeFileSync(path.join(cwd,'notes.txt'),'Unselected file');
@@ -140,7 +161,10 @@ ipcMain.handle=(channel,handler)=>register(channel,async(event,...args)=>{
   return outcome(input);
  };
  GitRepositories.prototype.bind=async function(input){record('bind',{input});locals.set(input.account+'/'+input.fullName,input.cwd);dirty.set(input.account+'/'+input.fullName,[{path:'README.md',status:' M',staged:false}]);return outcome(input);};
- GitRepositories.prototype.filePreview=async function(input){record('preview-start',{input});while(read().holdPreview)await pause(20);record('preview-end',{input});return {text:read().emptyPreview?'':'diff '+input.file+'\\n+offline changed content'};};
+ GitRepositories.prototype.filePreview=async function(input){
+  record('preview-start',{input});while(read().holdPreview)await pause(20);record('preview-end',{input});
+  return {text:read().emptyPreview?'':'diff '+input.file+'\\n+'+(read().externalEdit?'updated outside Halo':'offline changed content')};
+ };
  GitRepositories.prototype.commitContext=async function(input){record('commit-context',{input});return {repository:input.fullName,branch:'main',files:input.files.map(file=>({path:file,status:' M',diff:'selected change in '+file}))};};
  GitRepositories.prototype.update=async function(input){record('update',{input});await pause(250);const file=path.join(snapshot(input).localPath,'remote-update.txt'),upToDate=fs.existsSync(file);if(!upToDate)fs.writeFileSync(file,'Updated fixture');dirty.set(input.account+'/'+input.fullName,[]);return {...outcome(input),upToDate};};
  GitRepositories.prototype.upload=async function(input){
@@ -297,6 +321,79 @@ async function browse() {
   } else await click('#gitBrowse');
   await until(() => evaluate(`!!document.querySelector('#gitRemoteRepositoryList')`), 'remote repository picker');
 }
+async function checkPickerStability() {
+  const openSlowly = async name => {
+    const count = calls('list-start').length;
+    configure({ holdList: true });
+    await browse();
+    await until(() => calls('list-start').length > count, name);
+    await settleAnimations(name);
+    assert.ok(await evaluate(`document.querySelector('#gitRemoteRepositoryList').getAttribute('aria-busy')==='true'`));
+    const shot = await command('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(path.join(reports, name + '.png'), Buffer.from(shot.data, 'base64'));
+  };
+  const finish = async () => {
+    configure({ holdList: false });
+    await until(() => evaluate(`document.querySelector('#gitRemoteRepositoryList').getAttribute('aria-busy')==='false'`), 'repository list settled');
+    await settleAnimations('picker updated');
+  };
+  await command('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false });
+  await openSlowly('picker-cold');
+  const initial = await pickerGeometry();
+  const stable = async label => {
+    const now = await pickerGeometry();
+    for (const key of ['panel', 'toolbar', 'search', 'list']) for (const edge of ['left', 'right', 'top', 'bottom']) {
+      assert.ok(Math.abs(now[key][edge] - initial[key][edge]) <= 1, `${label}: ${key} ${edge} moved from ${initial[key][edge]} to ${now[key][edge]}`);
+    }
+    return now;
+  };
+  await finish();
+  assert.equal((await stable('cold response')).rows.length, aliceRepos.length);
+  await change('#gitSearch', 'showcase-web');
+  assert.deepEqual((await stable('one result')).rows.map(row => row.fullName), ['alice/showcase-web']);
+  await change('#gitSearch', 'not-in-fixture');
+  assert.equal((await stable('empty results')).rows.length, 0);
+  await change('#gitSearch', 'alice/');
+  await evaluate(`document.querySelector('#gitRemoteRepositoryList').scrollTop=160`);
+  const filtered = await pickerGeometry();
+  assert.ok(filtered.list.scrollTop > 0);
+  await closeDialog();
+  await evaluate(`window.__blankPicker=false;window.__pickerObserver=new MutationObserver(()=>{
+    const list=document.querySelector('#gitRepositoryDialog[open] #gitRemoteRepositoryList');
+    if(list&&!list.querySelector('.git-repo-row'))window.__blankPicker=true;
+  });window.__pickerObserver.observe(document.querySelector('#gitRepositoryDialog'),{subtree:true,childList:true,attributes:true})`);
+  await openSlowly('picker-cached');
+  for (const label of ['cached reopening', 'background response']) {
+    const state = await stable(label);
+    assert.deepEqual(state.rows.map(row => row.fullName), filtered.rows.map(row => row.fullName));
+    assert.equal(state.list.scrollTop, filtered.list.scrollTop, label + ' preserves scroll');
+    assert.ok(await evaluate(`document.querySelector('#gitSearch').value==='alice/' && !!document.querySelector('#gitRemoteRepositoryList .git-repo-row:enabled')`));
+    if (label === 'cached reopening') await finish();
+  }
+  assert.equal(await evaluate('window.__pickerObserver.disconnect();window.__blankPicker'), false, 'Refreshing does not flash an empty list');
+  const anchor = filtered.rows.find(row => row.bottom > filtered.list.top + 1);
+  await closeDialog();
+  configure({ promoteRepo: true });
+  await openSlowly('picker-before-reorder');
+  await finish();
+  const reordered = await stable('newly updated repository');
+  assert.equal(reordered.rows[0].fullName, 'alice/offline-fixtures');
+  assert.ok(Math.abs(reordered.rows.find(row => row.fullName === anchor.fullName).top - anchor.top) <= 1, 'Background reordering keeps the current row in place');
+  configure({ promoteRepo: false });
+  await change('#gitSearch', '');
+  await closeDialog();
+  configure({ failList: true });
+  await browse();
+  await until(() => evaluate(`document.querySelector('#gitRemoteRepositoryMessage.error')?.getClientRects().length>0`), 'refresh error is visible');
+  await settleAnimations('network error');
+  assert.equal((await stable('network error')).rows.length, aliceRepos.length, 'Network errors preserve the previous list');
+  await openRepo('alice/showcase-web');
+  await until(() => evaluate(`!!document.querySelector('#gitRepoClone')`), 'cached repository remains selectable after a network error');
+  configure({ failList: false });
+  await closeDialog();
+  await command('Emulation.setDeviceMetricsOverride', { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
+  pass('Clone picker geometry remains stable on first load, filtering and cached reopen, with scroll retained and stale rows usable offline');
+}
 async function manage(fullName) {
   if (await dialogVisible()) await closeDialog();
   if ((await localRows()).some(row => row.fullName === fullName)) {
@@ -305,7 +402,93 @@ async function manage(fullName) {
   } else {
     await browse(); await until(async () => (await rows()).some(row => row.fullName === fullName), `${fullName} in remote picker`); await openRepo(fullName);
   }
-  await until(async () => (await dialogVisible()) && (await dialogText()).includes(fullName) && await evaluate(`!!document.querySelector('#gitRepoClone')||!!document.querySelector('#gitRepoUpload')`), `${fullName} manage view`);
+  await until(async () => (await dialogVisible()) && (await dialogText()).includes(fullName) && await evaluate(`!!document.querySelector('#gitRepoClone,#gitRepoUpload')&&!!document.querySelector('#gitRepoRefresh:enabled')`), `${fullName} manage view`);
+}
+
+async function checkImmediateReview() {
+  const badge = JSON.stringify(localSelector('alice/private-demo', '.git-local-badges'));
+  const preview = () => evaluate(`document.querySelector('.git-pending-content')?.textContent || ''`);
+  const ready = () => evaluate(`!!document.querySelector('#gitRepoUpload:enabled')`);
+  await applyTheme('light');
+  configure({ manyFiles: true, holdStatus: true });
+  await click('.nav-item[data-tab="git"]');
+  await until(() => evaluate(`document.querySelector(${badge})?.textContent==='待提交 50'`), 'sidebar reads all 50 changes');
+
+  const openFromBadge = async label => {
+    const before = calls('status').length;
+    // Inspect the DOM within the click task, before the status IPC can resolve.
+    const first = await evaluate(`(async()=>{
+      const dialog=document.querySelector('#gitRepositoryDialog'),start=performance.now();
+      document.querySelector(${badge}).click();
+      const rows=dialog.querySelectorAll('.git-pending-row');
+      const frame={domMs:performance.now()-start,open:dialog.open,count:rows.length,
+        loading:!!dialog.querySelector('.git-loading'),preview:dialog.querySelector('.git-pending-content')?.textContent||'',
+        blocked:!!dialog.querySelector('#gitRepoUpload:disabled')&&!!dialog.querySelector('#gitRepoUpdate:disabled')};
+      if(!frame.open||!rows.length)return frame;
+      do{await new Promise(resolve=>requestAnimationFrame(resolve));}
+      while(Number(getComputedStyle(dialog).opacity)===0);
+      frame.visibleMs=performance.now()-start;
+      frame.visible=rows[0].getBoundingClientRect().width>0;
+      return frame;
+    })()`);
+    assert.ok(first.open && !first.loading && first.visible && first.blocked && first.count === 50, JSON.stringify(first));
+    await until(() => calls('status').length > before, 'opening also checks the current repository state');
+    console.log(label, { domMs: first.domMs, visibleMs: first.visibleMs });
+    return first.preview;
+  };
+  await openFromBadge('Sidebar snapshot');
+  configure({ holdStatus: false });
+  await until(async () => await ready() && (await preview()).includes('offline changed content'), 'fresh first preview');
+  await closeDialog();
+
+  configure({ holdStatus: true, holdPreview: true });
+  const cached = await openFromBadge('Repeated open');
+  assert.match(cached, /README\.md.*offline changed content/s);
+  await settleAnimations('cached review');
+  assert.equal(await preview(), cached, 'Slow background reads keep the previous preview on screen');
+  await checkBottomActions();
+  const screenshot = await command('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(reports, 'instant-review.png'), Buffer.from(screenshot.data, 'base64'));
+  await command('Emulation.setDeviceMetricsOverride', { width: 760, height: 600, deviceScaleFactor: 1, mobile: false });
+  await settleAnimations('short cached review');
+  await checkBottomActions();
+  assert.ok(await evaluate(`document.querySelector('#gitRepoUpload').getBoundingClientRect().bottom <= document.querySelector('.git-repository-panel').getBoundingClientRect().bottom`), 'Short review keeps the actions in view');
+  const short = await command('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(reports, 'instant-review-short.png'), Buffer.from(short.data, 'base64'));
+  await command('Emulation.setDeviceMetricsOverride', { width: 1100, height: 900, deviceScaleFactor: 1, mobile: false });
+  await click('#gitUploadFiles input[value="notes.txt"]');
+  assert.equal(await evaluate(`!!document.querySelector('#gitCommitMessage:enabled')`), true);
+  await change('#gitCommitMessage', 'Keep my draft');
+  configure({ manyFiles: false, externalEdit: true, holdStatus: false, holdPreview: false });
+  await until(async () => await ready() && (await preview()).includes('updated outside Halo'), 'changed files replace snapshot');
+  assert.match(await preview(), /notes\.txt/);
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('#gitUploadFiles input')].map(box=>[box.value,box.checked])`), [['README.md', true], ['notes.txt', false]]);
+  assert.equal(await evaluate(`document.querySelector('#gitCommitMessage').value`), 'Keep my draft');
+  await click('#gitUploadFiles input[value="README.md"]');
+  await until(async () => /README\.md.*updated outside Halo/s.test(await preview()), 'first preview updates despite unchanged path and status code');
+  assert.equal(calls('upload').length, 0);
+  await closeDialog();
+  configure({ externalEdit: false, holdStatus: true, holdPreview: true, replacedFolder: true, manyFiles: true });
+  await click('.nav-item[data-tab="git"]');
+  await until(() => evaluate(`document.querySelector(${badge})?.textContent==='待提交 50'`), 'same path, different folder identity');
+  await evaluate(`document.querySelector(${badge}).click()`);
+  assert.equal(await preview(), '', 'A replacement folder never inherits the old diff');
+  await click('#gitUploadFiles input[value="notes.txt"]');
+  await change('#gitCommitMessage', 'Preserve after retry');
+  configure({ holdStatus: false, holdPreview: false, failStatus: true });
+  await until(() => evaluate("!!document.querySelector('#gitRepoRetry')"), 'failed check offers retry');
+  assert.equal(await evaluate("!!document.querySelector('#gitRepoUpload')"), false);
+  configure({ failStatus: false });
+  await click('#gitRepoRetry');
+  await until(ready, 'retry restores live review');
+  assert.equal(await evaluate("document.querySelector('#gitCommitMessage').value"), 'Preserve after retry');
+  assert.equal(await evaluate("document.querySelector('#gitUploadFiles input[value=\"notes.txt\"]').checked"), false);
+  await closeDialog();
+  configure({ replacedFolder: false, manyFiles: false });
+  await click('.nav-item[data-tab="git"]');
+  await until(() => evaluate(`document.querySelector(${badge})?.textContent==='待提交 2'`), 'original fixture folder restored');
+  pass('Replacement directories drop old previews and a failed status check preserves the draft on retry');
+  pass('First click shows all 50 changes, reopening restores the diff, and background refresh keeps selection, draft and active file');
 }
 
 try {
@@ -343,7 +526,9 @@ try {
   await browse(); await until(() => evaluate(`document.querySelector('#gitAccount')?.textContent==='未登录'`), 'logged-out picker');
   assert.equal((await rows()).length, 0);
   assert.equal(await evaluate(`!!document.querySelector('#gitLogin,#gitRefresh')`), false);
-  await closeDialog(); await evaluate('window.halo.githubLogin()'); await browse();
+  await closeDialog(); await evaluate('window.halo.githubLogin()');
+  await checkPickerStability();
+  await browse();
   await until(async () => (await rows()).length === aliceRepos.length, 'all accessible Alice repositories in picker');
   assert.equal(calls('login').length, 1); assert.equal(await evaluate(`document.querySelector('#gitAccount').textContent.trim()`), 'alice');
   assert.ok((await rows()).find(row => row.fullName === 'alice/private-demo')?.text.includes('私有'));
@@ -373,7 +558,11 @@ try {
   configure({ holdList: true }); const listCount = calls('list-start').length;
   await closeDialog(); await browse(); await until(() => calls('list-start').length > listCount, 'delayed Alice refresh on reopen');
   assert.equal((await evaluate(`window.halo.githubSelect('bob')`)).ok, true);
+  configure({ holdBobList: true });
   await closeDialog(); await browse();
+  await until(() => calls('list-start').at(-1)?.account === 'bob', 'Bob request starts while Alice request is pending');
+  assert.equal((await rows()).length, 0, 'Bob cannot see cached Alice repositories');
+  configure({ holdBobList: false });
   await until(async () => (await rows()).length === bobRepos.length && (await rows()).every(row => row.fullName.startsWith('bob/')), 'externally selected Bob account results after reopening');
   assert.equal(await evaluate(`document.querySelector('#gitAccount').textContent.trim()`), 'bob');
   configure({ holdList: false }); await until(() => calls('list-end').filter(item => item.account === 'alice').length === calls('list-start').filter(item => item.account === 'alice').length, 'old account refresh completed');
@@ -425,6 +614,7 @@ try {
   assert.equal(await dialogVisible(), false); assert.equal(calls('list-start').length, remoteBeforeLocal); assert.equal(calls('status').length, statusBeforeLocal);
   pass('Folding active and inactive repositories preserves the current workspace, conversation and draft without remote requests');
 
+  await checkImmediateReview();
   await manage('alice/private-demo');
   const pendingText = await evaluate(`document.querySelector('#gitPendingFiles').textContent`);
   assert.ok(pendingText.includes('README.md') && pendingText.includes('notes.txt'));
@@ -747,6 +937,7 @@ try {
   await change('.file-editor-input', 'Unfinished edit');
   await click(localSelector('alice/private-demo', 'details.server-group-menu summary'));
   await click(localSelector('alice/private-demo', '.git-repository-remove'));
+  await settleAnimations('unsaved file removal confirmation');
   await click('#gitRemoveConfirm');
   await until(async () => (await dialogText()).includes('尚未保存'), 'unsaved file blocks removal');
   assert.equal(removalRequests().length, 0);
@@ -806,7 +997,7 @@ try {
   fs.writeFileSync(path.join(reports, 'failure.json'), JSON.stringify({ at: new Date().toISOString(), passed, error: error.stack, stages: calls() }, null, 2));
   throw error;
 } finally {
-  configure({ holdList: false, holdUpload: false, holdTree: false, holdAI: false, holdPreview: false });
+  configure({ holdList: false, holdBobList: false, holdUpload: false, holdTree: false, holdAI: false, holdPreview: false, holdStatus: false });
   for (const item of pending.values()) clearTimeout(item.timer);
   pending.clear(); ws?.close(); child.kill();
   if (exitCode === undefined) await Promise.race([once(child, 'exit'), sleep(5000)]);

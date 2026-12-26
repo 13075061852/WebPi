@@ -40,7 +40,7 @@ interface RepositoryApi {
   gitRepositories(input: { account: string; force?: boolean }): PanelReply<{ repositories: GitRepository[] }>;
   gitLocalRepositories(input?: { account?: string }): PanelReply<{ repositories: LocalRepository[] }>;
   gitLocalStatuses(input: { account?: string; refreshRemote: boolean }): PanelReply<{
-    statuses: Record<string, GitSummary & { filesCount: number }>;
+    statuses: Record<string, GitSummary & { filesCount: number; files?: GitStatus['files']; folderId?: string }>;
   }>;
   gitRepositoryRenameLocal(input: GitTarget & { name: string }): PanelReply<{ displayName: string }>;
   gitRepositoryRemoveLocal(input: GitRemoval): PanelReply<{ removed: boolean; localPath: string; switched: boolean; state: AppState }>;

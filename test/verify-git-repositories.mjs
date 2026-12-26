@@ -87,8 +87,26 @@ try {
   await assert.rejects(repositories.clone({ fullName: 'octocat/demo', parent: checkoutParent }), /已存在/);
   await fs.promises.writeFile(path.join(cwd, 'README.md'), 'selected update\n');
   assert.equal(localPreview.cache.size, 0, 'Preview is tested without a cached GitHub repository list');
-  assert.match((await localPreview.filePreview({ fullName: 'octocat/demo', file: 'README.md' })).text, /selected update/);
+  const viewTarget = { account: 'octocat', fullName: 'octocat/demo' };
+  const beforeOpen = operations.length;
+  const [opening, preview] = await Promise.all([
+    localPreview.status(viewTarget, { localView: true }),
+    localPreview.filePreview({ ...viewTarget, file: 'README.md' }),
+  ]);
+  assert.equal(opening.canPush, true);
+  assert.equal(opening.files[0].path, 'README.md');
+  assert.match(preview.text, /selected update/);
+  assert.equal(operations.slice(beforeOpen).filter(args => args.includes('status')).length, 1, 'Opening and first preview share a live Git scan');
+  await assert.rejects(localPreview.status({ ...viewTarget, account: 'not-authorized' }, { localView: true }), /登录/);
+  await assert.rejects(localPreview.status(viewTarget), /must not request GitHub credentials/, 'Mutation checks must not use the display shortcut');
   await fs.promises.writeFile(path.join(cwd, 'preview-untracked.txt'), 'new local text');
+  const sidebar = (await localPreview.localStatuses()).statuses['octocat:octocat/demo'];
+  assert.equal(sidebar.folderId, localAfterClone.repositories[0].folderId);
+  assert.deepEqual(sidebar.files, [{ path: 'README.md', status: ' M' }, { path: 'preview-untracked.txt', status: '??' }]);
+  assert.equal((await localPreview.status(viewTarget, { localView: true })).files.length, 2, 'A later opening sees new files');
+  const nested = path.join(cwd, 'not-a-repository');
+  await fs.promises.mkdir(nested);
+  assert.equal((await localPreview.inspectSummary('octocat', 'octocat/demo', nested)).hasRepository, false, 'No preview of an enclosing repository');
   assert.equal((await localPreview.filePreview({ fullName: 'octocat/demo', file: 'preview-untracked.txt' })).text, 'new local text');
   await fs.promises.writeFile(path.join(cwd, 'preview-untracked.txt'), '');
   assert.equal((await localPreview.filePreview({ fullName: 'octocat/demo', file: 'preview-untracked.txt' })).text, '');
@@ -224,6 +242,9 @@ try {
   const legacy = allLocal.repositories.find(row => row.fullName === 'octocat/legacy');
   assert.equal(legacy.account, 'second-user'); assert.equal(legacy.name, 'legacy'); assert.equal(legacy.defaultBranch, 'main');
   assert.equal(legacy.canPush, undefined, 'Legacy local mapping has unknown permission; live management status determines upload access');
+  const legacyView = new GitRepositories({ auth, store: localStore, runGit, fetchImpl: async () =>
+    Response.json({ ...meta('legacy'), permissions: { push: false } }) });
+  assert.equal((await legacyView.status({ account: legacy.account, fullName: legacy.fullName }, { localView: true })).canPush, false);
   assert.equal((await localOnly.local({ account: 'octocat' })).total, 2);
   assert.equal((await localOnly.local({ account: 'second-user' })).total, 1);
   assert.equal(allLocal.repositories.some(row => row.fullName === missingName), false, 'Missing mapped directory is hidden');
@@ -265,9 +286,10 @@ try {
   assert.equal(batchRemote.statuses[emptyKey].branch, 'feature-unpushed');
 
   // Renamed file in porcelain v2 counts as 1 file, not 2.
-  await raw(['mv', '--', 'branch-only.txt', 'branch-renamed.txt'], { cwd: newProject });
+  await raw(['mv', '--', 'branch-only.txt', 'branch renamed 中文.txt'], { cwd: newProject });
   const renamedBatch = await noAuthRepos.localStatuses({ refreshRemote: false });
   assert.equal(renamedBatch.statuses[emptyKey].filesCount, 1, 'Renamed file in porcelain v2 counts as 1 file without double counting');
+  assert.deepEqual(renamedBatch.statuses[emptyKey].files, [{ path: 'branch renamed 中文.txt', status: 'R ', oldPath: 'branch-only.txt' }]);
 
   // Only the confirmed, exclusively mapped checkout may reach the trash adapter.
   const local = (await noAuthRepos.local()).repositories.find(row => row.fullName === 'octocat/empty');
@@ -326,7 +348,7 @@ try {
   });
   assert.equal(removed.removed, true); assert.equal(removed.localPath, bound.cwd);
   assert.equal(fs.existsSync(newProject), false);
-  assert.equal(await fs.promises.readFile(path.join(recycled, 'branch-renamed.txt'), 'utf8'), 'branch content');
+  assert.equal(await fs.promises.readFile(path.join(recycled, 'branch renamed 中文.txt'), 'utf8'), 'branch content');
   assert.ok(fs.existsSync(path.join(recycled, '.git', 'HEAD')));
   assert.equal(store.data.githubRepositories[emptyKey], undefined);
   assert.equal(store.data.githubRepositories[demoKey].displayName, 'Concurrent rename');

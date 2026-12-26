@@ -258,6 +258,26 @@ try {
    }))`);
    assert.deepEqual(rows.map(r=>r.text.replace(/\s+/g,' ')),['已运行 8 条命令','联网搜索 '+query]);
    assert.ok(rows.every(r=>r.visible&&r.oneLine&&r.fits),JSON.stringify(rows));
+   const layout=await evalJS(`(()=> {
+     const center=el=>{const box=el.getBoundingClientRect();return box.top+box.height/2};
+     return [...document.querySelectorAll('${summary}')].map(row=>{
+       const text=row.querySelector('.step-summary'), arrow=row.querySelector('.process-chevron');
+       return {y:center(row), label:center(text), arrow:center(arrow), icon:text.querySelector('svg') && center(text.querySelector('svg')),
+         clipped:text.scrollWidth>text.clientWidth, ellipsis:getComputedStyle(text).textOverflow==='ellipsis'};
+     });
+   })()`);
+   // Measure the rotating ::before box directly, including its animation.
+   const {root}=(await send('DOM.getDocument')).result;
+   const {nodeId}=(await send('DOM.querySelector',{nodeId:root.nodeId,selector:'.tool-history.is-running .step-summary'})).result;
+   const spinner=(await send('DOM.describeNode',{nodeId})).result.node.pseudoElements.find(p=>p.pseudoType==='before');
+   const {border}=(await send('DOM.getBoxModel',{backendNodeId:spinner.backendNodeId})).result.model;
+   layout[1].icon=(border[1]+border[5])/2;
+   for (const row of layout) {
+     assert.ok([row.label,row.arrow,row.icon].every(y=>Math.abs(y-row.y)<=0.5),JSON.stringify(row));
+   }
+   assert.equal(layout[0].clipped,false);
+   if (await evalJS('innerWidth===520')) assert.ok(layout[1].clipped && layout[1].ellipsis);
+   console.log('Step row centers', layout);
    assert.equal(await evalJS("document.querySelector('.turn').innerText.includes('执行过程')"),false);
  };
  await checkRows();
@@ -290,7 +310,12 @@ try {
  const messages=[{role:'user',timestamp:start,content:[{type:'text',text:'检查项目并整理结果'}]}];
  for(let i=0;i<86;i++){
    const id='check-'+i;
-   messages.push({role:'assistant',timestamp:start+3000*i+1000,content:[{type:'toolCall',id,name:'bash',arguments:{command:'检查 '+(i+1)}}]},
+   const content=[];
+   if(i===1) content.push({type:'thinking',thinking:'核对项目结构和文件内容'},{type:'text',text:'我会在新画布上绘制一辆坦克，沿用上一张的蓝橙配色和像素风格。'});
+   const call=i===0 ? {name:'desktop_control',arguments:{action:'open',activity:'打开画图，保留已完成的作品'}}
+     : i===2 ? {name:'read',arguments:{path:'设计草稿.md'}} : {name:'bash',arguments:{command:'检查 '+(i+1)}};
+   content.push({type:'toolCall',id,...call});
+   messages.push({role:'assistant',timestamp:start+3000*i+1000,content},
      {role:'toolResult',timestamp:start+3000*i+2000,toolCallId:id,isError:i===1||i===4,content:[{type:'text',text:'结果 '+i}]});
  }
  messages.push({role:'assistant',timestamp:start+281000,provider:'openai-codex',model:'fixture-price',
@@ -311,9 +336,19 @@ try {
    })()`);
    assert.deepEqual(metrics,{text:'用时 4分钟 41秒 · 约 63.2 token/s约 $3.9214 订阅等效',fields:['process-label','turn-cost','process-chevron'],fits:true});
    await screenshot('test/results/steps-finished-'+theme+'.png');
+   await evalJS("document.querySelector('.turn.complete summary').click()");
+   await sleep(280);
+   const offsets=await evalJS(`(()=>{
+     const body=document.querySelector('.turn.complete .process-body');
+     const left=selector=>body.querySelector(selector).getBoundingClientRect().left;
+     const text=left(':scope > .md p');
+     return [left('.tool.done .tool-icon')-text,left('.think-icon')-text,left('.tool.error .tool-icon')-text,
+       left('.is-file-tool.done .tool-name')-text,left('.think-preview')-left('.tool.done .tool-name')];
+   })()`);
+   await screenshot('test/results/steps-history-'+theme+'.png');
+   assert.deepEqual(offsets,[0,0,0,0,0],'History icons, file actions and intermediate reply must share a left edge');
+   if (theme==='light') await evalJS("document.querySelector('.turn.complete summary').click()");
  }
- await evalJS("document.querySelector('.turn.complete summary').click()");
- await sleep(280);
  assert.deepEqual(await evalJS(`(()=>{const body=document.querySelector('.turn.complete .process-body');
    body.scrollTop=body.scrollHeight;
    return [body.checkVisibility(),body.querySelectorAll('.tool').length,body.querySelectorAll('.tool.error').length,body.scrollTop>0]})()`),[true,86,2,true]);

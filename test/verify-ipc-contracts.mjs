@@ -25,7 +25,7 @@ vm.runInNewContext(fs.readFileSync('src/preload/preload.cjs','utf8'), {
 });
 const id='session-1', project='C:/项目', file=project+'/草稿.md';
 const image={ type:'image', data:'AA==', mimeType:'image/png' };
-const queued={ sessionId:id, index:0, queue:['follow-up'] };
+const queued={ sessionId:id, index:0, queue:['follow-up'], revision:0 };
 const saved={ path:file, content:'', revision:'f'.repeat(64) };
 const state={ ready:true, sessionId:id, cwd:project };
 const history={ enabled:false, blocked:false };

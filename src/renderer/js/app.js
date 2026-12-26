@@ -39,7 +39,8 @@ import { initGitRepositories, renderGitStatusBadges } from './git-repositories.m
 import { createWorkspaceMemory } from './workspace-memory.mjs';
 import { OutputRate } from './output-rate.mjs';
 import { createQuotaRefreshQueue } from './quota-refresh.mjs';
-import { toolIcon, thinkingIcon } from './tool-icons.mjs';
+import { toolIcon, thinkingIcon, turnChevron } from './tool-icons.mjs';
+import { attachCompactionSummary, formatCompactionStats } from './compaction-summary.mjs';
 import { wireToolDetails, setToolDetailsOpen, updateToolDetailsArgs, renderToolResult, MAX_TOOL_OUTPUT } from './tool-details.mjs';
 import { TurnCost } from './turn-cost.mjs';
 import { mountImageProgress } from './image-progress.mjs';
@@ -531,6 +532,7 @@ function applyState(st) {
   const previewState = sessionPreviewState.activate(st);
   if (previewState) resetPreview();
   S.state = st;
+  if (!st.isCompacting) $("#messages > .compaction-observed")?.remove();
   if (previewState) {
     setPreviewCollapsed(previewState.collapsed, { remember: false });
     const target = previewState.target;
@@ -610,6 +612,7 @@ function fmtTokens(n) {
 
 function setStreamingUI(v) {
   S.streaming = v;
+  syncQueueActions();
   chatScroll?.setStreaming(v);
   $("#btnSend").classList.toggle("streaming", v);
   $("#btnSend").title = v ? "中止 (Esc)" : "发送";
@@ -670,7 +673,8 @@ function handlePiEvent(event, sessionId, seq) {
   if (!event) return;
   // Background text deltas must not postpone another session's start/end refresh.
   const lifecycle = event.type === "agent_start" || event.type === "message_start" ||
-    event.type === "message_end" || event.type === "agent_end" || event.type === "agent_settled";
+    event.type === "message_end" || event.type === "agent_end" || event.type === "agent_settled" ||
+    event.type === "compaction_start" || event.type === "compaction_end";
   if (S.switchingSession) {
     pendingSessionEvents.push({ event, sessionId, seq });
     if (lifecycle) refreshSessionsDebounced();
@@ -730,8 +734,8 @@ function handlePiEvent(event, sessionId, seq) {
       case "agent_end":
         S.activeTools.clear();
         finalizeMessage();
-        if (!event.willRetry) { setStreamingUI(false); finalizeTurn(); }
-        else setStreamingUI(true); // keep busy visual during retry gap
+        if (event.willRetry || S.queued.steering.length) setStreamingUI(true);
+        else { setStreamingUI(false); finalizeTurn(); }
         refreshState();
         break;
 
@@ -741,6 +745,7 @@ function handlePiEvent(event, sessionId, seq) {
         break;
       case "auto_retry_end":
         S.retrying = false;
+        if (event.finalError === 'Retry cancelled' && S.queued.steering.length) break;
         if (!event.success) {
           setStreamingUI(false);
           renderFatalError(event.finalError || "请求失败");
@@ -762,15 +767,14 @@ function handlePiEvent(event, sessionId, seq) {
         break;
 
       case "queue_update": {
-        const had = S.queued.steering.length + S.queued.followUp.length;
         S.queued = { steering: event.steering || [], followUp: event.followUp || [],
           steeringAttachments: event.steeringAttachments || [], followUpAttachments: event.followUpAttachments || [], revision: event.revision };
         renderQueue();
-        if (S.queued.steering.length > had) toast("已入队引导消息", "ok");
         break;
       }
       case "compaction_start": if (event.reason !== 'manual') toast("正在压缩上下文…", ""); break;
       case "compaction_end":
+        $("#messages > .compaction-observed")?.remove();
         if (event.reason !== 'manual' && S.turn && event.result?.usage) {
           (S.turn.__turnCost ||= new TurnCost()).add({ provider: S.state?.model?.provider,
             model: S.state?.model?.id, timestamp: Date.now(), usage: event.result.usage, content: 'auto-compaction' });
@@ -813,8 +817,6 @@ function ensureTurn(context = S) {
   if (!context.historyHost) scrollDown();
   return wrap;
 }
-
-const turnChevron = '<svg class="process-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>';
 
 // A run of steps shares one disclosure. Keep the real cards (including their
 // open details and live output) in order, and never group across reply text.
@@ -1202,7 +1204,7 @@ function turnStatusText(toolName, rec) {
   if (S.retrying) return "自动重试中…";
   if (rec?.desktopProgress) return rec.desktopProgress;
   if (toolName === 'image_generate') {
-    return `${rec?.imageProgress?.statusText || '正在生成'}图片…`;
+    return `${rec?.imageProgress?.statusText || '正在生成图片'}…`;
   }
   if (toolName === 'video_generate') {
     if (rec?.videoProgressCard) return rec.videoProgressCard.statusText;
@@ -1233,8 +1235,8 @@ function updateTurnStatus() {
       if (group !== keep) group.classList.remove('has-turn-status');
     }
   };
-  row.hidden = !txt;
   if (!txt) {
+    row.hidden = true;
     clearMergedHistory();
     if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
     return;
@@ -1245,8 +1247,10 @@ function updateTurnStatus() {
   else label.removeAttribute('title');
   const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
   const liveRate = turn.__outputRate?.live() || '';
-  const hasRichProgress = (toolName === 'image_generate' && !!turn.querySelector(':scope > .image-generation-progress'))
-    || (toolName === 'video_generate' && !!turn.querySelector(':scope > .video-generation-progress'));
+  // Only the active tool's own progress row can take over the turn status.
+  const progress = current?.imageProgress || current?.videoProgressCard;
+  const hasRichProgress = !S.retrying && progress?.card.parentElement === turn;
+  row.hidden = hasRichProgress;
   const hideIdleRate = !liveRate || liveRate === '约 0.0 token/s';
   const metaParts = hasRichProgress ? [] : [
     elapsed < 2 ? "" : formatDuration(elapsed),
@@ -1256,7 +1260,7 @@ function updateTurnStatus() {
   metaEl.textContent = metaParts.join(' · ');
   metaEl.hidden = !metaParts.length;
   const firstContent = [...turn.children].find((node) => node !== row);
-  const leadingHistory = firstContent?.matches('.tool-history.thoughts-only') ? firstContent : null;
+  const leadingHistory = !hasRichProgress && firstContent?.matches('.tool-history.thoughts-only') ? firstContent : null;
   const leadingSummary = leadingHistory?.querySelector(':scope > summary') || null;
   if (leadingSummary) {
     clearMergedHistory(leadingHistory);
@@ -1757,6 +1761,13 @@ function onToolUpdate(ev) {
   }
 }
 
+function toolOutcome(isError, text) {
+  if (!isError) return 'done';
+  // Pi keeps prior command output and appends the cancellation on its own line.
+  return /(?:^|\n)(?:(?:Command|Operation|Request) (?:aborted|cancelled)|AbortError: This operation was aborted)[.!]?$/i.test(text.trim())
+    ? 'cancelled' : 'error';
+}
+
 function onToolEnd(ev) {
   const { toolCallId, isError, result } = ev;
   const rec = S.toolCards.get(toolCallId);
@@ -1770,11 +1781,11 @@ function onToolEnd(ev) {
   const secs = (Date.now() - rec.startedAt) / 1000;
   rec.elapsedEl.textContent = secs >= 0.5 ? (secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs)) : "";
   rec.card.classList.remove("running");
-  rec.card.classList.add(isError ? "error" : "done");
 
   let text = "";
   const contents = result?.content || [];
   for (const c of contents) if (c.type === "text") text += (text ? "\n" : "") + c.text;
+  rec.card.classList.add(toolOutcome(isError, text));
   if (rec.imageProgress) {
     const cancelled = isError && /abort|cancel|取消/i.test(text);
     rec.imageProgress.finish(isError ? cancelled ? 'cancelled' : 'failed' : 'succeeded');
@@ -1847,6 +1858,12 @@ function onToolEnd(ev) {
 
 /* ---- queue ---- */
 
+function syncQueueActions() {
+  if (!S.queued.followUp.length) return;
+  const active = S.streaming || S.state?.isCompacting || compactingSessions.has(S.state?.sessionId);
+  for (const button of $$('.queue-promote', $('#queueRow'))) button.hidden = !active;
+}
+
 function renderQueue() {
   const row = $("#queueRow");
   const items = [
@@ -1864,17 +1881,23 @@ function renderQueue() {
       </div>
       <div class="queue-actions"><button class="queue-edit" data-kind="${i.kind}" data-index="${i.index}">重新编辑</button>${i.k === '追加' ? `<button class="queue-promote" data-index="${i.index}">介入当前任务</button>` : ''}<button class="queue-remove" data-kind="${i.kind}" data-index="${i.index}">撤回</button></div>
     </div>`).join("");
-  const sessionId = S.state?.sessionId, queue = [...S.queued.followUp];
-  for (const button of $$('.queue-promote', row)) button.addEventListener('click', async () => {
-    button.disabled = true;
-    try {
-      const result = await window.halo.promoteQueued({ sessionId, index: Number(button.dataset.index), queue });
-      if (!result?.ok) throw new Error(result?.error || '无法移动队列消息');
-    }
-    catch (error) { toast(error.message || '无法移动队列消息', 'err'); button.disabled = false; }
-  });
-  const revision = S.queued.revision;
+  syncQueueActions();
+  const sessionId = S.state?.sessionId, revision = S.queued.revision;
   const queues = { steering: [...S.queued.steering], followUp: [...S.queued.followUp] };
+  for (const button of $$('.queue-promote', row)) button.addEventListener('click', async () => {
+    const actions = $$('button', button.parentElement);
+    actions.forEach(action => { action.disabled = true; });
+    button.textContent = '正在介入…';
+    try {
+      if (S.switchingSession || S.state?.sessionId !== sessionId) throw Error('会话正在切换，请稍后再试');
+      const result = await window.halo.promoteQueued({ sessionId, index: Number(button.dataset.index), queue: queues.followUp, revision });
+      if (!result?.ok) throw new Error(result?.error || '无法介入当前任务');
+    } catch (error) {
+      toast(error.message || '无法介入当前任务', 'err');
+      button.textContent = '介入当前任务';
+      actions.forEach(action => { action.disabled = false; });
+    }
+  });
   for (const button of $$('.queue-remove, .queue-edit', row)) button.addEventListener('click', async () => {
     const actions = $$('button', button.parentElement);
     actions.forEach(action => { action.disabled = true; });
@@ -2032,31 +2055,56 @@ function handleMentionKey(e) {
   return true;
 }
 
-const compactingSessions = new Set();
+// A pending notice belongs to its session even when the message list is rebuilt.
+const compactingSessions = new Map();
+function createCompactionNotice(result = null) {
+  const note = document.createElement('div'); note.className = 'compaction-notice';
+  const status = document.createElement('span');
+  note.append(status);
+  if (result) {
+    showCompactionResult(note, status, result);
+  } else {
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-busy', 'true');
+    note.classList.add('is-compacting');
+    status.textContent = '正在生成上下文摘要，请稍候…';
+  }
+  return { note, status };
+}
+function showCompactionResult(note, status, result) {
+  status.textContent = '上下文压缩完成';
+  const stats = formatCompactionStats(result.tokensBefore, result.estimatedTokensAfter);
+  if (stats) {
+    const tokens = document.createElement('span');
+    tokens.className = 'compaction-tokens';
+    tokens.textContent = ` · ${stats.tokens}`;
+    status.append(tokens);
+    if (stats.reduction) {
+      const reduction = document.createElement('span');
+      reduction.className = 'compaction-reduction';
+      reduction.textContent = ` · ${stats.reduction}`;
+      status.append(reduction);
+    }
+  }
+  if (result.summary?.trim()) attachCompactionSummary(note, status, result.summary);
+}
 async function compactConversation(instructions) {
   const sessionId = S.state?.sessionId;
-  if (compactingSessions.has(sessionId)) return toast('上下文正在压缩，请稍候', '');
-  compactingSessions.add(sessionId);
-  const note = document.createElement('div'); note.className = 'extension-notice';
-  note.setAttribute('role', 'status');
-  note.setAttribute('aria-busy', 'true');
-  note.classList.add('is-compacting');
-  const status = document.createElement('pre'); status.textContent = '正在生成上下文摘要，请稍候…';
-  note.append(status); $('#messages').append(note); scrollDown();
+  if (compactingSessions.has(sessionId) || S.state?.isCompacting) return toast('上下文正在压缩，请稍候', '');
+  const { note, status } = createCompactionNotice();
+  compactingSessions.set(sessionId, note);
+  $('#messages').append(note); scrollDown();
   try {
     const reply = await window.halo.compact(instructions, sessionId);
     if (!reply?.ok || reply.data?.ok === false) throw Error(reply?.error || reply.data?.error || '压缩失败');
-    const result = reply.data || {};
-    status.textContent = '上下文压缩完成' + (Number.isFinite(result.tokensBefore) && Number.isFinite(result.estimatedTokensAfter)
-      ? ` · ${result.tokensBefore.toLocaleString()} → 约 ${result.estimatedTokensAfter.toLocaleString()} tokens` : '')
-      + (result.summary ? '\n\n' + result.summary : '');
+    showCompactionResult(note, status, reply.data || {});
   } catch (error) {
     const message = String(error?.message || error);
     status.textContent = /Nothing to compact|session too small/i.test(message) ? '当前上下文较短，无需压缩。'
       : /Already compacted/i.test(message) ? '当前上下文已压缩，无需重复执行。'
       : /cancelled|AbortError/i.test(message) ? '上下文压缩已取消。'
       : '压缩失败：' + message;
-    if (note.isConnected) toast(status.textContent, 'err');
+    if (note.isConnected && !S.switchingSession && S.state?.sessionId === sessionId && !/cancelled|AbortError/i.test(message)) toast(status.textContent, 'err');
   } finally {
     note.classList.remove('is-compacting');
     note.removeAttribute('aria-busy');
@@ -2222,6 +2270,18 @@ async function restoreHistory(viewOverride) {
 // turns and tool records separate from the live renderer across every yield.
 async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) {
   const context = earlier ? { turn: null, historyHost, toolCards: new Map() } : S;
+  // Keep the same node if the request settles while the history chunks render.
+  const compactionNotice = !earlier && !view.compactionSaved && compactingSessions.get(view.state?.sessionId);
+  // A direct history jump can trim the start of a page. Use absolute offsets
+  // and keep notices between turns so they never split a tool call or answer.
+  const start = view.before || 0;
+  const compactions = (view.compactions || []).filter(item => !start || item.offset > start);
+  let nextCompaction = 0;
+  const appendCompactions = through => {
+    while (nextCompaction < compactions.length && compactions[nextCompaction].offset <= through) {
+      historyHost.appendChild(createCompactionNotice(compactions[nextCompaction++]).note);
+    }
+  };
   const msgs = [...(view.messages || [])];
   if (view.partial) msgs.push({ ...view.partial, __partial: true });
   // 历史回放不播入场动效（切换会话/启动时保持安静）
@@ -2236,6 +2296,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
       const { text, images } = userMessageParts(m);
       if (text.trim() || images.length) {
         finalizeTurn(context);
+        appendCompactions(start + index);
         const prompt = renderUserMsg(text, images, historyHost, m.timestamp);
         prompt.dataset.historyOffset = String((view.before || 0) + index);
         savedTiming = view.turnTimings?.[String(m.timestamp)] || null;
@@ -2264,7 +2325,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         });
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
         rec.card.classList.remove("running");
-        rec.card.classList.add(m.isError ? "error" : "done");
+        rec.card.classList.add(toolOutcome(m.isError, text));
         if (m.timestamp && rec.startedAt) {
           const secs = (timestamp - rec.startedAt) / 1000;
           if (secs >= 0.5) rec.elapsedEl.textContent = (secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs));
@@ -2406,8 +2467,17 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
     updateTurnStatus();
     showTurnArtifacts(turn);
   } else finalizeTurn(context);
+  appendCompactions(start + msgs.length);
   for (const node of historyHost.children) node.classList.add("history-message");
   if (earlier) return;
+  if (compactionNotice) {
+    historyHost.appendChild(compactionNotice);
+  } else if (!view.compactionSaved && view.state?.isCompacting && S.state?.isCompacting) {
+    // Automatic compaction has no local request to update the notice on completion.
+    const { note } = createCompactionNotice();
+    note.classList.add('compaction-observed');
+    historyHost.appendChild(note);
+  }
   $("#messages").replaceChildren(...historyHost.childNodes);
   S.historyHost = null;
   if (view.before) {
