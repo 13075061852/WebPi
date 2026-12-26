@@ -54,12 +54,26 @@ try {
   toggle('halo-pdf', true);
   toggle('halo-imagegen', true);
   bridge.services.modelRuntime.checkAuth = async () => true;
-  await bridge.setModel('openai', 'gpt-5');
+  // Use the bundled catalog and session's actual effort levels, not a
+  // hard-coded list from the UI. Only credential checking is stubbed.
+  for (const [provider, id, min, max] of [
+    ['anthropic', 'claude-opus-5-6', 'low', 'max'],
+    ['anthropic', 'claude-sonnet-5-6', 'low', 'max'],
+    ['google-ai-ultra', 'gemini-helium', 'minimal', 'xhigh'],
+    ['minimax-cn', 'DeepSeek-Flash', 'low', 'max'],
+  ]) {
+    const state = await bridge.setModel(provider, id);
+    assert.equal(state.model.provider, provider);
+    assert.equal(state.model.id, id);
+    assert.equal(state.thinkingLevels[0], min);
+    assert.equal(state.thinkingLevels.at(-1), max);
+  }
+  await bridge.setModel('openai', 'gpt-6.3-astra');
   bridge.setThinkingLevel('low');
   await bridge.newSession();
   const local = bridge.session;
   assert.equal(local.sessionId, initialId, 'Refresh the existing empty draft without losing its composer key');
-  assert.equal(local.model?.id, 'gpt-5');
+  assert.equal(local.model?.id, 'gpt-6.3-astra');
   assert.equal(local.thinkingLevel, 'low');
   assert.equal(local.resourceLoader, bridge.services.resourceLoader);
   assert.ok(hasSkill(local, 'halo-imagegen'));

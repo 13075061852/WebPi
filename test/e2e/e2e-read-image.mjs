@@ -21,7 +21,11 @@ Object.assign(process.env, env);
 const { SessionManager, createReadTool } = await import('@earendil-works/pi-coding-agent');
 const photo = path.join(fixture, '星环品牌标志-演示文稿封面-透明背景-高清大图.png');
 fs.copyFileSync('assets/icon-rounded.png', photo);
-fs.copyFileSync(photo, path.join(project, '旧图 #1.png'));
+const localFile = '@封面　素材 #1.png';
+fs.copyFileSync(photo, path.join(project, localFile));
+const localRead = await createReadTool(project).execute('local', {path:localFile});
+const namedNote = localRead.content.filter(item => item.type === 'text');
+assert.equal(namedNote[0].text, 'Read image file ' + localFile + ' [image/png]');
 const read = await createReadTool(project).execute('photo', {path:photo});
 const image = read.content.find(item => item.type === 'image');
 assert.ok(image?.data, 'Pi must return the actual file image');
@@ -106,8 +110,16 @@ try {
   }
   await live(read.content);
   await preview('narrow', '.td-head button');
-  await live([text('Read image file [image/png]')], false, '旧图 #1.png');
-  await until(`${card}.querySelector('.tool-image-thumb')?.naturalWidth>1`, 'Text-only legacy note did not find the local project file');
+  for (const note of [[text('Read image file [image/png]')], namedNote]) {
+    await live(note, false, localFile);
+    await until(`${card}.querySelector('.tool-image-thumb')?.naturalWidth>1`, 'Text-only note did not find the local project file');
+    assert.ok(await ui(`${card}.querySelector('.td-read-image img').naturalWidth>1`));
+  }
+  for (const value of ['Read image file other.png [image/png]', namedNote[0].text + '\n[Image omitted: conversion failed.]']) {
+    await live([text(value)], false, localFile);
+    assert.equal(await ui(`${card}.querySelector('.tool-out').textContent`), value);
+    assert.equal(await ui(`${card}.classList.contains('has-read-image')`), false);
+  }
   await live([text('Read image file [image/png]')]);
   await until(`${card}.querySelector('.tool-out').textContent.includes('无法预览')`, 'Missing original should be explained');
   for (const [value, isError] of [['普通文本内容',false], ['文件读取失败',true]]) {
@@ -120,7 +132,7 @@ try {
   assert.equal(await ui(`!!${card}.querySelector('img')`), false);
   await dispatch({type:'agent_settled'});
   await app.close();
-  console.log('PASS Pi read, deleted temporary image, paged history, thumbnail, lightbox, session switch, narrow live result and invalid images');
+  console.log('PASS Pi read, deleted temporary image, paged history, thumbnail, lightbox, session switch, old and named notes, narrow live result and invalid images');
 } finally {
   if (app.connected()) await app.stop();
 }

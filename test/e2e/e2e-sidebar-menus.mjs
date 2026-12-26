@@ -178,7 +178,9 @@ console.log('Sidebar test screenshots:', fixture);
 try {
   await send('Page.bringToFront');
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  await viewport(1366, 960);
+  // Fit all 16 folded groups in the upper 70%, while the 10 file rows
+  // below still need to scroll at the divider's lower stop.
+  await viewport(1920, 1200);
   await waitUntil(() => evaluate(`document.querySelectorAll("#wsTree .trow").length===${folders.length}`), 'file tree ready');
   const fileRow = () => evaluate(`(()=>{const tree=document.querySelector('#wsTree');return {
     overflow:tree.scrollHeight>tree.clientHeight,width:tree.querySelector('.trow').getBoundingClientRect().width
@@ -188,6 +190,7 @@ try {
   await key('End', 35);
   await settle();
   const shortFiles = await fileRow();
+  await screenshot('files-minimum', { x:0, y:0, width:248, height:1200, scale:1 });
   console.log('File tree before and after splitter resize', wideFiles, shortFiles);
   assert.ok(!wideFiles.overflow && shortFiles.overflow && wideFiles.width === shortFiles.width, 'File rows stay fixed when the tree starts scrolling');
   for (const tab of ['git', 'chat', 'skills']) await checkScrollbar(tab, wideFiles.width);
@@ -248,6 +251,8 @@ try {
   await viewport(760, 600);
   await evaluate('document.querySelector("#sideHeightHandle").focus()');
   await key('Home', 36);
+  await settle();
+  await screenshot('groups-minimum', { x:0, y:0, width:248, height:600, scale:1 });
   await check('git', 'last', 'minimum');
   await mouse(opened + ' .git-repository-remove');
   await waitUntil(() => evaluate('document.querySelector("#gitRepositoryDialog").open'), 'minimal pane bottom action');

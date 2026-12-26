@@ -131,6 +131,20 @@ try {
   assert.equal(recovered.quota.windows[0].remaining, .75);
   assert.equal((await bridge.modelQuota(provider)).authExpired, undefined, 'Switching to a healthy account clears the state');
 
+  // Pi CLI changes the login after our snapshot but before the SDK grants the lock.
+  writeLive(credential('A', 3, 1));
+  now += 61_000;
+  const locked = bridge.modelRuntime.credentials.modify;
+  bridge.modelRuntime.credentials.modify = (...args) => {
+    writeLive(credential('B'));
+    return locked(...args);
+  };
+  response = { status: 200, body: { rate_limit: { primary_window: { used_percent: 90 } } } };
+  const raced = await bridge.authAccountsQuota(provider);
+  assert.deepEqual(raced.find(row => row.id === a.id).quota, expired, 'B must not replace A’s cached failure');
+  assert.equal(readLive().accountId, 'B');
+  bridge.modelRuntime.credentials.modify = locked;
+
   fs.writeFileSync(authFile, JSON.stringify({ openai: { type: 'api_key', key: 'fixture-openai-key' } }));
   fail(401, { error: { type: 'authentication_error', message: 'This endpoint only supports session keys; API keys are not supported.' } });
   assert.deepEqual(await bridge.modelQuota('openai', true), { kind: 'context' },

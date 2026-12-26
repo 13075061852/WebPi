@@ -59,6 +59,12 @@ try {
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const sdkManifest = JSON.parse(fs.readFileSync(path.join(sdkRoot, 'package.json'), 'utf8'));
   assert.equal(manifest.dependencies['@earendil-works/pi-coding-agent'], sdkManifest.version, 'Production SDK version must be pinned');
+  const lock = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  for (const name of ['pi-coding-agent', 'pi-agent-core', 'pi-ai', 'pi-tui', 'pi-codemode', 'pi-mcp', 'pi-schema', 'pi-telemetry']) {
+    const installed = JSON.parse(fs.readFileSync(path.join(sdkRoot, '..', name, 'package.json'), 'utf8'));
+    assert.equal(installed.version, sdkManifest.version, name + ' must match the SDK');
+    assert.equal(lock.packages['node_modules/@earendil-works/' + name].version, installed.version, name + ' must match the lockfile');
+  }
 
   const { PiBridge, HaloStore, loadPi } = await import('../src/main/pi-bridge.mjs');
   const sdk = await loadPi();
@@ -103,6 +109,13 @@ try {
   const read = await tools.get('read').execute('read-fixture', { path: 'fixture.txt' });
   assert.match(read.content.map(part => part.text || '').join('\n'), /bundled SDK works/);
   assert.equal(fs.readFileSync(path.join(project, 'fixture.txt'), 'utf8'), 'bundled SDK works\n');
+  // Pi preserves leading @ and full-width spaces. Verify the path on disk
+  // independently so symmetric normalization by both tools cannot mask a bug.
+  const literalPath = '@types/项目　说明.txt';
+  await tools.get('write').execute('write-literal', { path: literalPath, content: 'literal path' });
+  assert.equal(fs.readFileSync(path.join(project, literalPath), 'utf8'), 'literal path');
+  const literal = await tools.get('read').execute('read-literal', { path: literalPath });
+  assert.equal(literal.content[0].text, 'literal path');
   if (process.platform === 'win32') {
     const shellStartedAt = performance.now();
     const result = await tools.get('powershell').execute('shell-fixture', {
@@ -114,9 +127,12 @@ try {
   }
 
   // Explicit choices, including a read-only configuration, survive restart.
+  const firstCatalog = bridge.modelRuntime;
+  assert.equal(typeof firstCatalog.dispose, 'function');
   await bridge.dispose();
   fs.writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['read'] }));
   await bridge.start(project);
+  assert.notEqual(bridge.modelRuntime, firstCatalog, 'Pi must start with a fresh catalog after shutdown');
   assert.equal(bridge.session.getActiveToolNames().includes('powershell'), false);
   assert.equal(bridge.session.getActiveToolNames().includes('bash'), false);
   assert.deepEqual(bridge.services.settingsManager.getDefaultTools(), ['read']);

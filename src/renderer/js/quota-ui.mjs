@@ -2,6 +2,8 @@
    Pi Halo — 模型剩余额度与聊天顶部统计渲染
    ============================================================ */
 
+import { usageLink } from './provider-portals.mjs';
+
 const PROVIDER_NAMES = Object.freeze({
   deepseek: "DeepSeek",
   openai: "OpenAI",
@@ -12,17 +14,21 @@ const PROVIDER_NAMES = Object.freeze({
   google: "Gemini",
   "google-ai-ultra": "Google AI Ultra plan",
   openrouter: "OpenRouter",
-  moonshot: "Moonshot",
+  moonshotai: "Moonshot",
+  "moonshotai-cn": "Moonshot 国内站",
+  "opencode-go": "OpenCode Go",
+  huggingface: "Hugging Face",
+  "vercel-ai-gateway": "Vercel AI Gateway",
+  xiaomi: "小米 MiMo",
+  "xiaomi-token-plan-cn": "MiMo 国内",
+  "xiaomi-token-plan-sgp": "MiMo 新加坡",
+  "xiaomi-token-plan-ams": "MiMo 阿姆斯特丹",
   minimax: "MiniMax",
-  "minimax-cn": "MiniMax",
+  "minimax-cn": "MiniMax 国内站",
   longcat: "LongCat",
   stepfun: "StepFun",
   zai: "Z.AI",
   "zai-coding-cn": "智谱",
-});
-
-const PROVIDER_PORTALS = Object.freeze({
-  longcat: "https://longcat.chat/platform/usage?tab=token",
 });
 
 export async function openGeminiLimits(api, toast) {
@@ -36,6 +42,35 @@ export function quotaPercent(remaining) {
   return `${(remaining * 100).toFixed(0)}%`;
 }
 
+function money(value, currency, compact = false) {
+  if (!Number.isFinite(value)) return '—';
+  const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : '';
+  if (value > 0 && value < .01) return '<' + symbol + '0.01';
+  return symbol + value.toLocaleString(undefined, { minimumFractionDigits: compact ? 0 : 2, maximumFractionDigits: 2 });
+}
+
+function resetText(resetAt, label = '重置') {
+  if (!resetAt) return '';
+  const time = new Date(resetAt * 1000).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return ` · ${time} ${label}`;
+}
+
+export function quotaDetails(q) {
+  if (!q || q.error) return '';
+  const parts = [];
+  if (q.kind === 'balance') {
+    parts.push(`${q.label} ${money(q.value, q.currency)}`);
+    if (q.voucher > 0) parts.push('代金券 ' + money(q.voucher, q.currency));
+    if (q.pass) parts.push('Token Pass 剩余 ' + money(q.pass.remaining, 'USD') + resetText(q.pass.resetAt));
+    if (q.pass?.window) parts.push('5h 剩余 ' + money(q.pass.window.remaining, 'USD') + resetText(q.pass.window.resetAt));
+  }
+  for (const w of q.stepPlan ? [q.stepPlan] : q.windows || []) {
+    const credits = w.total ? `（${w.credits.toLocaleString()} / ${w.total.toLocaleString()} Credits）` : '';
+    parts.push(`${w.label} 剩余 ${quotaPercent(w.remaining)}${credits}${resetText(w.resetAt, w.label === '套餐' ? '周期结束' : '重置')}`);
+  }
+  return parts.join('，');
+}
+
 /** 账户芯片上的额度摘要：订阅制“5h 82% · 7d 41%”、余额制“$12.34”、积分制“1,234 分”；无接口返回空 */
 export function formatQuotaShort(q) {
   if (q?.authExpired) return "账户过期";
@@ -44,8 +79,11 @@ export function formatQuotaShort(q) {
   if (q.kind === "windows" && Array.isArray(q.windows) && q.windows.length)
     return q.windows.map((w) => `${w.label} ${quotaPercent(w.remaining)}`).join(" · ");
   if (q.kind === "balance") {
-    const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
-    return `${sym}${(q.value ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+    const amount = money(q.value, q.currency, true);
+    const prefix = q.label === 'Key 额度' ? 'Key ' : q.label === '赠金' ? '赠金 ' : '';
+    if (q.stepPlan) return amount + ' · Step Plan ' + quotaPercent(q.stepPlan.remaining);
+    if (q.pass) return amount + ' · Pass ' + money(q.pass.remaining, 'USD', true);
+    return prefix + amount;
   }
   if (q.kind === "points") return `${(q.value ?? 0).toLocaleString()} 分`;
   return "";
@@ -62,7 +100,13 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     const provider = S.state?.model?.provider || null;
     const providerName = PROVIDER_NAMES[provider] || provider || "";
     const providerPrefix = providerName ? `${providerName} · ` : "";
-    const q = S.quota.provider === provider ? S.quota.data : null;
+    let q = S.quota.provider === provider ? S.quota.data : null;
+    // M4 and DeepSeek Flash only use the weekly pool. Keep the full
+    // account snapshot so switching models doesn't require another fetch.
+    if ((provider === 'minimax' || provider === 'minimax-cn') && q?.windows?.length &&
+        /^(?:MiniMax-M4|DeepSeek-Flash|DeepSeek-V4\.1-Flash)$/i.test(S.state.model.id)) {
+      q = { ...q, windows: q.windows.filter(w => w.label === '7d') };
+    }
     el.classList.remove("low", "kind-plain");
     delete el.dataset.empty;
     delete el.dataset.windows;
@@ -82,10 +126,10 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     }
     if (q?.kind === "balance" && !q.error) {
       el.classList.add("kind-plain");
-      const sym = q.currency === "CNY" ? "¥" : q.currency === "USD" ? "$" : "";
-      const amount = (q.value ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      textEl.innerHTML = `<span class="stat-v">${esc(sym + amount)}</span>`;
-      el.title = `${providerPrefix}${q.label} ${sym}${amount}（每步操作后刷新）${q.voucher > 0 ? ` · 代金券 ${sym}${q.voucher.toLocaleString()}` : ""}`;
+      const prefix = q.label === 'Key 额度' ? 'Key ' : q.label === '赠金' ? '赠金 ' : '';
+      textEl.innerHTML = `<span class="stat-v">${esc(prefix + money(q.value, q.currency))}</span>` +
+        (q.pass ? `<span class="stat-item stat-reset">· Pass ${esc(money(q.pass.remaining, 'USD'))}</span>` : '');
+      el.title = providerPrefix + quotaDetails(q) + '（每步操作后刷新）';
       return;
     }
     if (q?.kind === "windows" && Array.isArray(q.windows) && q.windows.length) {
@@ -96,10 +140,8 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
       el.dataset.windows = q.windows.length > 2 ? "many" : "few";
       const parts = q.windows.map((w) => {
         const pct = quotaPercent(w.remaining);
-        const reset = w.resetAt ? new Date(w.resetAt * 1000).toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
         return {
           html: `<span class="stat-item${w === tight ? " primary" : ""}"><span class="stat-k">${esc(w.label)}</span> <span class="stat-v">${esc(pct)}</span></span>`,
-          title: `${w.label} 剩余 ${pct}${reset ? ` · ${reset} 重置` : ""}`,
         };
       });
       const hasReset = provider === "openai-codex";
@@ -114,11 +156,11 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
       const source = provider === "google-ai-ultra" ? "符合条件的应用与模型共享月度额度"
         : provider === "anthropic" ? "来自最近一次对话响应"
         : provider === "github-copilot" ? "账户数据可能有延迟" : "每步操作后刷新";
-      el.title = `${providerPrefix}订阅额度 · ${parts.map((p) => p.title).join("，")}（${source}）`;
+      el.title = `${providerPrefix}订阅额度 · ${quotaDetails(q)}（${source}）`;
       if (resetTip) el.title += ` · ${resetTip}${q.resetCredits == null ? "（暂未获取）" : "（剩余可用次数）"}`;
       return;
     }
-    const portal = PROVIDER_PORTALS[provider] || "";
+    const portal = usageLink(provider) || "";
     el.classList.add("kind-plain");
     if (provider === "google") {
       textEl.textContent = "项目限额";
@@ -143,10 +185,10 @@ export function createQuotaUI({ $, S, esc, fmtTokens, loadQuota }) {
     textEl.textContent = q?.error ? "额度 —" : "—";
     if (!q?.error) el.dataset.empty = "";
     el.title = q?.error
-      ? `${providerPrefix}额度接口暂不可用`
+      ? `${providerPrefix}额度接口暂不可用${provider === 'huggingface' ? '，请检查 Billing 读取权限' : ''}`
       : portal
-        ? `${providerPrefix}Token 资源包制（网页登录态鉴权，本地无法读取）· 点击打开官网用量页`
-        : `${providerPrefix}暂无额度接口`;
+        ? `${providerPrefix}可在用量明细中打开平台查看`
+        : `${providerPrefix}点击查看本地用量`;
     el.dataset.portal = portal;
   }
 

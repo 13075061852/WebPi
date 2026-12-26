@@ -2,6 +2,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Both the last window closing and an explicit app.quit() reach will-quit.
+// Let Electron close the windows immediately but keep pending credential writes
+// alive. The fallback outlasts the 15s OAuth timeout if an extension never exits.
+export function waitForPiShutdown(app, shutdown, timeoutMs = 16_000) {
+  let requested = false;
+  const hold = event => { event.preventDefault(); requested = true; };
+  app.on('will-quit', hold);
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      console.warn('[halo] Pi shutdown timed out');
+      resolve();
+    }, timeoutMs);
+  });
+  return Promise.race([shutdown, deadline])
+    .catch(() => console.error('[halo] Pi shutdown failed'))
+    .finally(() => {
+      clearTimeout(timer);
+      app.removeListener('will-quit', hold);
+      if (requested) app.quit();
+    });
+}
+
 function bundledEntry() {
   const entry = fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent'));
   // Workers, native modules and the Electron-as-Node CLI need real files.

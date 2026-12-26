@@ -50,6 +50,10 @@ ipcMain.handle = (channel,handler) => {
     if (channel === 'halo:auth-providers' && control.providers) return {ok:true,data:control.providers};
     if (channel === 'halo:auth-account-quotas' && control.providers) {
       const provider = control.providers.find(row => row.id === args[0]);
+      if (control.delayedQuotas?.[args[0]]) {
+        while (read().holdQuotas) await new Promise(resolve => setTimeout(resolve,30));
+        return {ok:true,data:control.delayedQuotas[args[0]]};
+      }
       return {ok:true,data:provider.accounts};
     }
     if (channel === 'halo:new-session' && control.localFailure) return {ok:false,error:'Fixture local create failed'};
@@ -250,7 +254,8 @@ try {
   configure({ providers });
   await click('#authBtn');
   await waitFor(() => evaluate('!!document.querySelector("[data-gemini-limits]")'), 'Google project limit action missing');
-  const labels = await evaluate('Array.from(document.querySelectorAll("#authList .acc-quota"), el => el.textContent)');
+  await waitFor(() => evaluate('authList.textContent.includes("未提供个人额度")'), 'Copilot account refresh');
+  const labels = await evaluate('Array.from(document.querySelectorAll("#authList .acc-quota:not(:empty)"), el => el.textContent)');
   assert.deepEqual(labels, ['剩余 5h 74% · 7d 46% · 月 53% · 加量包 25%', '剩余 AI 积分 38%', '未提供个人额度', '剩余 5h 0% · 7d 78%', '随对话更新', '剩余 月度 68%']);
   await waitFor(() => evaluate('!document.body.textContent.includes("Fixture server create failed")'), 'Test notices did not dismiss');
   await click('[data-af="oauth"]');
@@ -303,11 +308,55 @@ try {
   assert.deepEqual(calls('halo:open-external').map(call => call.args), Array(2).fill(['https://aistudio.google.com/rate-limit']));
   await click('#usageDetailModal [data-close]');
   await waitFor(() => evaluate('usageDetailModal.hidden'), 'Close usage details');
+  const wallet = (value, currency = 'CNY') => ({ kind: 'balance', label: '余额', value, currency });
+  const apiRow = (id, name, quotaKind, ...quotas) => ({
+    id, name, quotaKind, canApiKey:true, configured:true, currentId:'primary',
+    accounts:quotas.map((quota, i) => ({ id:i ? 'secondary' : 'primary', type:'api_key', label:i ? '工作密钥' : '个人密钥', quota })),
+  });
+  const platformRows = [
+    apiRow('deepseek', 'DeepSeek', 'balance', null, null),
+    apiRow('minimax', 'MiniMax', 'balance', windows(['5h', .92], ['7d', .81]), wallet(18, 'USD')),
+    apiRow('minimax-cn', 'MiniMax CN', 'balance', wallet(7.17)),
+    apiRow('naive', 'NaiveAI', 'context', null),
+    apiRow('stepfun', 'StepFun', 'balance', { ...wallet(2.83), stepPlan: { label:'Step Plan', remaining:.61 } }),
+    apiRow('private', '私有网关', 'context', null),
+  ];
+  configure({ providers: platformRows, holdQuotas:true,
+    delayedQuotas: { deepseek:[{ id:'secondary',quota:wallet(0) },{ id:'primary',quota:wallet(287.81) }] } });
+  await viewport(1100, 780);
+  await click('#authBtn');
+  await waitFor(() => evaluate('!!document.querySelector("[data-auth-key=minimax]")'), 'API key rows missing');
+  await click('[data-auth-key=minimax]');
+  await evaluate(`window.testKey = document.querySelector('[data-auth-input=minimax]'); testKey.focus(); testKey.value = "fixture-only"`);
+  assert.ok(await evaluate('authList.textContent.includes("查询中")'));
+  configure({ holdQuotas:false });
+  await waitFor(() => evaluate('authList.textContent.includes("¥287.81")'), 'API key balance did not update');
+  assert.ok(await evaluate('testKey.isConnected && testKey.value === "fixture-only" && document.activeElement === testKey'));
+  const accountText = () => evaluate('Array.from(document.querySelectorAll("#authList .acc-quota"), el => el.textContent)');
+  assert.deepEqual(await accountText(), ['¥287.81','¥0','剩余 5h 92% · 7d 81%','$18','¥7.17','官网用量 ↗','¥2.83 · Step Plan 61%','暂不可查']);
+  assert.ok(await evaluate('!document.querySelector("[data-auth-row=private] [data-key-link]")'));
+  await screenshot('platforms');
+  await click('[data-auth-keyrow=minimax] [data-key-link="0"]');
+  await click('[data-auth-keyrow=minimax] [data-key-link="1"]');
+  await click('[data-auth-key=minimax-cn]');
+  await click('[data-auth-keyrow=minimax-cn] [data-key-link="0"]');
+  await click('[data-auth-row=naive] [data-usage-link]');
+  await waitFor(() => calls('halo:open-external').length === 6, 'Key and usage links');
+  assert.deepEqual(calls('halo:open-external').slice(2).map(c => c.args), [
+    ['https://platform.minimax.io/console/keys'], ['https://platform.minimax.io/console/plan'],
+    ['https://platform.minimax.cn/console/keys'], ['https://platform.naive.ai/usage?lang=zh'],
+  ]);
+  await viewport(520, 600);
+  await evaluate('authList.scrollTop = 0');
+  await screenshot('platforms-short');
+  assert.ok(await evaluate('Array.from(document.querySelectorAll(".auth-row,.acc-chip,.auth-keyrow")).every(el=>el.scrollWidth<=el.clientWidth+1)'));
+  await click('#authModal [data-close]');
+  await waitFor(() => evaluate('authModal.hidden'), 'Close account dialog');
   if (await evaluate('!sidebar.inert')) await click('#btnChatSidebar');
-  const showQuota = async (provider, name, quota, chat = false) => {
+  const showQuota = async (provider, name, quota, chat = false, id = 'example') => {
     configure({ provider, quota });
     const view = { state: { ready: true, isStreaming: false, thinkingLevel:'high',
-      model: { provider, name, id: 'example', reasoning: true, contextWindow: 32000 },
+      model: { provider, name, id, reasoning: true, contextWindow: 32000 },
       contextTokens: chat ? 8400 : 0, usage: chat ? { input: 500, output: 240, cacheRead: 2800 } : {} },
       messages: chat ? [{ role:'user', content:'请帮我整理项目文档。' }] : [] };
     await evaluate(`window.__haloRestoreView(${JSON.stringify(view)})`);
@@ -315,6 +364,14 @@ try {
     await sleep(350);
   };
   await viewport(520, 1030);
+  await showQuota('minimax', 'MiniMax-M2.7', windows(['5h',.92],['7d',.81]));
+  await checkComposer('7d81%');
+  await screenshot('minimax');
+  await showQuota('minimax', 'MiniMax-M4', windows(['5h',.92],['7d',.81]), false, 'MiniMax-M4');
+  assert.doesNotMatch(await quotaText(), /5h/);
+  await checkComposer('7d81%');
+  await showQuota('openrouter', 'OpenRouter', { ...wallet(12.8,'USD'), label:'Key 额度' });
+  await checkComposer('Key$12.80');
   await showQuota('deepseek', 'DeepSeek V4.1 Flash', { kind:'balance', currency:'CNY', value:314.34, label:'余额' });
   await checkComposer('¥314.34');
   await screenshot('balance');
@@ -327,6 +384,22 @@ try {
   await waitFor(() => evaluate('usageDetailModal.classList.contains("show")'), 'Keyboard opens quota details');
   await click('#usageDetailModal [data-close]');
   await waitFor(() => evaluate('usageDetailModal.hidden'), 'Close keyboard-opened details');
+  // The saved account snapshot and the background lookup arrive separately.
+  // Wait for a sibling update to prove the empty result was actually processed.
+  configure({ providers: [apiRow('deepseek', 'DeepSeek', 'balance', wallet(314.34), null)],
+    delayedQuotas:{deepseek:[{id:'primary',quota:null},{id:'secondary',quota:wallet(1)}]} });
+  await click('#authBtn');
+  await waitFor(() => evaluate('document.querySelector("[data-acc-id=secondary] .acc-quota")?.textContent === "¥1"'), 'Late account response');
+  assert.equal(await evaluate('document.querySelector("[data-acc-id=primary] .acc-quota").textContent'), '¥314.34');
+  assert.equal(await quotaText(), '¥314.34');
+  await click('#authModal [data-close]');
+  await waitFor(() => evaluate('authModal.hidden'), 'Close account dialog after late response');
+  configure({ delayedQuotas:{deepseek:[{id:'primary',quota:{kind:'balance',error:true,authExpired:true}}]} });
+  await click('#authBtn');
+  await waitFor(async () => (await quotaText()) === '账户过期', 'Explicit expiry must replace the composer balance');
+  assert.equal(await evaluate('document.querySelector("[data-acc-id=primary] .acc-quota").textContent'), '账户过期');
+  await click('#authModal [data-close]');
+  await waitFor(() => evaluate('authModal.hidden'), 'Close account dialog after expiry');
   await evaluate('document.querySelector("#input").focus()');
   await viewport(520, 720);
   await showQuota('openai-codex', 'GPT-6.3 Astra', { ...windows(['5h', .88], ['7d', .02]), resetCredits: 0 });

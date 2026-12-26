@@ -15,8 +15,9 @@ type ServerRow = {
 };
 type AuthProvider = {
   id: string; name: string; canOAuth: boolean; canApiKey: boolean; configured: boolean; subscription: boolean;
-  accounts?: { id: string; label: string; quota: unknown; plan?: string; savedAt?: number }[];
+  accounts?: { id: string; label: string; quota: unknown; plan?: string; savedAt?: number; credentialUnavailable?: boolean }[];
   currentId?: string; activeId?: string; hasStored?: boolean; apiKeyName?: string; quotaNotice?: string;
+  quotaKind?: string; portalId?: string | null;
 };
 type PanelModel = { id: string; provider: string; name: string; reasoning: boolean; contextWindow: number; error?: never };
 type BuiltinSkill = {

@@ -35,6 +35,11 @@ export async function launchElectronApp({ fixture, profile, env, source = '.' })
     }, 'Main page missing');
     ws = new WebSocket(page.webSocketDebuggerUrl); await once(ws, 'open');
     const pending = new Map(), errors = [];
+    const detached = Error('Electron debugger disconnected before replying');
+    ws.addEventListener('close', () => {
+      for (const finish of pending.values()) finish();
+      pending.clear();
+    });
     ws.addEventListener('message', event => {
       const response = JSON.parse(event.data);
       if (response.method === 'Runtime.exceptionThrown') errors.push(response.params.exceptionDetails);
@@ -42,7 +47,8 @@ export async function launchElectronApp({ fixture, profile, env, source = '.' })
     });
     const send = (method, params = {}) => new Promise((resolve, reject) => {
       const id = ++sequence, timer = setTimeout(() => { pending.delete(id); reject(Error(`CDP timeout ${method}`)); }, 10000);
-      pending.set(id, response => { clearTimeout(timer); resolve(response); }); ws.send(JSON.stringify({ id, method, params }));
+      pending.set(id, response => { clearTimeout(timer); if (response) resolve(response); else reject(detached); });
+      ws.send(JSON.stringify({ id, method, params }));
     });
     const evaluate = async expression => {
       const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -57,7 +63,14 @@ export async function launchElectronApp({ fixture, profile, env, source = '.' })
       // Dispatch the title bar's close IPC before detaching. A renderer timer
       // scheduled just before CDP disconnects gives no evidence it ever fired.
       try {
-        if (await evaluate('window.halo.close(); true') !== true) throw Error('Close request was not dispatched');
+        if (exited || ws.readyState !== WebSocket.OPEN) throw Error('Application closed before close request');
+        try {
+          if (await evaluate('window.halo.close(); true') !== true) throw Error('Close request was not dispatched');
+        } catch (error) {
+          // Electron can destroy the target after receiving win:close but
+          // before CDP delivers the reply. Still require a normal process exit.
+          if (error !== detached) throw error;
+        }
         ws.close();
         // A detached page alone is not a successful shutdown.
         await waitUntil(() => exited, 'Application did not quit normally');

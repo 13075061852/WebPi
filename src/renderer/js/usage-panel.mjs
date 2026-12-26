@@ -1,5 +1,6 @@
 /// <reference path="./panel-bridge.d.ts" />
 import { quotaPercent, openGeminiLimits } from './quota-ui.mjs';
+import { usageLink } from './provider-portals.mjs';
 /* ============================================================
    Pi Halo — 用量统计面板与明细弹窗
    ============================================================ */
@@ -67,11 +68,17 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
       }
       body.prepend(summary);
     }
-    if (S.state?.model?.provider === 'google') {
+    const provider = S.state?.model?.provider;
+    const portal = usageLink(provider);
+    if (provider === 'google' || portal) {
       const limits = document.createElement('button');
       limits.className = 'mini-btn';
-      limits.textContent = 'AI Studio 查看项目限额 ↗';
-      limits.addEventListener('click', () => openGeminiLimits(api, toast));
+      limits.textContent = portal ? '官网查看用量 ↗' : 'AI Studio 查看项目限额 ↗';
+      limits.addEventListener('click', async () => {
+        if (!portal) return openGeminiLimits(api, toast);
+        const result = await api.openExternal(portal).catch(() => null);
+        if (!result?.ok) toast('无法打开官网，请检查默认浏览器', 'err');
+      });
       body.querySelector('.usage-summary-heading').append(limits);
     }
     if (!rows.length) list.textContent = "暂无用量记录";

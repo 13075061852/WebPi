@@ -1,4 +1,6 @@
 const STORAGE_KEY = 'halo-sidebar-height-ratio';
+const MIN_PANE_RATIO = 0.30;
+const MIN_PANE_HEIGHT = 200; // Header plus four complete project or file rows.
 
 export function initSidebarHeight(root = document) {
   const sidebar = root.getElementById('sidebar'), handle = root.getElementById('sideHeightHandle');
@@ -13,8 +15,10 @@ export function initSidebarHeight(root = document) {
   sidebar.classList.add('height-adjustable');
   function bounds() {
     const top = nav.getBoundingClientRect().bottom;
-    const space = Math.max(0, footer.getBoundingClientRect().top - top - handle.offsetHeight);
-    const min = Math.min(96, space / 2);
+    // On resize the old pane height may still push the footer off screen.
+    // Use the container's actual budget and split evenly if both minima won't fit.
+    const space = Math.max(0, sidebar.clientHeight - nav.offsetHeight - footer.offsetHeight - handle.offsetHeight);
+    const min = Math.min(space / 2, Math.max(MIN_PANE_HEIGHT, space * MIN_PANE_RATIO));
     return { top, space, min };
   }
   function apply() {
@@ -23,8 +27,8 @@ export function initSidebarHeight(root = document) {
     const height = Math.max(min, Math.min(space - min, space * ratio));
     sidebar.style.setProperty('--side-top-height', `${height}px`);
     handle.setAttribute('aria-valuenow', String(space ? Math.round(height / space * 100) : 50));
-    handle.setAttribute('aria-valuemin', String(space ? Math.ceil(min / space * 100) : 50));
-    handle.setAttribute('aria-valuemax', String(space ? Math.floor((space - min) / space * 100) : 50));
+    handle.setAttribute('aria-valuemin', String(space ? Math.round(min / space * 100) : 50));
+    handle.setAttribute('aria-valuemax', String(space ? Math.round((space - min) / space * 100) : 50));
   }
   function save() { try { localStorage.setItem(STORAGE_KEY, String(ratio)); } catch {} }
   function move(y) {

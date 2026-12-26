@@ -32,6 +32,7 @@ import { TerminalMemory } from './terminal-memory.mjs';
 import { isInsideWorkspace } from "./workspace-path.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PiBridge, HaloStore, scanAgents } from "./pi-bridge.mjs";
+import { waitForPiShutdown } from './pi-runtime.mjs';
 import { GlobalProxy } from './global-proxy.mjs';
 import { WindowsSystemProxy } from './windows-system-proxy.mjs';
 import { StoreProxy } from './store-proxy.mjs';
@@ -147,7 +148,7 @@ function bootstrap() {
     return image.getSize();
   } });
   const videoConfirmations = new VideoConfirmations();
-  app.on('before-quit', () => videoConfirmations.dispose());
+  app.once('before-quit', () => videoConfirmations.dispose());
   video.confirmGeneration = async (request, signal, publish) => {
     if (signal?.aborted || !mainWin || mainWin.isDestroyed()) return false;
     return videoConfirmations.ask(request, signal, publish);
@@ -162,7 +163,7 @@ function bootstrap() {
     });
     if (trusted) { event.preventDefault(); callback(true); } else callback(false);
   });
-  app.on("before-quit", () => servers.dispose());
+  app.once("before-quit", () => servers.dispose());
 
   /* A created window is not yet a listening renderer. Retain startup errors as well as events. */
   const pendingEvents = [];
@@ -307,16 +308,16 @@ function bootstrap() {
     if (response === 0) app.relaunch();
     app.quit();
   }
-  app.on('before-quit', () => {
+  function beginShutdown() {
     if (!quitting) {
       quitting = true;
       disarmTreeWatcher();
-      store.flush();
-      bridge.dispose();
+      void waitForPiShutdown(app, bridge.dispose());
     }
     startup.dispose();
     clearTimeout(startupWatchdog);
-  });
+  }
+  app.once('before-quit', beginShutdown);
 
   function createSplash() {
     splashWin = new BrowserWindow({
@@ -448,13 +449,7 @@ function bootstrap() {
     mainWin.on("close", () => {
       desktop.revoke();
       store.set('windowState', { bounds: mainWin.getNormalBounds(), maximized: mainWin.isMinimized() ? wasMaximized : mainWin.isMaximized() }, { bestEffort: true });
-      if (!quitting) {
-        quitting = true;
-        startup.dispose();
-        clearTimeout(startupWatchdog);
-        disarmTreeWatcher();
-        bridge.dispose();
-      }
+      beginShutdown();
     });
     // open external links in browser（只放行 https，其余一律拒绝）
     mainWin.webContents.setWindowOpenHandler(({ url }) => {
@@ -872,7 +867,7 @@ function bootstrap() {
     terminals = new TerminalPool((ch, payload) => {
       if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send(ch, payload);
     }, terminalMemory);
-    app.on("before-quit", () => terminals.dispose());
+    app.once("before-quit", () => terminals.dispose());
     registerWorkspaceIpc({
       handle, shell, clipboard, nativeImage, ClipboardItem,
       bridge, limits: LIMITS, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,

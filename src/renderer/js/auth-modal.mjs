@@ -1,5 +1,6 @@
 /// <reference path="./panel-bridge.d.ts" />
-import { openGeminiLimits } from './quota-ui.mjs';
+import { openGeminiLimits, quotaDetails } from './quota-ui.mjs';
+import { keyLinks, usageLink } from './provider-portals.mjs';
 /* ============================================================
    Pi Halo — auth / login modal & multi-account switching
    与 pi CLI 共享 ~/.pi/agent/auth.json
@@ -13,7 +14,8 @@ export function createAuthModal({
   let authRows = [];
   let authFilter = "all"; // all | oauth | key
   const authPending = new Map(); // providerId -> pending api key
-  const accQuotaInFlight = new Set();
+  const saving = new Set();
+  let listVersion = 0;
 
   function setAuthFilter(filter) {
     authFilter = filter || "all";
@@ -24,21 +26,62 @@ export function createAuthModal({
     document.querySelectorAll("#authFilters .af-chip").forEach((x) =>
       x.classList.toggle("active", x.getAttribute("data-af") === "all"));
     $("#authSearch").value = "";
+    $("#authList").scrollTop = 0;
     openModal("authModal");
     await renderAuthList();
   }
 
   async function renderAuthList() {
+    const version = ++listVersion;
     const list = $("#authList");
-    list.innerHTML = `<div class="model-empty">加载中…</div>`;
+    if (!list.childElementCount) list.innerHTML = `<div class="model-empty">加载中…</div>`;
     try {
-      authRows = (await api.authProviders())?.data || [];
+      const reply = await api.authProviders();
+      if (version !== listVersion) return;
+      if (!reply?.ok) throw Error(reply?.error || '登录配置不可用');
+      authRows = reply.data || [];
     } catch (e) {
+      if (version !== listVersion) return;
       list.innerHTML = `<div class="model-empty">加载失败：${esc(String(e?.message || e))}</div>`;
       return;
     }
     renderAuthRows();
-    loadAccountQuotas();
+    loadAccountQuotas(version);
+  }
+
+  const portalId = p => p.portalId === undefined ? p.id : p.portalId;
+
+  function accountInfo(p, a) {
+    const summary = formatQuotaShort(a.quota);
+    const passive = p.id === 'anthropic' && a.type === 'oauth';
+    const on = a.id === (p.currentId === undefined ? p.activeId : p.currentId);
+    let text = summary && a.quota?.windows?.length ? '剩余 ' + summary : summary;
+    const portal = usageLink(portalId(p), a.type);
+    if (!text && a.credentialUnavailable && p.quotaKind !== 'context' && !p.quotaNotice) text = '凭据不可用';
+    if (!text && passive) text = '随对话更新';
+    if (!text && p.id === 'github-copilot' && a.type === 'oauth' && a.quotaChecked) text = '未提供个人额度';
+    if (!text && p.quotaKind && p.quotaKind !== 'context' && !a.quotaChecked) text = '查询中…';
+    let html = esc(text);
+    if ((!text || (a.quota?.error && !a.quota.authExpired)) && portal) {
+      html = `<button type="button" class="acc-portal" data-usage-link title="使用浏览器当前登录的账号查看 · ${esc(new URL(portal).hostname)}">官网用量 ↗</button>`;
+    } else if (!text && p.quotaKind && p.id !== 'google' && !p.quotaNotice) {
+      html = a.lookupFailed ? '查询失败' : '暂不可查';
+    }
+    const title = [on ? '当前使用中' : a.credentialUnavailable ? '请恢复系统加密或重新登录该账户' : '点击切换使用该账户额度',
+      quotaDetails(a.quota) || text, passive ? '仅在对话响应含额度时显示' : '',
+      a.quota?.error && p.id === 'huggingface' ? '请检查令牌是否允许读取 Billing' : '',
+      a.plan ? `订阅 ${a.plan}` : '', '双击重命名',
+      a.savedAt ? `保存于 ${relTime(new Date(a.savedAt).toISOString())}` : ''].filter(Boolean).join(' · ');
+    return { html, title, on };
+  }
+
+  function updateAccount(p, a) {
+    const chip = $(`[data-acc-chip="${CSS.escape(p.id)}"][data-acc-id="${CSS.escape(a.id)}"]`);
+    if (!chip) return;
+    const { html, title } = accountInfo(p, a);
+    chip.title = title;
+    const node = $('.acc-quota', chip);
+    if (node.innerHTML !== html) node.innerHTML = html;
   }
 
   function renderAuthRows() {
@@ -59,21 +102,13 @@ export function createAuthModal({
         p.hasStored && !p.currentId ? `<button class="mini-btn" data-acc-capture="${esc(p.id)}" title="把当前登录身份保存为一个账户，之后可一键切回">存为账户</button>` : "",
         p.configured ? `<button class="mini-btn" data-auth-logout="${esc(p.id)}">登出</button>` : "",
       ].filter(Boolean).join("");
-      const curId = p.currentId || p.activeId || null;
+      const links = p.canApiKey ? keyLinks(portalId(p)) : [];
       const acctsHtml = (p.accounts || []).length ? `<div class="auth-accts" data-acc-strip="${esc(p.id)}">
         ${(p.accounts || []).map((a) => {
-          const on = a.id === curId;
-          const note = p.id === 'anthropic' && a.type === 'oauth' ? '随对话更新'
-            : p.id === 'github-copilot' && a.type === 'oauth' && a.quotaChecked ? '未提供个人额度' : '';
-          const summary = formatQuotaShort(a.quota);
-          const qt = summary && a.quota?.windows?.length ? '剩余 ' + summary : summary || note;
-          const tip = [on ? "当前使用中" : "点击切换使用该账户额度",
-            qt, p.id === 'anthropic' && a.type === 'oauth' ? "仅在对话响应含额度时显示" : "",
-            a.plan ? `订阅 ${a.plan}` : "", "双击重命名",
-            a.savedAt ? `保存于 ${relTime(new Date(a.savedAt).toISOString())}` : ""].filter(Boolean).join(" · ");
-          return `<span class="acc-chip${on ? " on" : ""}" data-acc-chip="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="${esc(tip)}">
+          const { on, title, html } = accountInfo(p, a);
+          return `<span class="acc-chip${on ? " on" : ""}" data-acc-chip="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="${esc(title)}">
             <span class="acc-main"><i class="acc-dot"></i><span class="acc-label">${esc(a.label)}</span></span>
-            ${qt ? `<span class="acc-quota">${esc(qt)}</span>` : ""}
+            <span class="acc-quota">${html}</span>
             <button class="acc-x" data-acc-x="${esc(p.id)}" data-acc-id="${esc(a.id)}" title="删除该账户（不影响其他账户）">×</button>
           </span>`;
         }).join("")}
@@ -87,14 +122,28 @@ export function createAuthModal({
         ${acctsHtml}
         <div class="auth-progress" data-auth-progress="${esc(p.id)}" hidden></div>
         <div class="auth-keyrow" data-auth-keyrow="${esc(p.id)}" hidden>
-          <input type="password" placeholder="粘贴 API Key…" data-auth-input="${esc(p.id)}" />
+          <input type="password" autocomplete="off" placeholder="粘贴 API Key…" aria-label="${esc(p.name)} API Key" data-auth-input="${esc(p.id)}" />
           <button class="mini-btn" data-auth-save="${esc(p.id)}">保存</button>
+          ${links.map(({ label, url }, i) => `<button type="button" class="auth-key-link" data-key-link="${i}" title="${esc(url)}" aria-label="${esc(p.name)} · ${label} · ${esc(new URL(url).hostname)}">${label} ↗</button>`).join('')}
         </div>
       </div>`;
     }).join("");
   }
 
   function onAuthListClick(e) {
+    const link = e.target.closest('[data-key-link], [data-usage-link]');
+    if (link) {
+      const id = link.closest('[data-auth-row]')?.dataset.authRow;
+      const row = authRows.find(item => item.id === id);
+      if (!row) return;
+      const accountId = link.closest('[data-acc-chip]')?.dataset.accId;
+      const url = link.hasAttribute('data-usage-link') ? usageLink(portalId(row), row.accounts?.find(a => a.id === accountId)?.type)
+        : keyLinks(portalId(row))[Number(link.dataset.keyLink)]?.url;
+      if (url) void api.openExternal(url).catch(() => null).then(result => {
+        if (!result?.ok) toast('无法打开官网，请检查默认浏览器', 'err');
+      });
+      return;
+    }
     if (e.target.closest("[data-gemini-limits]")) { void openGeminiLimits(api, toast); return; }
     const sel = e.target.closest("[data-auth-select]");
     if (sel) { api.authRespond(sel.dataset.authSelect); return; }
@@ -145,14 +194,21 @@ export function createAuthModal({
   }
 
   async function saveApiKey(providerId) {
+    if (saving.has(providerId)) return;
     const inp = $(`[data-auth-input="${CSS.escape(providerId)}"]`);
     const value = inp?.value.trim() || "";
     if (!value) return toast("请先粘贴 API Key", "err");
     authPending.set(providerId, value);
-    await api.authLogin(providerId, "api_key").catch(() => {});
-    authPending.delete(providerId);
-    await renderAuthList();
-    updateAuthSummary();
+    saving.add(providerId);
+    try {
+      // The SDK's done event already refreshes accounts and available models.
+      await api.authLogin(providerId, "api_key");
+    } catch {
+      toast('无法保存 API Key，请稍后重试', 'err');
+    } finally {
+      authPending.delete(providerId);
+      saving.delete(providerId);
+    }
   }
 
   async function doLogout(providerId) {
@@ -171,17 +227,23 @@ export function createAuthModal({
   }
 
   async function switchAccount(providerId, accountId) {
+    if (authRows.find(p => p.id === providerId)?.currentId === accountId) return;
     const strip = $(`[data-acc-strip="${CSS.escape(providerId)}"]`);
     if (strip?.classList.contains("busy")) return;
     strip?.classList.add("busy");
-    quotaRefresh.invalidate();
-    S.quota = { provider: providerId, data: null };
-    renderQuotaChip();
+    if (S.state?.model?.provider === providerId) {
+      quotaRefresh.invalidate();
+      S.quota = { provider: providerId, data: null };
+      renderQuotaChip();
+    }
     try {
       const r = await api.authAccountSwitch(providerId, accountId);
       if (r?.ok) {
         toast(`已切换账户：${r.data.label}`, "ok");
-        if (r.data.quota) { S.quota = { provider: providerId, data: r.data.quota }; renderQuotaChip(); }
+        if (S.state?.model?.provider === providerId) {
+          S.quota = { provider: providerId, data: r.data.quota || { kind: 'context' } };
+          renderQuotaChip();
+        }
       } else {
         toast(`切换失败：${r?.error || "未知错误"}`, "err");
         loadQuota(providerId, true);
@@ -262,27 +324,30 @@ export function createAuthModal({
     input.addEventListener("blur", () => commit(true));
   }
 
-  function loadAccountQuotas() {
+  function loadAccountQuotas(version) {
     for (const p of authRows) {
-      if (!(p.accounts || []).length || accQuotaInFlight.has(p.id)) continue;
-      accQuotaInFlight.add(p.id);
+      if (!p.accounts?.length || p.quotaKind === 'context') continue;
+      const before = S.quota;
       api.authAccountQuotas(p.id)
+        .catch(() => null)
         .then((r) => {
-          if (!r?.ok || !Array.isArray(r.data)) return;
-          const row = authRows.find((x) => x.id === p.id);
-          if (!row) return;
-          let changed = false;
-          for (const q of r.data) {
-            const acc = (row.accounts || []).find((a) => a.id === q.id);
-            if (!acc) continue;
-            if (p.id === 'github-copilot' && !acc.quotaChecked && !q.quota) changed = true;
+          if (version !== listVersion) return;
+          const results = new Map((r?.ok && Array.isArray(r.data) ? r.data : []).map(item => [item.id, item]));
+          for (const acc of p.accounts) {
+            const entry = results.get(acc.id);
             acc.quotaChecked = true;
-            if (JSON.stringify(acc.quota) !== JSON.stringify(q.quota)) { acc.quota = q.quota; changed = true; }
+            acc.lookupFailed = !entry;
+            // An empty lookup cannot invalidate a known balance. Explicit
+            // authentication errors still replace it, as do genuine zeroes.
+            if (entry && (entry.quota || acc.quota?.kind !== 'balance')) acc.quota = entry.quota;
+            updateAccount(p, acc);
+            if (entry && p.currentId === acc.id && S.state?.model?.provider === p.id && before === S.quota &&
+                (entry.quota || before?.data?.kind !== 'balance')) {
+              S.quota = { provider: p.id, data: entry.quota || { kind: 'context' } };
+              renderQuotaChip();
+            }
           }
-          if (changed) renderAuthRows();
-        })
-        .catch(() => {})
-        .finally(() => accQuotaInFlight.delete(p.id));
+        });
     }
   }
 
@@ -319,10 +384,15 @@ export function createAuthModal({
       }
     } else if (ev.phase === "prompt") {
       const p = ev.prompt || {};
-      const inputHtml = `<span class="auth-inline-input"><input data-auth-prompt-input placeholder="${esc(p.placeholder || "")}" /></span> <button class="mini-btn" data-auth-prompt-submit>提交</button> <button class="mini-btn" data-auth-prompt-cancel>取消</button>`;
+      const inputHtml = `<span class="auth-inline-input"><input type="${p.type === 'secret' ? 'password' : 'text'}" data-auth-prompt-input placeholder="${esc(p.placeholder || "")}" /></span> <button class="mini-btn" data-auth-prompt-submit>提交</button> <button class="mini-btn" data-auth-prompt-cancel>取消</button>`;
       if (p.type === "secret" || p.type === "text") {
         const pending = authPending.get(ev.providerId);
-        if (pending !== undefined) { api.authRespond(pending); show("已提交，正在验证…"); return; }
+        if (p.type === 'secret' && pending !== undefined) {
+          authPending.delete(ev.providerId);
+          api.authRespond(pending);
+          show("已提交，正在验证…");
+          return;
+        }
         show(`${esc(p.message || "请输入：")}<br>${inputHtml}`);
       } else if (p.type === "manual_code") {
         show(`${esc(p.message || "请在浏览器完成登录后，粘贴授权码或回调 URL：")}<br>${inputHtml}`);

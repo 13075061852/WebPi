@@ -42,6 +42,7 @@ import { HaloStore } from "./halo-store.mjs";
 import { HaloAuthVault } from "./auth-vault.mjs";
 import { isRecord, writePrivateJson } from "./private-json.mjs";
 import { quotaKindFor, fetchProviderQuota } from "./quota-providers.mjs";
+import { indirectKey, platformQuotaKind, quotaRoute, stepPlanQuota } from './quota-platforms.mjs';
 import { createFileSnapshotHooks } from "./file-snapshot.mjs";
 import { createLogger } from "./logger.mjs";
 
@@ -72,13 +73,14 @@ function runtimeBusy(ctx) {
  * }} PreviewInspectionResult
  * @typedef {{
  *   id: string, label: string, type: string, savedAt: number, fingerprint: string,
- *   email: string | null, plan: string | null,
+ *   email: string | null, plan: string | null, credentialUnavailable: boolean,
  *   quota: Awaited<ReturnType<typeof fetchProviderQuota>> | {kind: string, error: true, authExpired?: boolean} | null
  * }} AccountView
  * @typedef {{
  *   id: string, name: string, canOAuth: boolean, canApiKey: boolean, subscription: boolean,
  *   oauthName: string, apiKeyName: string, configured: boolean, source: string, usingSub: boolean,
- *   accounts?: AccountView[], hasStored?: boolean, currentId?: string | null, activeId?: string | null, quotaNotice?: string
+ *   accounts?: AccountView[], hasStored?: boolean, currentId?: string | null, activeId?: string | null, quotaNotice?: string,
+ *   quotaKind: string, portalId: string | null
  * }} AuthProviderView
  */
 /* ------------------------------------------------------------------ */
@@ -121,6 +123,8 @@ export class PiBridge {
   #modelRefreshController = null;
   #modelRefreshScheduled = false;
   #disposed = false;
+  #authFile;
+  #tokenRotations = new Set();
 
   constructor(store, crypto = {}, opts = {}) {
     this.store = store;
@@ -144,7 +148,12 @@ export class PiBridge {
     this.emitter = null;      // (channel, payload) => void
     this.startingPromise = null;
     // 多账户凭据保管库（可选传入 safeStorage 的 seal/unseal 实现加密落盘）
-    this.vault = new HaloAuthVault(undefined, crypto?.seal || null, crypto?.unseal || null,
+    // Keep the vault and live credentials in the same Pi profile, including
+    // isolated installations using PI_CODING_AGENT_DIR.
+    const agentDir = path.resolve((process.env.PI_CODING_AGENT_DIR || '~/.pi/agent')
+      .replace(/^~(?=[/\\]|$)/, () => os.homedir()));
+    this.#authFile = path.join(agentDir, 'auth.json');
+    this.vault = new HaloAuthVault(path.join(agentDir, 'halo-accounts.json'), crypto?.seal || null, crypto?.unseal || null,
       { memoryOnly: !crypto?.seal && !crypto?.unseal });
     this.dynamicModels = createDynamicModelManager({
       cacheFile: store?.file ? path.join(path.dirname(store.file), "dynamic-models.json") : null,
@@ -1155,6 +1164,8 @@ async _doStart() {
       try { usingSub = mr.isUsingSubscription(id) === true; } catch {}
       out.push({
         id,
+        quotaKind: this.#quotaKindFor(id),
+        portalId: this.#quotaRoute(id),
         name: p.name || id,
         canOAuth,
         canApiKey,
@@ -1174,7 +1185,6 @@ async _doStart() {
         if (id === 'google-ai-ultra' && ultraClientId() && liveCred && !ownsUltraGrant(liveCred)) {
           out[out.length - 1].quotaNotice = '当前授权来自其他应用。请使用星环的订阅登录后再查看月度额度。';
         }
-        const liveFp = HaloAuthVault.fingerprint(liveCred);
         // 旧条目补全邮箱/套餐（access token 是 JWT，本地解码即可，不联网）
         let metaDirty = false;
         const entries = this.vault.list(id);
@@ -1202,17 +1212,18 @@ async _doStart() {
         if (metaDirty) {
           try { this.vault.save(); } catch { /* Storage reports errors. Keep the account list usable. */ }
         }
-        const accounts = entries.map((a) => ({
+        const sources = this.#quotaAccounts(id, entries, liveCred);
+        const accounts = sources.map(({ account: a, credential, hit }) => ({
           id: a.id, label: a.label, type: a.type, savedAt: a.savedAt, fingerprint: a.fingerprint,
           email: a.email || null, plan: a.plan || null,
-          quota: id === 'anthropic' ? this.#claudeQuota.read(a.credential)
-            : id === 'google-ai-ultra' && !ownsUltraGrant(a.credential) ? null
-            : this.#accountQuotaCache.get(`${id}:${a.id}`)?.data || null,
+          credentialUnavailable: !credential,
+          quota: id === 'anthropic' ? this.#claudeQuota.read(credential)
+            : this.#accountSummary(id, a, hit?.data || null),
         }));
         const row = out[out.length - 1];
         row.accounts = accounts;
         row.hasStored = !!liveCred;
-        row.currentId = accounts.find((a) => a.fingerprint && a.fingerprint === liveFp)?.id || null;
+        row.currentId = sources.find(source => source.current)?.account.id || null;
         row.activeId = this.vault.data.active[id] || null;
       } catch {}
     }
@@ -1237,12 +1248,16 @@ async _doStart() {
     const mr = this.modelRuntime;
     if (!mr) throw new Error("Model runtime not ready");
     log.info(`[auth] login start: ${providerId} (${type})`);
-    this._authAbort = new AbortController();
+    const controller = new AbortController();
+    this._authAbort = controller;
     const interaction = {
-      signal: this._authAbort.signal,
+      signal: controller.signal,
       prompt: (p) => new Promise((resolve, reject) => {
+        // Independent browser logins can proceed, but an unanswered prompt
+        // must never be overwritten by a different provider's key request.
+        if (this._authPromptResolve) { reject(new Error('请先完成或取消待填写的登录信息')); return; }
         log.info(`[auth] prompt: ${providerId} <- ${p.type} ${(p.message || "").slice(0, 60)}`);
-        this._authPromptResolve = { resolve, reject };
+        this._authPromptResolve = { resolve, reject, controller };
         this.emit("pi:event", { event: { type: "auth_event", phase: "prompt", providerId, prompt: p } });
       }),
       notify: (ev) => {
@@ -1271,8 +1286,8 @@ async _doStart() {
       this.emit("pi:event", { event: { type: "auth_event", phase: "error", providerId, error: String(e?.message || e) } });
       throw e;
     } finally {
-      this._authPromptResolve = null;
-      this._authAbort = null;
+      if (this._authPromptResolve?.controller === controller) this._authPromptResolve = null;
+      if (this._authAbort === controller) this._authAbort = null;
     }
   }
 
@@ -1285,9 +1300,14 @@ async _doStart() {
   }
 
   authCancel() {
-    if (this._authLoginRequest) this._authLoginRequest.canceled = true;
     const p = this._authPromptResolve;
-    if (p) { this._authPromptResolve = null; p.reject(new Error("已取消")); }
+    if (p) {
+      this._authPromptResolve = null;
+      p.controller.abort();
+      p.reject(new Error("已取消"));
+      return true;
+    }
+    if (this._authLoginRequest) this._authLoginRequest.canceled = true;
     this._authAbort?.abort();
     this._authAbort = null;
     return true;
@@ -1377,7 +1397,12 @@ async _doStart() {
   }
 
   async authAccountRemove(providerId, accountId) {
-    return this.#queueAccountOperation(providerId, () => ({ removed: this.vault.remove(providerId, accountId) }));
+    return this.#queueAccountOperation(providerId, () => {
+      const removed = this.vault.remove(providerId, accountId);
+      this.#accountQuotaCache.delete(`${providerId}:${accountId}`);
+      if (providerId === 'stepfun') this.#stepPlans.delete(accountId);
+      return { removed };
+    });
   }
 
   async authAccountRename(providerId, accountId, label) {
@@ -1392,37 +1417,70 @@ async _doStart() {
     return this.#queueAccountOperation(providerId, () => this.#accountsQuota(providerId));
   }
 
+  // Older vaults can retain just the fingerprint, or the encrypted copy may
+  // still be locked. Use the live Pi login only for the exact matching row.
+  // Neither the last active id nor the display label establishes identity.
+  #quotaAccounts(provider, entries, live) {
+    const fingerprint = HaloAuthVault.fingerprint(live);
+    const cached = this.#quotaCache.get(provider);
+    return entries.map(account => {
+      const current = !!fingerprint && account.fingerprint === fingerprint;
+      const credential = current ? live : account.credential;
+      const key = `${provider}:${account.id}`;
+      const eligible = !!credential && !indirectKey(credential) &&
+        !(provider === 'openai' && credential.type === 'oauth') &&
+        (provider !== 'google-ai-ultra' || ownsUltraGrant(credential));
+      const hit = current && cached?.fingerprint === fingerprint ? cached : this.#accountQuotaCache.get(key);
+      return { account, credential, current, key, eligible, hit: eligible ? hit : null };
+    });
+  }
+
   async #accountsQuota(providerId) {
     const kind = this.#quotaKindFor(providerId);
     if (kind === "context") return []; // 该供应商没有额度接口
-    const accounts = this.vault.list(providerId);
-    if (!accounts.length) return [];
-    if (providerId === 'anthropic') return accounts.map(a => ({ id: a.id, quota: this.#claudeQuota.read(a.credential) }));
+    const entries = this.vault.list(providerId);
+    if (!entries.length) return [];
     let live = null;
     try { live = this.#piCredential(providerId); } catch {}
-    const liveFp = HaloAuthVault.fingerprint(live);
-    return Promise.all(accounts.map(async (a) => {
-      if (!a.credential) return { id: a.id, quota: null };
-      if (providerId === 'google-ai-ultra' && !ownsUltraGrant(a.credential)) return { id: a.id, quota: null };
-      const key = `${providerId}:${a.id}`;
-      const hit = this.#accountQuotaCache.get(key);
+    const sources = this.#quotaAccounts(providerId, entries, live);
+    const plans = this.#quotaRoute(providerId) === 'stepfun'
+      ? sources.map(s => s.eligible && this.#readStepPlan(s.account.id, s.credential)) : [];
+    const rows = await Promise.all(sources.map(async ({ account: a, credential, current, key, eligible, hit }) => {
+      if (!eligible) return { id: a.id, quota: null };
+      if (providerId === 'anthropic') return { id: a.id, quota: this.#claudeQuota.read(credential) };
       if (hit && Date.now() - hit.ts < 60_000) return { id: a.id, quota: hit.data };
       try {
         // Active refresh uses the SDK's credential lock; dormant refresh only updates its vault copy.
-        const isLive = a.fingerprint && a.fingerprint === liveFp;
-        const cred = isLive ? await this.#quotaCredential(providerId)
-          : providerId === 'github-copilot' ? a.credential : await this.#freshCredential(providerId, a.credential);
+        const cred = current ? await this.#quotaCredential(providerId, credential)
+          : providerId === 'github-copilot' ? credential : await this.#freshCredential(providerId, credential);
         const quota = await this.#quotaFetch(providerId, cred);
         this.#accountQuotaCache.set(key, { ts: Date.now(), data: quota });
-        if (isLive) this.#cacheLiveQuota(providerId, cred, quota);
+        if (current) this.#cacheLiveQuota(providerId, cred, quota);
         return { id: a.id, quota };
       } catch (error) {
         const quota = quotaFailure(error, kind, hit?.data);
         this.#accountQuotaCache.set(key, { ts: Date.now(), data: quota });
-        if (a.fingerprint && a.fingerprint === liveFp) this.#cacheLiveQuota(providerId, live, quota);
+        if (current) this.#cacheLiveQuota(providerId, credential, quota);
         return { id: a.id, quota };
       }
     }));
+    if (!plans.length) return rows;
+    await Promise.all(plans);
+    return rows.map((row, index) => ({ id: row.id, quota: this.#accountSummary(providerId, sources[index].account, row.quota) }));
+  }
+
+  #stepPlans = new Map();
+  async #readStepPlan(id, credential) {
+    const cached = this.#stepPlans.get(id);
+    if (!credential?.key || (cached && Date.now() - cached.ts < 60_000)) return;
+    const plan = await stepPlanQuota(credential, fetch).catch(() => null);
+    this.#stepPlans.set(id, { ts: Date.now(), plan });
+  }
+
+  #accountSummary(provider, account, quota) {
+    if (this.#quotaKindFor(provider) === 'context') return null;
+    const plan = provider === 'stepfun' && this.#stepPlans.get(account.id)?.plan;
+    return plan && quota?.kind === 'balance' && !quota.error ? { ...quota, stepPlan: plan } : quota;
   }
 
   /** 非活跃账户的 OAuth 令牌过期时尽力刷新（只更新保管库，不碰 auth.json；防止轮换后旧令牌失效） */
@@ -1437,6 +1495,16 @@ async _doStart() {
       if (force) throw new Error("无法验证该账户的 OAuth 凭据，请重新登录");
       return cred;
     }
+    if (this.#disposed) throw new Error('正在退出，无法刷新账户');
+    // Inactive accounts use Halo's vault rather than Pi's credential store.
+    // Wait for just the rotations in progress, never a pending login prompt.
+    const rotation = this.#rotateCredential(providerId, cred, oauth);
+    this.#tokenRotations.add(rotation);
+    try { return await rotation; }
+    finally { this.#tokenRotations.delete(rotation); }
+  }
+
+  async #rotateCredential(providerId, cred, oauth) {
     const fresh = await oauth.refresh(cred, AbortSignal.timeout(15000));
     if (!fresh?.access || (providerId === 'openai-codex' && cred.accountId && !fresh.accountId)) throw quotaAuthError('刷新返回的登录信息不完整');
     if (cred.accountId && fresh?.accountId && cred.accountId !== fresh.accountId) throw quotaAuthError("刷新返回的账户身份不一致");
@@ -1465,7 +1533,7 @@ async _doStart() {
       });
       return credential;
     }
-    const file = path.join(os.homedir(), ".pi", "agent", "auth.json");
+    const file = this.#authFile;
     let data = {};
     try {
       data = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -1714,8 +1782,12 @@ async _doStart() {
   #claudeQuota = new ClaudeQuotaCache();
   #accountQuotaCache = new Map(); // `${provider}:${accountId}` → { ts, data }（账户芯片额度，60s）
 
+  #quotaRoute(provider) {
+    return quotaRoute(provider, this.modelRuntime?.getProvider?.(provider)?.baseUrl);
+  }
+
   #quotaKindFor(provider) {
-    return quotaKindFor(provider);
+    return quotaKindFor(this.#quotaRoute(provider));
   }
 
   #cacheLiveQuota(provider, credential, data) {
@@ -1740,6 +1812,11 @@ async _doStart() {
     // file lock used by model requests before deciding whether login has expired.
     return this.#writeStoredCredential(provider, async current => {
       if (!current) throw quotaAuthError('账户登录信息缺失');
+      // Another Pi process can switch accounts while this lookup waits for
+      // the file lock. Never refresh or report that other account in this row.
+      if (HaloAuthVault.fingerprint(current) !== HaloAuthVault.fingerprint(credential)) {
+        throw Error('查询期间登录账户已切换');
+      }
       const fresh = await this.#freshCredential(provider, current);
       if (fresh && fresh !== current) {
         // Never abort the SDK credential transaction after the provider has
@@ -1752,21 +1829,24 @@ async _doStart() {
 
   /** 读取 pi 凭据（~/.pi/agent/auth.json），只取指定 provider 的字段 */
   #piCredential(providerId) {
-    const file = path.join(os.homedir(), ".pi", "agent", "auth.json");
+    const file = this.#authFile;
     const j = JSON.parse(fs.readFileSync(file, "utf8"));
     return j?.[providerId] || null;
   }
 
   /** 按指定凭据拉取额度（cred 缺省 = auth.json 当前凭据） */
   async #quotaFetch(provider, cred) {
+    if (this.#disposed) return null;
+    const route = this.#quotaRoute(provider);
+    if (!route || indirectKey(cred)) return null;
     if (provider === 'anthropic') return this.#claudeQuota.read(cred);
     if (provider === 'google-ai-ultra' && !ownsUltraGrant(cred)) return null;
     // A long tool sequence can enqueue many checks. Back off independently
     // per account, even if the next check requests a forced refresh.
-    const managed = provider === 'kimi-coding' || provider === 'github-copilot' || provider === 'google-ai-ultra';
-    const key = managed && `${provider}:${HaloAuthVault.fingerprint(cred)}`;
+    const managed = platformQuotaKind(route) || ['kimi-coding', 'github-copilot', 'google-ai-ultra'].includes(route);
+    const key = managed && cred && `${provider}:${HaloAuthVault.fingerprint(cred)}`;
     if (key && this.#quotaRetryAt.get(key) > Date.now()) throw Error('额度查询暂时限流');
-    return fetchProviderQuota(provider, cred, {
+    return fetchProviderQuota(route, cred, {
       getCredential: (id) => this.#piCredential(id),
       storeData: this.store?.data,
       fetchImpl: async (url, init) => {
@@ -1797,6 +1877,11 @@ async _doStart() {
     // Establish identity before a refresh can fail, so an external account
     // change cannot reuse another account's healthy (or expired) cache.
     try { if (provider !== 'autoclaw') credential = this.#piCredential(provider); } catch {}
+    if (indirectKey(credential) || (provider === 'openai' && credential?.type === 'oauth')) return { kind: 'context' };
+    if (!credential && provider !== 'autoclaw') {
+      const status = await this.modelRuntime?.getProviderAuthStatus?.(provider);
+      if (status?.configured && status.source !== 'stored') return { kind: 'context' };
+    }
     if (provider === 'anthropic') return this.#claudeQuota.read(credential) || { kind: 'context' };
     if (provider === 'google-ai-ultra' && !ownsUltraGrant(credential)) return { kind: 'context' };
     let previous = hit?.fingerprint === HaloAuthVault.fingerprint(credential) ? hit?.data : null;
@@ -2152,7 +2237,11 @@ async _doStart() {
     this.#modelRefreshController?.abort();
     this.#modelRefreshScheduled = false;
     try { await this.startingPromise; } catch {}
-    await this.#resetPool();
+    // The picker owns a separate ModelRuntime. Session shutdown only waits
+    // for the sessions' credentials, not for this runtime's OAuth writes.
+    const catalog = this.modelRuntime;
+    this.modelRuntime = null;
+    await Promise.all([this.#resetPool(), catalog?.dispose?.(), Promise.allSettled(this.#tokenRotations)]);
     this.store.flush();
   }
 }

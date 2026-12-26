@@ -168,6 +168,28 @@ try {
   assert.deepEqual(await quotas('anthropic'), new Map([[claude.id, null], [claudeKey.id, null]]));
   assert.deepEqual(calls, []);
   assert.deepEqual(rotations, []);
+
+  // A pending rotation for a saved, inactive account isn't owned by Pi's
+  // live credential store. Closing must wait for that vault update too.
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const retired = bridge.vault.upsert(kimi, oauth('old', 'pending', now - 1));
+  const selected = read()[kimi];
+  const rotated = oauth('new', 'rotated');
+  bridge.modelRuntime.getProviders = () => [{ id: kimi, auth: { oauth: {
+    refresh: () => { started.resolve(); return pending.promise; },
+  } } }];
+  const lookup = bridge.authAccountsQuota(kimi);
+  await started.promise;
+  let finished = false;
+  const closing = bridge.dispose().then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  pending.resolve(rotated);
+  await closing;
+  assert.deepEqual(bridge.vault.find(kimi, retired.id).credential, rotated);
+  assert.deepEqual(read()[kimi], selected);
+  await lookup;
+  assert.ok(!calls.some(([, token]) => token === 'Bearer new'), 'No new quota request after shutdown');
   console.log('PASS subscription quota account switching, token rotation, cache, API keys and passive providers');
 } finally {
   Date.now = original.now;

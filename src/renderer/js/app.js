@@ -1553,8 +1553,12 @@ function readImageSource(rec, content, text, message = undefined, toolCallId = u
       return reply?.ok && sessionId === S.state?.sessionId ? reply.data : '';
     } };
   }
-  if (!/^Read image file \[image\/(?:png|jpe?g|gif|webp|bmp|avif)\]$/i.test(text.trim())) return;
-  const path = resolvePreviewPath(rec.args.path || rec.args.file, S.state?.cwd);
+  // Pi 1.11+ names the file in its note. Never use tool output as a path
+  // or hide a different file's result or an image-processing error.
+  const raw = rec.args.path || rec.args.file;
+  const note = /^Read image file(?: (.+))? \[image\/(?:png|jpe?g|gif|webp|bmp|avif)\]$/i.exec(text.trim());
+  if (!note || (note[1] && note[1] !== raw)) return;
+  const path = resolvePreviewPath(raw, S.state?.cwd);
   if (path && /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(path)) return { open, load: async () => previewURL(path) };
 }
 function renderToolArg(el, toolName, args = {}) {
@@ -3009,6 +3013,7 @@ function wireUI() {
   $("#authList").addEventListener("click", onAuthListClick);
   $("#authList").addEventListener("dblclick", (e) => {
     if (!(e.target instanceof Element)) return;
+    if (e.target.closest("button")) return;
     const chip = e.target.closest("[data-acc-chip]");
     if (chip) beginAccountRename(chip);
   });

@@ -67,7 +67,9 @@
 
 在「设置 → 模型登录」里，同一个服务商可以保存多个订阅账户或 API Key。订阅登录成功后会自动保存，也可以点击「存为账户」。单击账户可切换身份并同步模型列表，双击可重命名，点两次 × 可删除。登出后已保存的账户仍然保留。
 
-账户名旁和对话输入框下方显示服务商可提供的剩余额度。把鼠标停在对话额度上，可查看服务商返回的重置时间。点击可查看星环本地记录的用量和预估费用。
+点击供应商的「API Key」后，选择输入框旁的「获取 API Key ↗」。默认浏览器会打开对应站点的密钥页或控制台，部分平台需要先选项目、团队或工作区。MiniMax 套餐用户请点「订阅 Key ↗」。这些链接只使用[预设的官网地址](../src/renderer/js/provider-portals.mjs)，不会附加输入框内容。创建密钥后回到星环粘贴并保存。
+
+登录配置逐个显示已保存账户的额度，对话输入框显示当前模型的额度。悬停可查看重置时间等详情。点击对话额度可查看星环本地记录的用量和预估费用。「官网用量 ↗」使用浏览器当前登录的账户，多账户用户请核对身份。
 
 | 账户 | 可以查看的内容 |
 | --- | --- |
@@ -77,9 +79,19 @@
 | Claude 订阅 | 仅在已有对话返回用量时显示 5 小时或 7 天剩余比例。到达重置时间或 15 分钟未更新后隐藏，不额外发送模型请求 |
 | Google AI Ultra plan | 仅支持订阅登录。获批应用在有效授权下可查询月度剩余比例、重置时间和服务商返回的分模型用量占比。所有参与试点的应用和模型共享同一账户的月度额度 |
 | Gemini API Key | 限额按项目计算。点击「查看项目限额」或用量明细里的 AI Studio 按钮，在浏览器里选择密钥所属项目。星环不会向该链接附加密钥 |
-| DeepSeek、MiniMax、OpenAI API | 前两者显示可查余额，OpenAI API 仅显示接口允许查询的赠金 |
+| [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/)、Moonshot [中国站](https://platform.kimi.com/docs/api/balance)和[国际站](https://platform.kimi.ai/docs/api/balance) | 显示各自接口返回的余额，代金券信息可在详情查看 |
+| MiniMax [中国站](https://platform.minimax.cn/docs/m-plan/usage-rules)和[国际站](https://platform.minimax.io/docs/m-plan/usage-rules) | [按量密钥查余额](https://github.com/MiniMax-AI/cli/blob/95de8fee916b1f1ae1d96069b31b9d7be05ed391/src/client/endpoints.ts#L57-L94)。订阅密钥按套餐显示 5 小时和周剩余比例，M4 和 DeepSeek Flash 只显示周额度 |
+| StepFun | [账户余额](https://platform.stepfun.com/docs/zh/api-reference/accounts/get)和 [Step Plan](https://platform.stepfun.com/docs/zh/step-plan/usage) 分别计量。登录配置可同时显示两项，对话使用按量接口时显示余额 |
+| 小米 MiMo | [可用余额](https://mimo.mi.com/docs/zh-CN/api/asset/balance-get)扣除冻结金额。[个人 Token Plan](https://mimo.mi.com/docs/zh-CN/api/asset/credits-get) 根据中国、新加坡、阿姆斯特丹接入区查询，团队密钥请到官网查看 |
+| [智谱、Z.AI](https://github.com/zai-org/zai-coding-plugins/blob/main/plugins/glm-plan-usage/skills/usage-query-skill/scripts/query-usage.mjs) 和 [OpenCode Go](https://opencode.ai/docs/console/go#usage) | 按实际返回的时间窗显示剩余比例 |
+| [OpenRouter](https://openrouter.ai/docs/api_reference/limits) | 可读取账户时显示可用余额。只允许查密钥限额时标注为 Key，无限额时不推算余额 |
+| [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance) | 团队余额和 Token Pass 分开显示 |
+| [Hugging Face](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api#huggingface_hub.HfApi.get_credits) | 个人余额，需要令牌具备 Billing 读取权限 |
+| [Novita](https://docs.novita.ai/api-reference/basic-get-user-balance)、[AI/ML API](https://docs.aimlapi.com/api-references/service-endpoints/account-balance) | 使用对应官网域名及 `novita`、`novita-ai`、`aimlapi` 或 `ai-ml-api` 自定义供应商标识时显示可用美元额度 |
+| OpenAI API | 仅显示接口允许查询的赠金。其他用量可前往[官方用量页](https://platform.openai.com/usage)查看 |
+| [NaiveAI](https://platform.naive.ai/usage?lang=zh)、通义 Token Plan [中国站](https://help.aliyun.com/zh/model-studio/token-plan-api-overview)和[国际站](https://docs.qwencloud.com/token-plan/token-plan-permissions-and-usage) | 通过「官网用量 ↗」查看。暂未确认普通模型密钥可以直接读取余额的公开接口 |
 
-暂时无法查询不代表额度用尽。网络故障时可能保留上一次读数，最终以服务商控制台为准。切换账户会更新与 Pi CLI 共用的 `~/.pi/agent/auth.json`。请妥善保管该文件及同目录的 `halo-accounts.json`。
+暂时无法查询不代表额度用尽。网络故障时可能保留该账户上一次读数，最终以服务商控制台为准。切换账户会更新与 Pi CLI 共用的 `~/.pi/agent/auth.json`。如指定了 `PI_CODING_AGENT_DIR`，使用该目录下的配置。请妥善保管该文件及同目录的 `halo-accounts.json`。
 
 ### Google AI Ultra 试点
 
