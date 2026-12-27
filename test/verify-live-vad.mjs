@@ -79,14 +79,20 @@ try {
   await assert.rejects(cancelled.ready, /取消/);
   const silence = new Uint8Array(640);
   const vad = createLiveVad(callbacks);
+  let submitted = 16; // The startup overflow retains the newest 16 packets.
   async function feed(count, create) {
     for (let i = 0; i < count; i++) {
       vad.audio(create(i));
+      submitted++;
       await wait(20);
+      // A slower CI worker may still be compiling WASM. Keep normal audio
+      // below the queue limit and wait for inference before checking onset.
+      if (submitted % 8 === 0 || i === count - 1) await expectScores(Math.floor(submitted * 320 / 512));
     }
   }
   async function expectScores(count) {
-    for (let i = 0; i < 100 && scores.length < count; i++) await wait(10);
+    for (let i = 0; i < 500 && scores.length < count && !errors.length; i++) await wait(10);
+    assert.deepEqual(errors, []);
     assert.equal(scores.length, count, 'One score per complete 512-sample window');
   }
   try {
@@ -98,6 +104,7 @@ try {
     assert.equal(gaps, 1, 'One synchronous warning for a continuous startup overflow');
     assert.equal(scores.length, 0);
     await vad.ready;
+    await expectScores(10); // Ready means model loaded, not startup queue drained.
     // Align the first vowel with a model boundary (16 pending + 16 silent packets).
     await feed(16, () => silence);
     await expectScores(20);
@@ -106,6 +113,7 @@ try {
     assert.equal(confirmed, 0);
     const first = packet(0), original = first.slice();
     vad.audio(first);
+    submitted++;
     assert.deepEqual(first, original, 'The main call retains its PCM packet');
     await feed(2, i => packet(i + 1));
     assert.equal(starts, 0, '960 samples are less than two 512-sample windows');

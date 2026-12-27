@@ -6,9 +6,30 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
-const { runtimeUnpackPatterns } = require('../build/prepare-package.cjs');
+const { runtimeUnpackPatterns, retryElectronStageRename } = require('../build/prepare-package.cjs');
 const { getNodeModuleFileMatcher, FileMatcher } = require('app-builder-lib/out/fileMatcher');
 const root = path.resolve('.');
+{
+  const dest = path.join(root, 'dist', 'win-unpacked');
+  for (const [code, failures, expected] of [['EPERM', 2, 3], ['EBUSY', 12, 11], ['ENOENT', 1, 1]]) {
+    let attempts = 0;
+    const rename = async from => {
+      if (from !== dest + '.tmp') throw Object.assign(Error('unrelated'), { code: 'EPERM' });
+      if (++attempts <= failures) throw Object.assign(Error('locked'), { code });
+    };
+    const io = { rename };
+    const waits = [];
+    retryElectronStageRename(dest, io, ms => waits.push(ms));
+    await assert.rejects(io.rename('other.tmp', dest), /unrelated/);
+    assert.deepEqual(waits, []);
+    const move = io.rename(dest + '.tmp', dest);
+    assert.equal(io.rename, rename);
+    if (failures < expected) await move;
+    else await assert.rejects(move, { code });
+    assert.equal(attempts, expected);
+    assert.equal(waits.length, expected - 1);
+  }
+}
 const config = require('../package.json').build;
 const expand = value => value;
 const keep = getNodeModuleFileMatcher(root, root, expand, {}, { config, debugLogger: {} }).createFilter();

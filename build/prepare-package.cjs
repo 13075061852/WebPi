@@ -2,6 +2,31 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const prepareInstaller = require('./prepare-installer.cjs');
+const { setTimeout: delay } = require('node:timers/promises');
+
+// app-builder-lib 26.15.3 extracts electron.exe last, then immediately renames
+// the staging directory. Windows can still have a file open at that point.
+// Intercept just that one transition in the builder process and restore the
+// original function before the first attempt. No files are copied or replaced.
+function retryElectronStageRename(out, io = fs.promises, wait = delay) {
+  const rename = io.rename;
+  const destination = path.resolve(out);
+  io.rename = async (from, to) => {
+    if (typeof from !== 'string' || typeof to !== 'string' ||
+        path.resolve(from) !== destination + '.tmp' || path.resolve(to) !== destination) {
+      return rename.call(io, from, to);
+    }
+    io.rename = rename;
+    for (let attempt = 0; ; attempt++) {
+      try { return await rename.call(io, from, to); }
+      catch (error) {
+        if (!['EPERM', 'EBUSY'].includes(error.code) || attempt >= 10) throw error;
+        if (!attempt) console.log('Waiting for Windows to release the Electron staging directory.');
+        await wait(Math.min(100 * (attempt + 1), 1000));
+      }
+    }
+  };
+}
 
 // Physical CLI/worker entrypoints need their dependency closure beside them.
 // The Wrangler preload resolves its JS-only SDK through the ASAR. Keep both
@@ -85,8 +110,11 @@ module.exports = function preparePackage(context) {
   prepareInstaller();
   const patterns = [...runtimeUnpackPatterns(project), 'src/main/windows-proxy.ps1', 'src/main/store-proxy.ps1', ...runtimeAssetUnpackPatterns];
   context.packager.config.asarUnpack = patterns;
+  if (process.platform === 'win32' && context.electronPlatformName === 'win32' && context.appOutDir &&
+      !context.packager.config.electronDist) retryElectronStageRename(context.appOutDir);
   fs.writeFileSync(path.join(project, 'build/generated/runtime-unpack.json'), JSON.stringify({ roots: runtimeRoots, patterns }, null, 2) + '\n');
   console.log(`Preserving ${patterns.length} runtime package roots outside ASAR; other dependencies stay archived.`);
 };
 module.exports.runtimeUnpackPatterns = runtimeUnpackPatterns;
+module.exports.retryElectronStageRename = retryElectronStageRename;
 module.exports.runtimeAssetUnpackPatterns = runtimeAssetUnpackPatterns;
