@@ -49,6 +49,12 @@ import { VideoConfirmations } from "./video-confirmations.mjs";
 import { videoResponse } from "./video-preview.mjs";
 import { VideoHistory } from "./video-history.mjs";
 import { DigitalHuman } from "./digital-human.mjs";
+import { createLiveSession } from './live-session.mjs';
+import { createLiveSocket } from './live-socket.mjs';
+import { previewLiveVoice } from './live-speech.mjs';
+import { createLiveSettings } from './live-settings.mjs';
+import { installSenseVoice, senseVoiceReady } from './live-sensevoice.mjs';
+import { synthesisProvider } from '../shared/live-voices.mjs';
 
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -206,7 +212,24 @@ function bootstrap() {
   });
   bridge.controlDesktop = desktop.control;
   app.once('before-quit', desktop.revoke);
+  const liveSettings = createLiveSettings({ file: path.join(app.getPath('userData'), 'halo-live.json'), safeStorage });
+  const modelDir = path.join(app.getPath('userData'), 'models', 'sensevoice-small-int8-2024-07-17');
+  const live = createLiveSession({
+    bridge, settings: liveSettings, modelDir, createSocket: createLiveSocket, revokeDesktop: desktop.revoke,
+    notify: event => emit('halo:live-event', event),
+  });
+  let voicePreview;
+  function cancelVoicePreview() {
+    voicePreview?.abort();
+    voicePreview = undefined;
+  }
+  function closeVoice() {
+    cancelVoicePreview();
+    live.stop();
+  }
+  app.once('before-quit', closeVoice);
   bridge.onEvent((channel, payload) => {
+    live.observe(channel, payload);
     desktop.observe(channel, payload);
     completionNotifications.observe(channel, payload);
     if (channel === 'pi:event') {
@@ -428,8 +451,12 @@ function bootstrap() {
       });
     });
     mainWin.webContents.on('did-frame-finish-load', () => { if (previewMotionPaused) void syncPreviewMotion(); });
+    mainWin.webContents.on('did-start-navigation', details => {
+      if (details.isMainFrame && !details.isSameDocument) closeVoice();
+    });
     mainWin.webContents.on("render-process-gone", (_event, details) => {
       rendererReady = false;
+      closeVoice();
       desktop.revoke();
       terminals.dispose();
       if (!quitting) void showStartupFailure(`界面进程意外退出：${details.reason}`);
@@ -447,6 +474,7 @@ function bootstrap() {
       splashWin = null;
     });
     mainWin.on("close", () => {
+      closeVoice();
       desktop.revoke();
       store.set('windowState', { bounds: mainWin.getNormalBounds(), maximized: mainWin.isMinimized() ? wasMaximized : mainWin.isMaximized() }, { bestEffort: true });
       beginShutdown();
@@ -571,6 +599,7 @@ function bootstrap() {
     },
     beforeInstall: async () => {
       updateClosing = true; quitting = true;
+      closeVoice();
       const win = mainWin;
       if (win && !win.isDestroyed()) {
         store.set('windowState',{bounds:win.getNormalBounds(),maximized:win.isMaximized()}, { bestEffort: true });
@@ -643,6 +672,62 @@ function bootstrap() {
     digitalHuman, globalProxy, storeProxy,
   });
   handle("halo:get-state", () => bridge.publicState());
+  let installingVoice;
+  const installController = new AbortController();
+  app.once('before-quit', () => installController.abort());
+  handle('halo:live-sensevoice-install', async () => {
+    if (!rendererReady || quitting) throw Error('请等待界面就绪');
+    if (!installingVoice) {
+      installingVoice = installSenseVoice({ modelDir, signal: installController.signal,
+        onProgress({ received, total }) {
+          if (!quitting) emit('halo:live-event', { type: 'sensevoice-progress', callId: '', percent: Math.floor(received * 100 / total) });
+        } })
+        .then(() => senseVoiceReady(modelDir)).finally(() => { installingVoice = undefined; });
+    }
+    return installingVoice;
+  });
+  handle('halo:live-settings', async () => ({ ...await liveSettings.get(), senseVoiceReady: senseVoiceReady(modelDir) }));
+  handle('halo:live-settings-save', async input => {
+    const saved = await liveSettings.save(input);
+    cancelVoicePreview();
+    const changed = input.provider ?? 'bailian';
+    if (changed === synthesisProvider(saved.preferences) || (changed === 'bailian' && saved.preferences.asr !== 'sensevoice')) {
+      live.stop(undefined, '语音配置已更改，请重新连接');
+    }
+    return { ...saved, senseVoiceReady: senseVoiceReady(modelDir) };
+  });
+  handle('halo:live-preferences-save', input => live.savePreferences(input));
+  handle('halo:live-preview-stop', cancelVoicePreview);
+  handle('halo:live-preview', async preferences => {
+    if (!rendererReady || quitting) throw Error('请等待界面就绪');
+    if (!preferences.volume) throw Error('请先调高音量');
+    cancelVoicePreview();
+    const controller = voicePreview = new AbortController();
+    try {
+      const credentials = await liveSettings.credentials(synthesisProvider(preferences));
+      controller.signal.throwIfAborted();
+      return await previewLiveVoice({ credentials, preferences, signal: controller.signal });
+    } finally {
+      if (voicePreview === controller) voicePreview = undefined;
+    }
+  });
+  handle('halo:live-start', request => {
+    if (!rendererReady || switchingDesktop || quitting) throw Error('请等待对话就绪');
+    return live.start(request);
+  });
+  handle('halo:live-choice', input => {
+    if (!rendererReady || switchingDesktop || quitting) return false;
+    return live.choose(input);
+  });
+  handle('halo:live-stop', callId => live.stop(callId));
+  ipcMain.on('halo:live-interrupt', (event, callId) => {
+    if (rendererReady && !quitting && trustedSender(event)) live.interrupt(callId);
+  });
+  ipcMain.on('halo:live-audio', (event, callId, bytes, muted = false) => {
+    if (rendererReady && !quitting && !switchingDesktop && trustedSender(event) && typeof muted === 'boolean') {
+      live.audio(callId, bytes, muted);
+    }
+  });
   handle("halo:init", (cwd) => bridge.start(cwd));
   handle("halo:prompt", (text, opts, sessionId) => bridge.prompt(text, opts, sessionId));
   handle("halo:steer", (text, attachments, sessionId) => bridge.steer(text, attachments, sessionId));
@@ -685,6 +770,7 @@ function bootstrap() {
   let sessionSwitchQueue = Promise.resolve();
   const switchSession = (action, { revokeDesktop = true } = {}) => {
     const result = sessionSwitchQueue.then(async () => {
+      live.stop();
       if (revokeDesktop) { switchingDesktop = true; desktop.revoke(); }
       try {
         // Startup may still be warming the first runtime when the UI restores a project.

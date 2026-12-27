@@ -1,9 +1,66 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { liveLanguages } from '../shared/live-voices.mjs';
+
+// Input hooks can await before Pi builds its user message. Capture that exact
+// object on the submitting async chain, even with simultaneous identical text.
+const submissions = new AsyncLocalStorage();
+export function trackSubmittedMessage(session, owner, submit) {
+  return submissions.run({ agent: session.agent, owner }, submit);
+}
+
 // Pi polls steering before prepareRequest and after finishTurn. Only interrupt
 // between those boundaries: aborting before a poll would consume the new input
 // on a dead signal. Keep AgentSession alive so it continues with a fresh signal.
 export function installImmediateSteering(session) {
   const { agent } = session;
-  const { prepareRequest, finishTurn } = agent;
+  const voiceTasks = new WeakMap();
+  // Pi passes these same objects to message_start, including after promotion.
+  // The association stays in memory and never enters a persisted user message.
+  for (const method of ['prompt', 'steer', 'followUp']) {
+    const submit = agent[method];
+    agent[method] = function (input, ...args) {
+      const record = submissions.getStore();
+      if (record?.agent === agent) {
+        const message = Array.isArray(input) ? input.find(m => m.role === 'user') : input;
+        if (message?.role === 'user') {
+          record.owner.message = message;
+          voiceTasks.set(message, record.owner);
+          // A prompt's async context can live on through later turns.
+          record.owner = record.agent = undefined;
+        }
+      }
+      return submit.call(this, input, ...args);
+    };
+  }
+  const { prepareRequest, finishTurn, beforeToolCall, transformContext } = agent;
+  // Pi rebuilds its system prompt after prepareRequest. Add the language to
+  // that final projection, never to the stored message or the next request.
+  agent.transformContext = async (messages, signal) => {
+    const user = messages.findLast(message => message.role === 'user');
+    const work = voiceTasks.get(user);
+    const projected = transformContext ? await transformContext.call(agent, messages, signal) : messages;
+    if (!work) return projected;
+    const language = liveLanguages.find(item => item.id === work.language);
+    if (!language) return projected;
+    const spoken = language.id === 'yue' ? '粤语口语，使用粤语用字' : language.name;
+    const instruction = '本轮语音答复请用自然的' + spoken + '，简洁说明结果。翻译、引用、代码和交付物的语言遵照用户要求。';
+    const [head, ...rest] = projected;
+    if (head?.role !== 'system') return [{ role: 'system', content: instruction, timestamp: 0 }, ...projected];
+    const content = typeof head.content === 'string' ? head.content + '\n\n' + instruction
+      : [...head.content, { type: 'text', text: instruction }];
+    return [{ ...head, content }, ...rest];
+  };
+  // A voice question about the screen must never become a click, a shell
+  // command, or another change. Scope the guard to that exact Pi turn, even
+  // when the question was queued and the user has since ended the call.
+  agent.beforeToolCall = (request, signal) => {
+    const user = request.context.messages.findLast(message => message.role === 'user');
+    if (voiceTasks.get(user)?.readOnlyDesktop && (request.toolCall.name !== 'desktop_control' ||
+        !['list', 'inspect', 'screenshot', 'revoke'].includes(request.args?.action))) {
+      return { block: true, reason: '这轮仅查看指定窗口。只能用 desktop_control 的 list、inspect、screenshot 和 revoke。无法观察时说明具体原因。' };
+    }
+    return beforeToolCall?.call(agent, request, signal);
+  };
   let activeSignal;
   agent.steeringMode = 'all';
   agent.prepareRequest = (request, signal) => {
@@ -56,6 +113,24 @@ export function replaceQueue(agent, kind, messages) {
   for (const message of messages) {
     if (kind === 'steering') agent.steer(message); else agent.followUp(message);
   }
+}
+
+// A later voice correction must follow its own queued message, not interrupt
+// whoever is currently using the agent. Only allow edits to the exact plain
+// text object captured on submission, even when another item has the same text.
+export function queuedTextEditor(session, message, text) {
+  if (message?.role !== 'user' || message.content?.length !== 1 || message.content[0].type !== 'text') return;
+  return replacement => {
+    const current = peekQueue(session, 'followUp');
+    const position = current.indexOf(message);
+    if (position < 0 || current.length !== session._followUpMessages.length ||
+        session._followUpMessages[position] !== text || message.content[0].text !== text) return false;
+    message.content[0].text = replacement;
+    session._followUpMessages[position] = replacement;
+    text = replacement;
+    session._emitQueueUpdate();
+    return true;
+  };
 }
 
 function takeQueuedMessage(session, kind, index, expected) {

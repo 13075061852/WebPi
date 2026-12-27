@@ -14,6 +14,23 @@ const expand = value => value;
 const keep = getNodeModuleFileMatcher(root, root, expand, {}, { config, debugLogger: {} }).createFilter();
 const unpack = new FileMatcher(root, root, expand, runtimeUnpackPatterns(root)).createFilter();
 const matches = (filter, file) => filter(path.resolve(file), { moduleFullFilePath: path.normalize(file), isDirectory: () => false });
+for (const file of [
+  'src/main/live-vad-worker.mjs',
+  'node_modules/onnxruntime-web/package.json',
+  'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs',
+  'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
+  'node_modules/@ricky0123/vad-web/package.json',
+  'node_modules/@ricky0123/vad-web/dist/logging.js',
+  'node_modules/@ricky0123/vad-web/dist/models/silero.js',
+  'node_modules/@ricky0123/vad-web/dist/silero_vad_v5.onnx',
+]) {
+  assert.ok(fs.existsSync(file) && matches(unpack, file), 'Missing physical VAD file ' + file);
+  if (file.startsWith('node_modules/')) assert.ok(matches(keep, file), 'Excluded VAD runtime ' + file);
+}
+for (const file of ['onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm', 'onnxruntime-web/dist/ort.all.min.js',
+  '@ricky0123/vad-web/dist/silero_vad_legacy.onnx', '@ricky0123/vad-web/dist/silero_vad_v6.onnx']) {
+  assert.ok(!matches(keep, 'node_modules/' + file), 'Unneeded VAD file ' + file);
+}
 let pruned = 0;
 const sdkFiles = [];
 for (const name of ['cloudflare', 'openai', '@anthropic-ai/sdk']) {

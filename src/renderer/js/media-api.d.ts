@@ -1,6 +1,32 @@
 // Renderer-facing parts of the preload contracts in ipc/media-and-workspace.mjs.
 type ProxyConfig = { mode: 'direct' | 'proxy'; port: number; system?: { flags: number; server?: string } };
 type StoreProxyStatus = { supported: boolean; installed: boolean; enabled: boolean };
+type LivePreferences = import('../../shared/live-voices.mjs').LivePreferences;
+type LiveKeyProvider = 'minimax' | 'doubao';
+type LiveSettingsInput =
+  | { workspaceId: string; apiKey?: string; clearKey?: boolean; provider?: never }
+  | { provider: LiveKeyProvider; apiKey: string; clearKey?: never; workspaceId?: never }
+  | { provider: LiveKeyProvider; clearKey: true; apiKey?: never; workspaceId?: never };
+type LiveSettings = {
+  workspaceId: string; hasKey: boolean; configured: boolean; fromEnv: boolean; preferences: LivePreferences;
+  providers: Record<LiveKeyProvider, { hasKey: boolean; fromEnv: boolean }>; senseVoiceReady?: boolean;
+};
+type LiveChoiceItem = { id: string; name: string; detail: string; voiceId?: string };
+type LiveChoiceMenu = {
+  id: number; kind: 'voice' | 'language'; filter: 'female' | 'male' | 'all'; current: string;
+  items: LiveChoiceItem[];
+};
+type LiveChoiceRequest = { callId: string } & (
+  | { action: 'open'; kind: LiveChoiceMenu['kind']; menuId?: never; index?: never; filter?: never }
+  | { action: 'choose' | 'preview'; menuId: number; index: number; filter?: never; kind?: never }
+  | { action: 'filter'; menuId: number; filter: LiveChoiceMenu['filter']; index?: never; kind?: never }
+  | { action: 'pause' | 'play' | 'dismiss'; menuId: number; index?: never; filter?: never; kind?: never }
+);
+type LiveEvent = {
+  callId: string; type: string; text?: string; error?: string; bytes?: Uint8Array; seconds?: number;
+  preferences?: LivePreferences; keepCaption?: boolean; local?: boolean; percent?: number;
+  menu?: LiveChoiceMenu | null; menuId?: number; index?: number;
+};
 type DigitalProfile = { photoId: string | null; photoIds: string[]; voiceId: string | null };
 type DigitalDraft = { script: string; action: string; scene: string; resolution: string; ratio: string };
 type DigitalAsset = {
@@ -40,6 +66,18 @@ type VideoRecord = VideoIdentity & {
 };
 
 interface MediaApi {
+  liveSettings(): PanelReply<LiveSettings>;
+  saveLiveSettings(input: LiveSettingsInput): PanelReply<LiveSettings>;
+  installSenseVoice(): PanelReply<boolean>;
+  saveLivePreferences(preferences: LivePreferences): PanelReply<LivePreferences>;
+  previewLiveVoice(preferences: LivePreferences): PanelReply<Uint8Array>;
+  cancelLivePreview(): PanelReply<void>;
+  liveStart(input: { callId: string; sessionId: string }): PanelReply<{ connected: true }>;
+  liveChoice(input: LiveChoiceRequest): PanelReply<boolean>;
+  liveAudio(callId: string, bytes: Uint8Array, muted?: boolean): void;
+  liveInterrupt(callId: string): void;
+  liveStop(callId: string): PanelReply<void>;
+  onLiveEvent(callback: (event: LiveEvent) => void): () => void;
   openExternal(url: string): PanelReply<boolean>;
   onWebsiteZoom(callback: (change: { guestId: number; direction: 'in' | 'out' }) => void): () => void;
   proxyGet(): PanelReply<ProxyConfig>;

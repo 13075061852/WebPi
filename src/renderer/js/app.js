@@ -30,6 +30,8 @@ import { websiteURL, websiteAddress, renderWebsiteCards, mountWebsiteBrowser } f
 import { userMessageFiles, userMessageParts } from "./user-message.mjs";
 import { initEnvironmentSettings } from "./environment-settings.mjs";
 import { initVideoSettings } from "./video-settings.mjs";
+import { initLiveSettings } from './live-settings.mjs';
+import { initLiveCall } from './live-call.mjs';
 import { mountVideoConfirmation } from "./video-confirmation.mjs";
 import { initVideoHistory } from './video-history.mjs';
 import { initDigitalHuman } from './digital-human.mjs';
@@ -89,6 +91,7 @@ function getVideoSettings() {
   return videoSettings ??= initVideoSettings();
 }
 let proxySettings;
+let liveSettings;
 let digitalHuman;
 let gitRepositoriesUI;
 let projectRows = [];
@@ -2948,6 +2951,9 @@ function handleEscape(event) {
 }
 
 function wireUI() {
+  const liveCall = initLiveCall({ getSessionId: () => S.state?.ready && !S.switchingSession ? S.state.sessionId : null,
+    configure: () => liveSettings.open(), showError: message => toast(message, 'err') });
+  liveSettings = initLiveSettings({ openSettings, onPreviewChange: liveCall.preview });
   initWelcome({ input: $("#input"), drafts: composerDrafts, isReady: () => S.state?.ready, resizeComposer });
   $("#btnOpenFile").addEventListener("click", () => openFileExternally(S.previewFile));
   // window controls
@@ -2988,6 +2994,8 @@ function wireUI() {
     if (b.dataset.pane === "environment") void getEnvironmentSettings().refresh();
     if (b.dataset.pane === "proxy") void proxySettings?.refresh();
     if (b.dataset.pane === "video") void getVideoSettings().refresh();
+    if (b.dataset.pane === 'live') void liveSettings.refresh();
+    else liveSettings.close();
     if (b.dataset.pane === 'digital-human') void getDigitalHuman().openProfile();
     if (b.dataset.pane === 'pkgs') packagePanel.open();
     if (b.dataset.pane === "login") void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
@@ -4375,7 +4383,10 @@ function closeModal(m) {
   if (!el) return;
   if (el.id === 'videoUsageModal') closeVideoUsage();
   if (el.id === 'digitalHumanModal') digitalHuman?.close();
-  if (el.id === 'settingsModal') digitalHuman?.closeProfile();
+  if (el.id === 'settingsModal') {
+    digitalHuman?.closeProfile();
+    liveSettings.close();
+  }
   modalMotion.close(el);
 }
 
@@ -4485,6 +4496,8 @@ function openSettings(pane) {
   if ($("#setPane-environment").classList.contains("active")) void getEnvironmentSettings().refresh();
   if ($("#setPane-proxy").classList.contains("active")) void proxySettings?.refresh();
   if ($("#setPane-video").classList.contains("active")) void getVideoSettings().refresh();
+  if ($('#setPane-live').classList.contains('active')) void liveSettings.refresh();
+  else liveSettings.close();
   if ($('#setPane-digital-human').classList.contains('active')) void getDigitalHuman().openProfile();
   if ($("#setPane-login").classList.contains("active")) void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   if ($('#setPane-pkgs').classList.contains('active')) packagePanel.open();

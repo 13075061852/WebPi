@@ -228,8 +228,14 @@ try {
   await choose('scene-moon');
   await reloadTheme('scene-moon');
   await check('scene-moon','dark');
-  await waitFor(() => evaluate('document.querySelector("#welcomeCat").getClientRects().length && getComputedStyle(document.querySelector("#chat")).backgroundColor === "rgb(23, 23, 23)"'),
-    'Wallpaper must leave the dark welcome surface opaque after reload');
+  await waitFor(() => evaluate(`(() => {
+    const chat = getComputedStyle(document.querySelector('#chat'));
+    const sidebar = getComputedStyle(document.querySelector('#sidebar'));
+    return document.querySelector('#welcomeCat').getClientRects().length &&
+      getComputedStyle(document.querySelector('#app')).backgroundImage.includes('scene-moon.webp') &&
+      chat.backgroundColor === sidebar.backgroundColor && chat.backdropFilter !== 'none' &&
+      chat.backdropFilter === sidebar.backdropFilter;
+  })()`), 'Welcome and sidebar share the dark wallpaper after reload');
   await openAppearance(); await choose('light');
   await send('Emulation.setDeviceMetricsOverride',{width:760,height:700,deviceScaleFactor:1,mobile:false});
   await capture('appearance-compact.png');

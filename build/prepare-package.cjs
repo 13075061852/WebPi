@@ -6,7 +6,7 @@ const prepareInstaller = require('./prepare-installer.cjs');
 // Physical CLI/worker entrypoints need their dependency closure beside them.
 // The Wrangler preload resolves its JS-only SDK through the ASAR. Keep both
 // module formats for Pi, native libraries, workers and dynamic import loaders.
-const runtimeRoots = ['@earendil-works/pi-coding-agent', 'wrangler', 'node-pty', '@napi-rs/canvas', 'sharp', 'ssh2', 'koffi'];
+const runtimeRoots = ['@earendil-works/pi-coding-agent', 'wrangler', 'node-pty', '@napi-rs/canvas', 'sharp', 'ssh2', 'koffi', 'sherpa-onnx-node'];
 function runtimeUnpackPatterns(project) {
   const packages = new Set();
   const names = new Set();
@@ -50,6 +50,16 @@ function runtimeUnpackPatterns(project) {
   ]);
   return [
     ...patterns,
+    // Local voice workers run without Electron ASAR hooks.
+    'src/main/live-vad-worker.mjs',
+    'src/main/live-sensevoice-worker.mjs',
+    'node_modules/onnxruntime-web/package.json',
+    'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs',
+    'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
+    'node_modules/@ricky0123/vad-web/package.json',
+    'node_modules/@ricky0123/vad-web/dist/logging.js',
+    'node_modules/@ricky0123/vad-web/dist/models/silero.js',
+    'node_modules/@ricky0123/vad-web/dist/silero_vad_v5.onnx',
     // Cover a nested SDK if the dependency collector stops hoisting it.
     '!node_modules/wrangler/node_modules/cloudflare/**',
     // Node selects dist-cjs for both import and require. Retain the separate

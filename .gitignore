@@ -5,6 +5,7 @@ node_modules/
 dist/
 out/
 tmp/
+/output/
 
 # generated test screenshots and reports (not fixtures)
 /test/*.png
@@ -22,3 +23,10 @@ Thumbs.db
 
 # local app data (runtime settings are stored in userData, not here)
 halo-settings.json
+halo-live.json
+halo-live.json.*.tmp
+
+# Optional offline recognizer weights and incomplete installs
+**/sensevoice-small-int8-2024-07-17/
+**/model.int8.onnx
+**/*.onnx.part

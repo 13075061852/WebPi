@@ -39,6 +39,15 @@ globalThis.fetch = async () => { throw Error('Runtime smoke must stay offline');
   const user32 = packageRequire('koffi').load('user32.dll');
   assert.ok(Number.isSafeInteger(user32.func('uintptr_t GetForegroundWindow()')()));
   console.log('PASS packaged Windows desktop window tracking runtime');
+  const { createLiveVad } = await import(pathToFileURL(path.join(archive, 'src/main/live-vad.mjs')));
+  const vad = createLiveVad({ onSpeechStart() {} });
+  try { await vad.ready; } finally { vad.close(); }
+  const localWorker = path.join(archive + '.unpacked', 'src/main/live-sensevoice-worker.mjs');
+  assert.ok(fs.existsSync(localWorker), 'Local speech worker is missing');
+  const sherpa = createRequire(localWorker)('sherpa-onnx-node');
+  assert.equal(typeof sherpa.OfflineRecognizer, 'function');
+  assert.equal(typeof sherpa.Vad, 'function');
+  console.log('PASS packaged Silero VAD worker, ONNX WASM inference and SenseVoice native runtime');
   const canvas = packageRequire('@napi-rs/canvas').createCanvas(16, 16);
   const context = canvas.getContext('2d');
   context.fillStyle = '#314b83'; context.fillRect(0, 0, 16, 16);

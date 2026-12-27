@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { searchPackageNames } from "../package-name-search.mjs";
 import { checkPackageUpdates } from "../package-updates.mjs";
+import { removeUserPackage } from "../package-removal.mjs";
 import { listBuiltinSkills, setBuiltinSkillEnabled } from "../builtin-skills.mjs";
 import { spawnPi as runPiCommand } from "../pi-command.mjs";
 
@@ -121,7 +122,7 @@ export function registerPackageIpc({ handle, app, bridge, store, limits, reloadP
   });
   handle("halo:pkg-remove", async ({ source }) => {
     ensureSource(source);
-    const r = await spawnPi(["remove", source]);
+    const r = await removeUserPackage(source, spawnPi, bridge.cwd || app.getPath("home"));
     if (!r.ok) throw new Error(r.error || r.output || `退出码 ${r.code}`);
     return { output: r.output };
   });

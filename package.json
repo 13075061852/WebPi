@@ -1,6 +1,6 @@
 {
   "name": "pi-halo",
-  "version": "1.0.47",
+  "version": "1.0.48",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
@@ -72,6 +72,11 @@
       "!assets/themes/**/*",
       "!assets/icon.png",
       "!node_modules/@cloudflare/workerd-*/**/*",
+      "!node_modules/onnxruntime-web/lib/**/*",
+      "!node_modules/onnxruntime-web/docs/**/*",
+      "!node_modules/onnxruntime-web/dist/!(ort.wasm.bundle.min.mjs|ort-wasm-simd-threaded.wasm)",
+      "!node_modules/@ricky0123/vad-web/dist/silero_vad_legacy.onnx",
+      "!node_modules/@ricky0123/vad-web/dist/silero_vad_v6.onnx",
       "!node_modules/cloudflare/src/**/*.ts",
       "!node_modules/openai/src/**/*.ts",
       "!node_modules/@anthropic-ai/sdk/src/**/*.ts",
@@ -142,6 +147,7 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.12.0",
     "@napi-rs/canvas": "^1.0.9",
+    "@ricky0123/vad-web": "0.0.31",
     "docx": "^9.7.1",
     "electron-updater": "6.8.9",
     "exceljs": "^4.4.0",
@@ -150,14 +156,17 @@
     "jszip": "^3.10.2",
     "koffi": "3.5.1",
     "node-pty": "^1.1.0",
+    "onnxruntime-web": "1.31.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.3.289",
     "pdfkit": "^0.20.2",
     "pptxgenjs": "^4.0.1",
     "sharp": "0.35.6",
+    "sherpa-onnx-node": "2.0.4",
     "ssh2": "^1.17.0",
     "undici": "^7.30.2",
-    "wrangler": "4.169.1"
+    "wrangler": "4.169.1",
+    "ws": "8.23.4"
   },
   "overrides": {
     "exceljs": {

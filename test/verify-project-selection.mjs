@@ -34,11 +34,12 @@ try {
 
   const source = fs.readFileSync('src/main/main.mjs', 'utf8');
   const handlers = new Map();
-  let desktopRevocations = 0;
+  let desktopRevocations = 0, voiceStops = 0;
   let selection = { canceled: false, filePaths: [b] };
   const context = vm.createContext({
     bridge, store: bridge.store, fs, path, mainWin: {},
     desktop: { revoke: () => { desktopRevocations++; } },
+    live: { stop: () => { voiceStops++; } },
     normP: PiBridge.normPath,
     dialog: { showOpenDialog: async () => selection },
     handle: (name, handler) => handlers.set(name, handler),
@@ -50,10 +51,12 @@ try {
   vm.runInContext(source.split('\n').find(line => line.includes('handle("halo:project-add"')), context);
 
   assert.equal(await handlers.get('halo:pick-project')(c), b);
+  assert.equal(voiceStops, 0, 'Picking a folder does not end the current call');
   assert.equal(bridge.session, sc, 'Selecting a folder must not switch or reset the runtime');
   assert.equal(bridge.cwd, c.replaceAll('\\', '/'));
   assert.equal(aborts, 0);
   await handlers.get('halo:project-add')({ dir: b });
+  assert.equal(voiceStops, 1, 'Changing projects detaches the previous voice session');
   assert.equal(bridge.cwd, b.replaceAll('\\', '/'));
   assert.ok(sa.isStreaming && sc.isStreaming, 'Adding a project must preserve both background tasks');
   assert.equal(aborts, 0);

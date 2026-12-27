@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { launchElectronApp, waitUntil } from '../helpers/electron-app.mjs';
+import { quickPrompts, starterPrompts } from '../../src/renderer/js/starter-prompts.mjs';
 
 const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'halo-welcome-')));
 const dir = name => { const folder = path.join(fixture, name); fs.mkdirSync(folder); return folder; };
@@ -65,7 +66,7 @@ async function size(width, height) {
     const welcomeCat = document.querySelector('#welcomeCat');
     const cat = welcomeCat.getBoundingClientRect(), title = chatWelcome.querySelector('h2').getBoundingClientRect();
     if (cat.width < 60 || title.right > cat.left || cat.bottom > input.getBoundingClientRect().top + 2) return ['hero overlap'];
-    return [welcomeCat, input, btnSend, toggleInspiration, ...${visible}].filter(node => {
+    return [welcomeCat, input, btnLive, btnSend, toggleInspiration, ...${visible}].filter(node => {
       const r = node.getBoundingClientRect();
       return !r.width || r.left < -1 || r.top < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1;
     }).map(node => node.id || node.textContent.trim());
@@ -111,14 +112,19 @@ try {
   })()`), 'Tail bends and eyes blink');
   assert.ok(await ui(`(() => {
     const root = document.documentElement;
+    const cover = root.style.getPropertyValue('--wallpaper-cover');
+    const surfaces = [chat, document.querySelector('.input-shell')];
     root.style.setProperty('--wallpaper', 'none');
     root.dataset.wallpaper = 'scene-island';
-    const solid = [chat, document.querySelector('.input-shell')].every(el =>
-      getComputedStyle(el).backgroundColor === 'rgb(255, 255, 255)' && getComputedStyle(el).backdropFilter === 'none');
+    const colors = surfaces.map(el => getComputedStyle(el).backgroundColor);
+    root.style.setProperty('--wallpaper-cover', '.3');
+    const followsCover = surfaces.every((el, i) => getComputedStyle(el).backgroundColor !== colors[i]);
     root.dataset.wallpaper = '';
+    root.style.setProperty('--wallpaper-cover', cover);
     root.style.removeProperty('--wallpaper');
-    return solid;
-  })()`), 'Wallpaper does not bleed through the welcome surface');
+    return followsCover && surfaces.every(el =>
+      getComputedStyle(el).backgroundColor === 'rgb(255, 255, 255)' && getComputedStyle(el).backdropFilter === 'none');
+  })()`), 'Welcome and composer follow wallpaper transparency and return to solid light mode');
   const resting = await transform('.cat-head');
   await mouse('#welcomeCat');
   await state('watch');
@@ -191,7 +197,7 @@ try {
       const provider = btnModel.dataset.provider;
       const S = { state:{ model:{ provider } }, quota:{ provider, data:${JSON.stringify(data)} } };
       createQuotaUI({ $: selector => document.querySelector(selector), S, esc:String }).renderQuotaChip();
-      const row = [btnAttach, btnModel, ctxQuota, btnThink, btnSend].map(b => b.getBoundingClientRect());
+      const row = [btnAttach, btnModel, ctxQuota, btnThink, btnLive, btnSend].map(b => b.getBoundingClientRect());
       return !document.querySelector('#ctxVideoQuota') && ctxQuotaText.innerText.replace(/\\s/g, '').includes('${expected}') &&
         ctxQuotaText.scrollWidth <= ctxQuotaText.clientWidth + 1 && row.every((r,i) =>
           r.width > 0 && Math.abs(r.y + r.height/2 - row[0].y - row[0].height/2) <= 1 && (!i || r.x >= row[i-1].right - 1));
@@ -209,11 +215,14 @@ try {
   await shot('compact-ideas');
   for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
   await until('welcomePrompts.hidden && document.activeElement === toggleInspiration', 'Escape restores the inspiration button');
-  for (const [action, prefix] of [['project', '分析当前项目'], ['document', '根据当前项目'], ['desktop', '打开画图']]) {
-    await mouse('[data-starter=' + action + ']', true);
-    await until(`input.value.startsWith('${prefix}') && !messages.childElementCount`, 'Editable shortcut ' + action);
+  const shortcuts = Object.entries(quickPrompts).map(([id, prompt]) => ({ id, prompt }));
+  for (const { id, prompt } of [...shortcuts, ...starterPrompts]) {
+    if (!Object.hasOwn(quickPrompts, id)) await mouse('#toggleInspiration', true);
+    await mouse('[data-starter=' + id + ']', true);
+    await until('document.activeElement === input && !undoStarter.hidden && !messages.childElementCount', 'Editable shortcut ' + id);
+    assert.equal(await ui('input.value'), prompt, 'Full draft for ' + id);
     await mouse('#undoStarter', true);
-    await until('!input.value', 'Undo shortcut ' + action);
+    await until('!input.value', 'Undo shortcut ' + id);
   }
   await mouse('#input', true);
   await size(520, 720);

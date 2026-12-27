@@ -7,6 +7,8 @@
 <script src="js/theme-catalog.js"></script>
 <script src="js/theme.js"></script>
 <link rel="stylesheet" href="css/app.css" />
+<link rel="stylesheet" href="css/live-call.css" />
+<link rel="stylesheet" href="css/live-avatars.css" />
 <link rel="stylesheet" href="css/thinking.css" />
 <script src="js/markdown.js"></script>
 <link rel="stylesheet" href="css/theme-collection.css">
@@ -261,6 +263,48 @@
         <footer id="composer">
           <div id="attachRow" hidden></div>
           <div class="input-shell">
+            <section id="livePanel" aria-label="实时语音" hidden>
+              <div class="live-controls">
+                <div class="live-identity">
+                  <span class="live-emblem" id="liveAvatar" aria-hidden="true">
+                    <svg viewBox="0 0 32 32" fill="none">
+                      <ellipse cx="16" cy="16" rx="14.6" ry="5.4" transform="rotate(-33 16 16)" stroke="currentColor" stroke-width="1.45"/>
+                      <path d="M16 5.5C17.4 13 19 14.6 26.5 16 19 17.4 17.4 19 16 26.5 14.6 19 13 17.4 5.5 16 13 14.6 14.6 13 16 5.5Z" fill="currentColor"/>
+                      <circle cx="7.2" cy="8.5" r="1.3" fill="currentColor"/>
+                    </svg>
+                  </span>
+                  <div class="live-info">
+                    <div class="live-timing">
+                      <span id="liveStatus" role="status"></span>
+                      <span id="liveDuration" role="timer"></span>
+                    </div>
+                    <div id="liveProfile" hidden>
+                      <button type="button" id="liveVoicePick" aria-haspopup="dialog" aria-controls="liveChoiceDialog" title="选择音色">
+                        <span id="liveVoiceName"></span><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                      </button>
+                      <button type="button" id="liveLanguagePick" aria-haspopup="dialog" aria-controls="liveChoiceDialog" title="选择语言">
+                        <span id="liveLanguageName"></span><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <span id="liveWave" aria-hidden="true"></span>
+                <button id="liveToDraft" type="button" title="把未获回复的语音填入输入框" hidden>转为草稿</button>
+                <div class="live-tools">
+                  <button id="liveExpand" type="button" aria-controls="liveTranscript" aria-expanded="false" title="展开字幕" aria-label="展开字幕" hidden>
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11 11h5v-5M4 4l6 6m10 10-6-6"/></svg>
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h5V5m9 9h-5v5M4 4l6 6m10 10-6-6"/></svg>
+                  </button>
+                  <button id="liveCaptions" type="button" aria-controls="liveTranscript" aria-expanded="true" title="隐藏字幕" aria-label="隐藏字幕">
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 11h5m3 0h4M6 15h2m3 0h7"/></svg>
+                  </button>
+                  <button id="liveMute" type="button" title="麦克风静音" aria-label="麦克风静音" aria-pressed="false">
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/><path class="mic-off" d="M3 3l18 18"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="liveTranscript" role="log" aria-label="实时字幕" tabindex="0"></div>
+            </section>
             <div id="mentionMenu" hidden><div class="mention-heading"></div><div id="mentionOptions" role="listbox" aria-label="项目文件与文件夹"></div><div class="mention-help">↑↓ 选择 · Enter 插入 · Esc 关闭</div></div>
             <textarea id="input" rows="1" aria-label="描述任务" placeholder="描述任务，或输入 @ 引用项目文件"></textarea>
             <div class="composer-bar">
@@ -277,6 +321,10 @@
                 <button id="btnThink" class="chip" type="button" aria-haspopup="dialog" aria-controls="thinkModal" aria-label="思考强度">
                   <span id="thinkChip">自动</span><svg viewBox="0 0 24 24" class="ic chev"><path d="m6 9 6 6 6-6"/></svg>
                 </button>
+                <button id="btnLive" type="button" aria-label="实时语音" title="实时语音" aria-controls="livePanel" aria-expanded="false">
+                  <svg class="ic live-wave-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10m4.5-8v6"/></svg>
+                  <svg class="ic live-end-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12c3-6 17-6 20 0v3a1 1 0 0 1-1.3 1L16 14.5v-3a14 14 0 0 0-8 0v3L3.3 16A1 1 0 0 1 2 15Z"/></svg>
+                </button>
                 <button id="btnSend" title="发送">
                   <svg viewBox="0 0 24 24" class="ic send"><path d="M12 19V5m0 0-6 6m6-6 6 6"/></svg>
                   <svg viewBox="0 0 24 24" class="ic stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
@@ -288,9 +336,9 @@
 
         <section id="welcomeSuggestions" aria-label="新会话任务建议">
           <div class="welcome-actions">
-            <button type="button" data-starter="project"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>分析项目</button>
-            <button type="button" data-starter="document"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6M9 16h4"/></svg>撰写文档</button>
-            <button type="button" data-starter="desktop"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M12 18v3m-4 0h8M10 8l5 3-3 1-1 3Z"/></svg>操控电脑</button>
+            <button type="button" data-starter="project" title="生成交互式项目地图，追踪代码改动的影响"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>分析项目</button>
+            <button type="button" data-starter="document" title="用 Excel 和 PPT 比选三个咖啡店铺位"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v13H5ZM14 3v5h5M9 12h6M9 16h4"/></svg>撰写文档</button>
+            <button type="button" data-starter="desktop" title="跨窗口核对模拟采购单，查出多收的货款"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M12 18v3m-4 0h8M10 8l5 3-3 1-1 3Z"/></svg>操控电脑</button>
             <button type="button" id="toggleInspiration" aria-expanded="false" aria-controls="welcomePrompts"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4q0 8-8 9 8 1 8 9 1-8 8-9-7-1-8-9ZM18 2v6m-3-3h6"/></svg>创作灵感<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
           </div>
           <div id="welcomePrompts" hidden></div>
@@ -303,6 +351,28 @@
     </section>
   </div>
 </div>
+
+<dialog id="liveChoiceDialog" aria-labelledby="liveChoiceTitle" closedby="any">
+  <header>
+    <h2 id="liveChoiceHeading" tabindex="-1" autofocus>
+      <svg class="ic live-choice-voice" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10m4.5-8v6"/></svg>
+      <svg class="ic live-choice-language" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></svg>
+      <span id="liveChoiceTitle"></span>
+    </h2>
+    <div id="liveChoiceFilters" role="group" aria-label="音色筛选">
+      <button type="button" id="liveChoice-all">全部</button>
+      <button type="button" id="liveChoice-female">女声</button>
+      <button type="button" id="liveChoice-male">男声</button>
+    </div>
+    <button type="button" class="live-choice-listen" id="liveChoiceSequence" aria-pressed="false">顺序试听</button>
+    <button type="button" class="modal-x" id="liveChoiceClose" title="关闭" aria-label="关闭">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+    </button>
+  </header>
+  <div id="liveChoiceError" role="alert" hidden></div>
+  <ol id="liveChoiceList" aria-labelledby="liveChoiceTitle"></ol>
+  <p id="liveChoiceEmpty" hidden></p>
+</dialog>
 
 <dialog id="appUpdateDialog" class="app-update-dialog" aria-labelledby="appUpdateTitle" aria-describedby="appUpdateHint">
   <header>
@@ -440,6 +510,10 @@
         <svg viewBox="0 0 24 24" class="ic"><rect x="3" y="5" width="12" height="14" rx="2"/><path d="m15 10 6-4v12l-6-4"/></svg>
         视频模型
       </button>
+      <button class="set-nav" data-pane="live" type="button" aria-controls="setPane-live">
+        <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 9v6"/></svg>
+        实时语音
+      </button>
       <button class="set-nav" data-pane="digital-human">
         <svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
         数字人
@@ -514,6 +588,127 @@
           </form>
           </div>
         </div>
+      </div>
+      <div class="set-pane" id="setPane-live">
+        <div class="settings-title"><h3>实时语音</h3></div>
+        <form class="set-body" id="liveSettingsForm" autocomplete="off">
+          <fieldset id="livePreferences" aria-label="通话偏好" disabled>
+            <fieldset id="liveMode">
+              <legend><span>响应模式</span><small>对话模型费用另计</small></legend>
+              <div class="live-mode-options">
+                <label>
+                  <input type="radio" name="liveMode" value="fast" />
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 4 13h7l-.5 9L20 11h-7z"/></svg>
+                  <strong>极速</strong>
+                  <span>最低推理强度，快速回复</span>
+                </label>
+                <label>
+                  <input type="radio" name="liveMode" value="smart" checked />
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4c.9 5.9 2.1 7.1 8 8-5.9.9-7.1 2.1-8 8-.9-5.9-2.1-7.1-8-8 5.9-.9 7.1-2.1 8-8ZM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4"/></svg>
+                  <strong>智能</strong>
+                  <span>按问题难度调整推理强度</span>
+                </label>
+                <label>
+                  <input type="radio" name="liveMode" value="deep" />
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12.5l10 5 10-5M2 17l10 5 10-5"/></svg>
+                  <strong>深度</strong>
+                  <span>沿用当前对话的推理强度</span>
+                </label>
+              </div>
+            </fieldset>
+            <section class="live-routing" aria-labelledby="liveRoutingTitle">
+              <div class="live-section-heading">
+                <h4 id="liveRoutingTitle">语音方案</h4>
+                <select id="livePreset" aria-label="选择预设方案"></select>
+              </div>
+              <div class="live-route-list">
+                <div class="live-route">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4m-3 0h6"/></svg>
+                  <div>
+                    <label for="liveAsr">语音识别</label>
+                    <span id="liveAsrCost">按时长计费</span>
+                  </div>
+                  <select id="liveAsr" aria-describedby="liveAsrCost"></select>
+                </div>
+                <div class="live-route">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>
+                  <div>
+                    <label for="liveTts">语言输出</label>
+                    <span id="liveTtsCost">按字符计费</span>
+                  </div>
+                  <select id="liveTts" aria-describedby="liveTtsCost"></select>
+                </div>
+                <div class="live-route">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg>
+                  <label for="liveNetwork">网络模式</label>
+                  <select id="liveNetwork"></select>
+                </div>
+              </div>
+              <div class="live-needs">
+                <button id="liveLocalInstall" type="button" class="mini-btn" hidden>安装本地模型</button>
+                <button id="liveMissingKey" type="button" class="mini-btn" hidden></button>
+              </div>
+              <p id="liveInstallError" class="video-confirm-error" role="alert" hidden></p>
+            </section>
+            <section class="live-sound" aria-labelledby="liveSoundTitle">
+              <h4 id="liveSoundTitle">声音</h4>
+              <div class="live-choices">
+                <div class="live-voice-select">
+                  <span id="liveSettingsAvatar" aria-hidden="true"></span>
+                  <select id="liveVoice" aria-label="音色"></select>
+                </div>
+                <select id="liveLanguage" aria-label="语言"></select>
+                <button type="button" id="livePreview" class="mini-btn accent" aria-pressed="false" disabled>试听</button>
+              </div>
+              <div class="live-sliders">
+                <div>
+                  <label for="liveRate"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19a10 10 0 1 1 16 0H4Zm8-5 4-5"/><circle cx="12" cy="14" r="1"/></svg>语速</label>
+                  <output id="liveRateLabel" for="liveRate"></output>
+                  <div class="live-range"><input id="liveRate" type="range" min="0.5" max="2" step="0.01" value="1" /></div>
+                </div>
+                <div>
+                  <label for="liveVolume"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></svg>音量</label>
+                  <output id="liveVolumeLabel" for="liveVolume"></output>
+                  <div class="live-range"><input id="liveVolume" type="range" min="0" max="100" step="1" value="50" /></div>
+                </div>
+              </div>
+            </section>
+            <p id="livePreferencesError" role="alert" class="video-confirm-error" hidden></p>
+          </fieldset>
+          <details id="liveServiceConfig">
+            <summary>
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 13a6 6 0 1 0-3-3l-8 8v3h4v-3h3v-2z"/><circle cx="17" cy="7" r="1"/></svg>
+              <span>服务配置</span>
+              <span id="liveServiceNames"></span>
+              <span id="liveServiceStatus" class="live-key-status" role="status"></span>
+              <svg class="ic live-config-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="live-section-heading">
+              <div class="live-provider">
+                <select id="liveKeyProvider" aria-label="配置服务商">
+                  <option value="bailian">阿里云百炼 · 北京</option>
+                  <option value="minimax">MiniMax · 中国</option>
+                  <option value="doubao">火山引擎 · 豆包</option>
+                </select>
+                <span id="liveKeyStatus" class="live-key-status" role="status"></span>
+              </div>
+              <button id="liveConsole" type="button" class="mini-btn"><span id="liveConsoleLabel">百炼控制台</span><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M4.5 4H12v7.5"/></svg></button>
+            </div>
+            <div class="live-credentials">
+              <label id="liveWorkspaceField">业务空间 ID
+                <input id="liveWorkspaceId" type="text" placeholder="Workspace ID" autocomplete="off" spellcheck="false" required disabled />
+              </label>
+              <label>API Key
+                <input id="liveApiKey" type="password" placeholder="API Key" autocomplete="new-password" spellcheck="false" disabled />
+              </label>
+            </div>
+            <div class="live-config-actions">
+              <button id="liveClearKey" type="button" class="mini-btn danger" hidden>移除密钥</button>
+              <button id="liveSave" type="submit" class="mini-btn accent" disabled>保存配置</button>
+            </div>
+            <p id="liveSettingsError" class="video-confirm-error" role="alert" hidden></p>
+          </details>
+        </form>
       </div>
       <div class="set-pane" id="setPane-digital-human">
         <div class="settings-title settings-title-row">

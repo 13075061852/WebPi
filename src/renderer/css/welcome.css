@@ -1,9 +1,4 @@
-/* Only the empty chat is solid. Keep palettes, wallpapers and the normal composer intact. */
 #chatWelcome, #welcomeSuggestions, #messages:empty { display: none; }
-#chat:has(#messages:empty) {
-  background: var(--reading-bg);
-  backdrop-filter: none;
-}
 #chat:has(#messages:empty) #chatHead { border-bottom-color: transparent; }
 #chatStage:has(#messages:empty) {
   overflow-y: auto;
@@ -77,6 +72,8 @@
   margin: 0;
   padding: 0 13px 12px;
   border-radius: 18px;
+}
+:root:not([data-wallpaper]:not([data-wallpaper=""])) #chatStage:has(#messages:empty) .input-shell {
   background: var(--reading-bg);
 }
 #chatStage:has(#messages:empty) .input-shell:focus-within { border-color: color-mix(in srgb, var(--txt-faint) 48%, var(--reading-bg)); }

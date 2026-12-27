@@ -1,0 +1,48 @@
+/* Keep the emblem's existing status dot and use its SVG until the sheet decodes. */
+[data-live-avatar] {
+  flex: none;
+  border-radius: 50%;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.live-emblem[data-avatar-ready] svg { visibility: hidden; }
+[data-live-avatar]:not(.live-emblem) {
+  display: inline-grid;
+  place-items: center;
+  width: var(--live-avatar-size, 38px);
+  height: var(--live-avatar-size, 38px);
+  color: var(--acc);
+  background-color: color-mix(in srgb, var(--acc) 9%, var(--panel));
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+}
+[data-live-avatar]:not(.live-emblem):not([data-avatar-ready])::before {
+  content: attr(data-live-avatar);
+}
+.live-choice-portrait {
+  --live-avatar-size: 42px;
+  position: relative;
+  display: grid;
+}
+.live-choice-portrait .live-choice-index {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  min-width: 21px;
+  height: 16px;
+  padding-inline: 3px;
+  border-radius: 8px;
+  background: var(--bg0);
+  color: var(--txt);
+  box-shadow: 0 0 0 1.5px var(--panel), inset 0 0 0 1px var(--hair);
+  font-size: 10px;
+  line-height: 1;
+}
+#liveChoiceList [data-playing] [data-live-avatar] { outline: 2px solid var(--acc); outline-offset: 1px; }
+.live-identity, #liveProfile button { flex-shrink: 1; }
+#liveProfile button { min-width: 0; }
+#liveVoiceName, #liveLanguageName { overflow: hidden; text-overflow: ellipsis; }
+@container live-panel (max-width: 278px) {
+  .live-emblem[data-live-avatar] { display: grid; width: 28px; height: 28px; }
+}
