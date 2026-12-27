@@ -20,9 +20,11 @@ function retryElectronStageRename(out, io = fs.promises, wait = delay) {
     for (let attempt = 0; ; attempt++) {
       try { return await rename.call(io, from, to); }
       catch (error) {
-        if (!['EPERM', 'EBUSY'].includes(error.code) || attempt >= 10) throw error;
+        // Local scans can keep a newly extracted Electron binary busy for
+        // over eight seconds. Bound the total retry delay to 30 seconds.
+        if (!['EPERM', 'EBUSY'].includes(error.code) || attempt >= 30) throw error;
         if (!attempt) console.log('Waiting for Windows to release the Electron staging directory.');
-        await wait(Math.min(100 * (attempt + 1), 1000));
+        await wait(1000);
       }
     }
   };

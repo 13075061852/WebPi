@@ -11,7 +11,7 @@ const { getNodeModuleFileMatcher, FileMatcher } = require('app-builder-lib/out/f
 const root = path.resolve('.');
 {
   const dest = path.join(root, 'dist', 'win-unpacked');
-  for (const [code, failures, expected] of [['EPERM', 2, 3], ['EBUSY', 12, 11], ['ENOENT', 1, 1]]) {
+  for (const [code, failures, expected] of [['EPERM', 9, 10], ['EBUSY', 32, 31], ['ENOENT', 1, 1]]) {
     let attempts = 0;
     const rename = async from => {
       if (from !== dest + '.tmp') throw Object.assign(Error('unrelated'), { code: 'EPERM' });
@@ -28,6 +28,7 @@ const root = path.resolve('.');
     else await assert.rejects(move, { code });
     assert.equal(attempts, expected);
     assert.equal(waits.length, expected - 1);
+    assert.ok(waits.reduce((total, ms) => total + ms, 0) <= 30000);
   }
 }
 const config = require('../package.json').build;
