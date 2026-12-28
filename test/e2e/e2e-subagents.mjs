@@ -44,12 +44,14 @@ const running = '.subagent-job[data-job-id="layout"]';
 const failed = '.subagent-job[data-job-id="audit"]';
 const done = '.subagent-job[data-job-id="index"]';
 const toolName = 'delegate_tasks', toolCallId = 'review-atlas';
+const roleNames = {research:'调研', plan:'规划', design:'设计', implement:'开发', debug:'排障',
+  test:'测试', review:'评审', docs:'文档', general:'通用'};
 const tasks = [
-  {title:'优化资料库的筛选布局',model:'openai/gpt-5.4',files:['src/library/filters.ts','src/library/panel.css'],
+  {role:'design',title:'优化资料库的筛选布局',model:'openai/gpt-5.4',files:['src/library/filters.ts','src/library/panel.css'],
     instruction:'在窄窗口保留关键筛选项和清空操作，并核对键盘焦点顺序。'},
-  {title:'检查导入失败后的恢复流程',model:'anthropic/claude-sonnet-4-6',files:[],
+  {role:'review',title:'检查导入失败后的恢复流程',model:'anthropic/claude-sonnet-4-6',files:[],
     instruction:'核对重复导入、空目录以及中途取消时的提示，列出需要补测的场景。'},
-  {title:'整理全文搜索索引',model:'openai/gpt-5.4-mini',files:['src/search/build-index.ts'],
+  {role:'implement',title:'整理全文搜索索引',model:'openai/gpt-5.4-mini',files:['src/search/build-index.ts'],
     instruction:'合并重复文档记录，并保留每个来源的最近更新时间。'},
 ];
 const text = value => [{type:'text',text:value}];
@@ -85,6 +87,21 @@ try {
       await send('Input.dispatchMouseEvent',{type,...position,button:'left',clickCount:1});
     }
   };
+  const checkRoles = async (scope, expected = tasks.map(job => job.role)) => {
+    const badges = await ui(s => [...document.querySelectorAll(s + ' .subagent-role[data-role]')].map(el => {
+      const svg = el.querySelector('svg');
+      return {role:el.dataset.role, text:el.textContent, color:getComputedStyle(el).color, shape:svg?.innerHTML,
+        visible:svg?.checkVisibility() && svg.getBoundingClientRect().width > 0};
+    }),scope);
+    const roles = badges.map(b => b.role);
+    if (scope === summary) assert.deepEqual(roles.sort(), [...expected].sort(), 'Wrong roles in collapsed summary');
+    else assert.deepEqual(roles, expected, 'Task badges should follow job order');
+    for (const badge of badges) {
+      assert.ok(badge.visible && badge.shape && badge.text.includes(roleNames[badge.role]), 'Role needs its icon and label: ' + badge.role);
+    }
+    assert.equal(new Set(badges.map(b => b.color)).size, expected.length, 'Distinct role colors');
+    assert.equal(new Set(badges.map(b => b.shape)).size, expected.length, 'Distinct role icons');
+  };
   const screenshot = async name => {
     await delay(300);
     const overflow = await ui(() => [...document.querySelectorAll('#messages,.subagent-panel,.subagent-summary,.subagent-body,.subagent-job,.subagent-form,.subagent-head,.subagent-result')]
@@ -115,8 +132,10 @@ try {
   await restore(base);
   await dispatch({type:'agent_start'});
   await dispatch({type:'tool_execution_start',toolName,toolCallId,args:{tasks},stepAt:start});
-  await update(jobs);
   await waitUntil(() => ui(s => document.querySelector(s)?.checkVisibility(),summary),'No delegation summary');
+  await checkRoles(summary); // Before the first progress event.
+  await update(jobs);
+  await checkRoles(summary);
   assert.ok(await ui(s => {
     const card = document.querySelector(s);
     const header = card.querySelector('summary').textContent;
@@ -126,6 +145,7 @@ try {
   },panel),'The summary should stand alone and start collapsed');
   await screenshot('collapsed');
   await click(summary);
+  await checkRoles('.subagent-job');
   assert.ok(await ui((s,job) => {
     const row = document.querySelector(s);
     return row.querySelector('.subagent-title').textContent === job.title &&
@@ -142,6 +162,7 @@ try {
   await point(failed + ' .subagent-retry');
 
   await resize(520,600,'light');
+  await checkRoles('.subagent-job');
   await ui(s => {
     document.querySelector('.subagent-body').scrollTop = 0;
     document.querySelector(s).scrollIntoView({block:'nearest',behavior:'instant'});
@@ -206,7 +227,9 @@ try {
   await delay(350);
   assert.ok(await finished(),'Saved tool results did not restore into their own disclosure with the same usage');
   assert.equal(await ui(s => document.querySelector(s).open,panel),false);
+  await checkRoles(summary);
   await click(summary);
+  await checkRoles('.subagent-job');
   await screenshot('history');
   await point(failed + ' .subagent-retry');
   assert.ok(await ui(s => document.querySelector(s + ' .subagent-usage').textContent.includes('Token') &&
@@ -227,6 +250,49 @@ try {
     result.scrollTop = result.scrollHeight;
     return result.scrollHeight - result.scrollTop <= result.clientHeight + 1 && result.textContent.endsWith('全部目录已核对。');
   },longText),'The end of the child report is unreachable');
+  const showHistory = async (prompt, items) => {
+    const message = {...user,content:text(prompt)};
+    const request = {...call,content:[{...call.content[0],arguments:{tasks:items}}]};
+    const subagents = items.map((item,index) => ({...item,id:'saved-' + index,status:'completed',startedAt:start,endedAt:end}));
+    await restore({...base,messages:[message,request,{...result,subagents}]});
+    assert.equal(await ui(s => document.querySelector(s).open,panel),false);
+  };
+  // Old recordings have neither an explicit role argument nor a role on the job.
+  await resize(1150,830,'light');
+  await showHistory('请查一下应用启动时偶发崩溃的原因。',[
+    {title:'排查启动崩溃',instruction:'从启动日志定位异常。'},
+  ]);
+  await checkRoles(summary,['debug']);
+  const single = await ui(s => document.querySelector(s).innerText,summary);
+  assert.match(single,/排查启动崩溃/);
+  assert.doesNotMatch(single,/1\s*项任务|已完成\s*1/);
+  await screenshot('legacy');
+  await click(summary);
+  await checkRoles('.subagent-job',['debug']);
+
+  const titles = ['调研资料库导入流程与兼容旧版目录结构所需的变更范围，整理边界情况和对现有用户的影响',
+    '规划迁移步骤','设计导入界面','实现合并逻辑','排查索引异常','覆盖中断恢复','审查变更','补充迁移手册','整理交付清单'];
+  const roles = Object.keys(roleNames);
+  await resize(520,600,'light');
+  await showHistory('请核对这次迁移的影响范围。',[{role:'research',title:titles[0],instruction:titles[0]}]);
+  await checkRoles(summary,['research']);
+  await screenshot('single-short');
+  await showHistory('分工完成资料库改版，保留旧数据并补充升级说明。',
+    roles.map((role,index) => ({role,title:titles[index],instruction:titles[index]})));
+  assert.ok(await ui(s => {
+    const header = document.querySelector(s);
+    const visible = [...header.querySelectorAll('.subagent-role[data-role]')].filter(el => el.checkVisibility());
+    return visible.length > 0 && visible.length <= 3 && /\+\s*\d+/.test(header.textContent);
+  },summary),'An oversized group should summarize additional roles');
+  await screenshot('roles-short');
+  await click(summary);
+  await checkRoles('.subagent-job',roles);
+  await ui(s => document.querySelector(s).scrollIntoView({block:'nearest',behavior:'instant'}),summary);
+  await screenshot('roles-expanded-short');
+  await resize(1150,830,'dark');
+  await checkRoles('.subagent-job',roles);
+  await ui(s => document.querySelector(s).scrollIntoView({block:'nearest',behavior:'instant'}),summary);
+  await screenshot('roles');
   await app.close();
   app = null;
   console.log('PASS subagent rendering, live controls, draft retention, history, nested scrolling and turn cost');

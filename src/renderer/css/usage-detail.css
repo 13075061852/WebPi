@@ -90,7 +90,7 @@
 .usage-summary-heading button { color: var(--usage-accent); padding: 2px; }
 .ultra-usage { line-height: 1.55; max-height: 4.65em; overflow: auto; overflow-wrap: anywhere; align-items: flex-start; }
 #usageLocal { flex: 1; min-height: 290px; display: flex; flex-direction: column; }
-#usageLocal > :not(#usageSessionRows) { flex: none; }
+#usageLocal > :not(#usageSessionRows, #usageLoading) { flex: none; }
 .usage-today, .usage-list-tools, .usage-foot { display: flex; align-items: center; gap: 10px; }
 .usage-today :is(span, time), #usageCount { font-size: 12px; color: var(--txt-dim); font-weight: 400; }
 .usage-today time { margin-left: auto; }

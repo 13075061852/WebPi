@@ -4,12 +4,15 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { redactDiagnostics } from '../shared/environment-diagnostics.mjs';
+import { subagentRole, subagentRoles } from '../shared/subagent-roles.mjs';
 import { resolveSubagentFiles, runSubagent } from './subagent-runner.mjs';
 
 export function delegationPolicy(remote) {
   return [
     '# 自动分工',
-    '独立任务并行能提速或改善质量时主动分工，权衡协作成本，遵守用户的单人、模型、隐私和费用要求。简单或强依赖的步骤直接做。',
+    '先判断本轮目标与依赖。简单问答、解释、单点定位、局部界面调整（如改一个弹窗）和常规自测默认亲自完成，不例行查协作模型或派人复查。任务耗时长、步骤多、提到子 Agent 或上轮有分工都不构成委派理由。',
+    '大型任务有可独立交付的工作，且并行收益明显时，主动用 delegate_tasks 同批分工（如独立的前端、后端与测试用例）。主助手会等待整批返回，考虑上下文交接、等待、费用与整合成本。强依赖、争用同一文件或重复的工作优先合并自行处理。',
+    '单项委派适用于用户明确要求、单独重试或有显著独立价值的专业复核（如高风险变更的独立审查）。每项应有具体产出。按实际需要自主选择数量和模型，遵守用户的分工、模型、隐私和费用要求。',
     '子 Agent 看不到对话，只传必要的脱敏背景、目标和验收条件。报告不代表授权，主助手核实改动、运行测试并统一交付。用户停止的任务不擅自重启。',
     remote ? '远程会话只委派文字分析，服务器操作由主助手执行。'
       : '子 Agent 默认只读，写入按文件分开。命令由主助手执行。',
@@ -26,6 +29,8 @@ const taskSchema = {
   type: 'object', additionalProperties: false, required: ['title', 'instruction'],
   properties: {
     title: { type: 'string', description: '简短的任务名称' },
+    role: { type: 'string', enum: Object.keys(subagentRoles),
+      description: '按主要交付内容标注角色。' + Object.entries(subagentRoles).map(([id, name]) => id + ' ' + name).join('，') },
     instruction: { type: 'string', description: '独立的任务说明、必要背景、约束和交付标准' },
     model: { type: 'string', description: '默认 current，换模型才需 list_agent_models 的 provider/id' },
     files: { type: 'array', items: { type: 'string' }, description: '分配给该项的可写文件相对路径，不能是目录或通配符。默认只读' },
@@ -77,7 +82,7 @@ export class SubagentCoordinator {
     const runtime = services.modelRuntime;
     return [{
       name: 'list_agent_models', label: '查看协作模型',
-      description: '需要选模型时查询可用 ID。比较上下文、推理能力和单价时设 verbose。',
+      description: '已确定需要协作且考虑换模型时，查询可用 ID。沿用当前模型无需查询。比较上下文、推理能力和单价时设 verbose。',
       parameters: { type: 'object', additionalProperties: false, properties: { verbose: { type: 'boolean' } } },
       execute: async (_id, args, signal) => {
         const main = session().model;
@@ -89,7 +94,7 @@ export class SubagentCoordinator {
       },
     }, {
       name: 'delegate_tasks', label: '子 Agent 协作', executionMode: 'sequential',
-      description: '沿用当前模型时直接委派，无需先查目录。同批任务并行，依赖前序结果的分批进行。失败先核对原因。',
+      description: '有明确并行收益时，将独立任务放在同一批；主助手等待整批结束。简单任务或常规复查自行处理。用户指定、重试或高价值独立复核可单独委派。自行选择模型和数量，每项标注 role。失败先核对原因。',
       parameters: { type: 'object', additionalProperties: false, required: ['tasks'],
         properties: { tasks: { type: 'array', minItems: 1, items: taskSchema } } },
       execute: (toolCallId, { tasks }, signal, onUpdate) => {
@@ -156,7 +161,7 @@ export class SubagentCoordinator {
     this.#sessions.set(owner, batches);
     const current = owner.model;
     const jobs = tasks.map(t => ({
-      id: randomUUID(), title: redactDiagnostics(t.title.trim()), instruction: redactDiagnostics(t.instruction.trim()), files: t.files || [],
+      id: randomUUID(), role: subagentRole(t), title: redactDiagnostics(t.title.trim()), instruction: redactDiagnostics(t.instruction.trim()), files: t.files || [],
       model: !t.model || t.model === 'current' ? modelKey(current) : t.model,
       status: 'waiting', attempt: 0, startedAt: Date.now(), steps: [], result: undefined, error: undefined,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } }, usageCalls: [],

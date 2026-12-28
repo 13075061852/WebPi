@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
+import { subagentRole, subagentRoles } from '../src/shared/subagent-roles.mjs';
 
 const isolated = isolatePi('delegation');
 const { fixture, agentDir, project } = isolated;
@@ -58,6 +59,9 @@ try {
   const task = (title, model = 'fixture/reader', files = []) => ({ title, instruction:'执行' + title, model, files });
   const tasks = [task('前端','fixture/developer',['src/styles/main.css','src/layout.js','site.txt']), task('校对','fixture/developer',['site.txt']),
     task('停止'), task('补充'), task('网络失败'), task('接口','current'), task('验收'), task('未知','fixture/missing')];
+  tasks[0].role = 'design';
+  tasks[4].role = 'debug';
+  tasks[7].role = 'research';
   actions.push(tool('models', 'list_agent_models', {}), tool('batch', 'delegate_tasks', {tasks}));
   let fail = true, concurrent = 0, peak = 0, writeConflict = false, wrote = false;
   runtime.completeSimple = async (model, context, {signal}) => {
@@ -85,7 +89,18 @@ try {
   const control = (title, action, text, id = sessionId) => bridge.subagentControl({
     sessionId:id, toolCallId:'batch', jobId:progress().find(j => j.title === title).id, action, text,
   });
-  assert.match(JSON.stringify(requests[0]), /自动分工/);
+  const policy = requests[0].messages.find(m => m.role === 'system' && m.content.includes('自动分工')).content;
+  assert.match(policy, /简单问答.*局部界面调整.*默认亲自完成/);
+  assert.match(policy, /大型任务.*独立交付.*主动.*同批分工/);
+  assert.match(policy, /单项委派.*重试.*专业复核/);
+  const delegateTool = owner.agent.state.tools.find(t => t.name === 'delegate_tasks');
+  assert.match(delegateTool.description, /主助手等待整批结束/);
+  const schema = delegateTool.parameters.properties.tasks;
+  assert.equal(schema.minItems, 1);
+  assert.equal(schema.maxItems, undefined);
+  assert.deepEqual(schema.items.properties.role.enum, Object.keys(subagentRoles));
+  assert.ok(!schema.items.required.includes('role'), 'Previous clients may omit the role');
+  assert.deepEqual(progress().map(j => j.role), tasks.map(subagentRole));
   assert.match(JSON.stringify(requests[1].messages), /fixture\/developer/);
   assert.ok(peak >= 4, 'No fixed three-worker cap');
   assert.equal(progress().length, tasks.length);
@@ -104,6 +119,15 @@ try {
   const byTitle = title => result.subagents.find(j => j.title === title);
   assert.equal(byTitle('停止').status, 'cancelled');
   assert.equal(byTitle('网络失败').attempt, 2);
+  assert.equal(byTitle('网络失败').role, 'debug');
+  assert.equal(byTitle('前端').role, 'design', 'An explicit role takes precedence over title heuristics');
+  assert.equal(byTitle('校对').role, 'review');
+  assert.equal(byTitle('验收').role, 'test');
+  assert.equal(byTitle('停止').role, 'general');
+  assert.equal(subagentRole({role:'__proto__', title:'排查异常'}), 'debug');
+  assert.equal(subagentRole({role:'<img src=x>', title:'整理', files:['README.md']}), 'docs');
+  assert.equal(subagentRole({title:'调研接口设计'}), 'research');
+  assert.equal(subagentRole({title:'规划测试范围'}), 'plan');
   assert.equal(byTitle('网络失败').status, 'completed');
   assert.equal(byTitle('补充').result, '遵循了补充指令');
   assert.match(byTitle('未知').error, /不可用/);
@@ -191,12 +215,20 @@ try {
   const denied = await coordinator.execute({ ...opts, canWrite:false, allowProject:false, tasks:[task('无授权','current',['site.txt'])] });
   assert.equal(denied.details.subagents[0].status,'failed');
 
+  // A direct reply after a large task should not cause any app-side
+  // delegation, model discovery or automatic review on completion.
+  const before = [requests.length, childCalls.length];
+  actions.push(answer('表示该任务经过的时间。'));
+  await bridge.prompt('列表里的用时是什么意思？', {}, sessionId);
+  assert.deepEqual([requests.length, childCalls.length], [before[0] + 1, before[1]]);
+
   // Completed tool results cannot be changed by old controls. Retry creates a
   // fresh parent turn, retaining previous cost and selecting the model anew.
   const request = { sessionId, toolCallId:'batch', jobId:byTitle('未知').id };
   await assert.rejects(bridge.subagentControl({ ...request, action:'stop' }), /已结束/);
-  actions.push(tool('retry', 'delegate_tasks', {tasks:[task('未知')]}));
+  actions.push(tool('retry', 'delegate_tasks', {tasks:[{...task('未知'), role:'research'}]}));
   await bridge.subagentControl({ ...request, action:'retry' });
+  assert.ok(JSON.stringify(requests.at(-1).messages.findLast(m => m.role === 'user').content).includes('research'));
   assert.equal(bridge.snapshotView().messages.find(m => m.toolCallId === 'retry').subagents[0].status,'completed');
   actions.push(tool('abort', 'delegate_tasks', {tasks:[task('停止'),task('停止')]}));
   const last = bridge.prompt('中止全部', {}, sessionId);

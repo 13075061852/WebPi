@@ -200,16 +200,61 @@ try {
   await until(composerQuota(true) + ' && !usageAccountToggle.disabled && usageAccountToggle.textContent.includes("个人账户")', 'Cannot switch back');
   assert.equal(await evaluate(visibleRows + '.length'), 6, 'Account change must keep the project filter');
   assert.equal(JSON.parse(fs.readFileSync(auth,'utf8'))[provider].accountId,'personal');
+  await click('[data-usage-range=today]');
+  await until(visibleRows + '.length === 2', 'Today and Atlas filters should both apply');
   // A different Pi client can change the effective login between opens, even
   // though the provider and last-active vault entry stay the same.
   await click('#usageDetailModal [data-close]');
   await until('usageDetailModal.hidden', 'Cannot close short dialog');
   fs.writeFileSync(auth, JSON.stringify({ [provider]:accounts[1].credential }));
+  fs.appendFileSync(path.join(sessions, '0.jsonl'), [
+    { type:'session_info', name:'更新后的导航设计' },
+    { type:'message', timestamp:new Date().toISOString(), message:{ role:'assistant', provider, model, usage:{ input:300, output:100 } } },
+  ].map(line => JSON.stringify(line)).join('\n') + '\n');
+  // Record the real click synchronously after the app's handler and before any
+  // usage IPC reply can arrive. No wall-clock threshold or artificial delay.
+  await evaluate(`ctxQuota.addEventListener('click', () => {
+    window.usageOnReopen = {
+      visible: usageLocal.checkVisibility(),
+      rows: ${visibleRows}.length,
+      first: ${visibleRows}[0]?.innerText.includes(${JSON.stringify(titles[0])}),
+      calls: usageMetrics.textContent.includes('4 次'),
+      query: usageSearch.value,
+      range: document.querySelector('[data-usage-range][aria-pressed=true]')?.dataset.usageRange,
+    };
+  }, { once:true })`);
   await open('设计团队');
+  assert.deepEqual(await evaluate('window.usageOnReopen'), {
+    visible:true, rows:titles.length, first:true, calls:true, query:'', range:'all',
+  }, 'Reopening should immediately show the previous metrics and unfiltered history');
+  await until(`${visibleRows}[0]?.innerText.includes('更新后的导航设计') && usageMetrics.textContent.includes('5 次')`,
+    'Background refresh did not pick up the renamed session and additional call');
   await until(accountQuota(), 'Stale quota was attached to a different account');
   await until(composerQuota(), 'External login change did not reach composer');
+  // Include records beyond the mounted rows. Refresh must preserve the
+  // expanded session and search must see records not yet scrolled into view.
+  await click(row + ' > summary');
+  const extra = 60;
+  for (let i = 0; i < extra; i++) {
+    const timestamp = new Date(now - 7 * 86400000 - i * 1000).toISOString();
+    fs.writeFileSync(path.join(sessions, 'archive-' + i + '.jsonl'), [
+      { type:'session', cwd:project, id:'archive-' + i, timestamp },
+      { type:'session_info', name:'归档设计稿 ' + (i + 1) },
+      { type:'message', timestamp, message:{ role:'assistant', provider, model, usage:{ input:50, output:20 } } },
+    ].map(line => JSON.stringify(line)).join('\n'));
+  }
   await click('#refreshUsageDetail');
   await until(composerQuota() + ' && !refreshUsageDetail.disabled', 'Manual refresh should also update the composer');
+  const total = titles.length + extra;
+  await until('Number(usageCount.textContent) === ' + total, 'Incomplete total across history batches');
+  assert.ok(await evaluate('usageSessionRows.firstElementChild.open && usageSessionRows.children.length < ' + total));
+  await evaluate('usageSearch.value="归档设计稿 60"; usageSearch.dispatchEvent(new Event("input"))');
+  await until('usageCount.textContent === "1" && usageSessionRows.innerText.includes("归档设计稿 60")',
+    'Search missed a session outside the initial batch');
+  await evaluate('usageSearch.value=""; usageSearch.dispatchEvent(new Event("input"))');
+  await until('(() => { usageSessionRows.scrollTop = usageSessionRows.scrollHeight; return usageSessionRows.innerText.includes("归档设计稿 60"); })()',
+    'Scrolling did not load the last session');
+  await evaluate('usageSessionRows.scrollTop=0');
   // A stale target can be removed while the user is choosing it. The real
   // switch must fail without displaying it as the current login.
   await click('#usageAccountToggle');
@@ -223,8 +268,32 @@ try {
   assert.equal(await evaluate(`!!document.querySelector('${list}[data-usage-account=personal]')`), false);
   await click('#usageManageAccounts');
   await until('usageDetailModal.hidden && authModal.classList.contains("show")', 'Cannot manage accounts from usage');
+  // Control reply order in a detached copy, without altering the real IPC
+  // bridge or clock. The first result simulates a scan finishing after midnight.
+  assert.deepEqual(await evaluate(`(async () => {
+    const { createUsagePanel } = await import('./js/usage-panel.mjs');
+    const modal = usageDetailModal.cloneNode(true), notices = [];
+    const $ = selector => modal.matches(selector) ? modal : modal.querySelector(selector);
+    const reply = (date, calls) => ({ok:true, data:{today:{date,calls}, totals:{}, sessionDetails:[]}});
+    let release, scans = 0;
+    const panel = createUsagePanel({ $, S:{quota:{provider:null, data:null}}, openModal:()=>{}, toast:text=>notices.push(text), esc:String, fmtTokens:String,
+      api:{usageSummary:async () => {
+        if (++scans === 1) return new Promise(resolve=>{release=resolve});
+        if (scans === 2) return reply(usageDate.textContent, 42);
+        throw Error('offline');
+      }} });
+    const first = panel.openUsageDetails();
+    panel.closeUsageDetails();
+    const second = panel.openUsageDetails();
+    const pending = scans;
+    release(reply('2000-01-01', 999));
+    await Promise.all([first,second]);
+    const today = $('#usageMetrics').textContent.includes('42 次');
+    await panel.refreshUsageDetails();
+    return {pending, scans, today, retained:$('#usageMetrics').textContent.includes('42 次'), notices:notices.length};
+  })()`), {pending:1, scans:3, today:true, retained:true, notices:1});
   await app.close();
-  console.log('PASS saved account switching, unavailable account, reopen, history search and narrow window,',
+  console.log('PASS saved account switching, unavailable account, instant reopen, background refresh, history search and narrow window,',
     packaged ? 'packaged offline quota fallback' : 'synced simulated Codex quota');
 } finally {
   if (offline.listening) offline.close();

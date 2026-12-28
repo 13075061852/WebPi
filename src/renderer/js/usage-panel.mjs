@@ -4,6 +4,8 @@ import { createUsageAccounts } from './usage-accounts.mjs';
    Pi Halo — 用量统计面板与明细弹窗
    ============================================================ */
 
+const localDay = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
 export function fmtCost(n) {
   if (!n) return "$0";
   if (n >= 100) return "$" + n.toFixed(0);
@@ -33,24 +35,19 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
   }
 
   let accounts, summary, range = 'all';
+  let pendingSummary, matches = [], rendered = 0;
+  const batchSize = 24;
+  const rowFiles = new WeakMap();
 
-  function renderSessions() {
-    if (!summary) return;
-    const list = $('#usageSessionRows'), today = range === 'today';
-    const query = $('#usageSearch').value.trim().toLocaleLowerCase();
+  function appendSessions(limit = batchSize, expanded = new Set()) {
+    const list = $('#usageSessionRows');
     const fragment = document.createDocumentFragment();
-    let cost = 0, unpriced = 0, count = 0;
-    for (const session of summary.sessionDetails || []) {
-      const usage = today ? session.today : session;
-      if (!usage?.calls && today) continue;
-      const project = session.cwd?.split(/[\\/]/).filter(Boolean).pop() || '未知项目';
-      const name = session.name || '未命名会话';
-      if (query && ![name, project].some(text => text.toLocaleLowerCase().includes(query))) continue;
-      cost += usage.cost || 0;
-      unpriced += usage.unpriced || 0;
-      count++;
+    const end = Math.min(rendered + limit, matches.length);
+    while (rendered < end) {
+      const { session, usage, project, name } = matches[rendered++];
       const date = new Date(session.modified).toLocaleDateString('zh-CN');
       const row = document.createElement('details');
+      rowFiles.set(row, session.file);
       row.className = 'usage-session-row';
       row.innerHTML = `<summary tabindex="0">
         <span class="usage-session-title"><b>${esc(name)}</b><small>${esc(project)} · ${esc(date)}</small></span>
@@ -60,7 +57,7 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
       </summary>`;
       // Long titles and per-call details are available without hovering.
       row.addEventListener('toggle', () => {
-        if (!row.open) return;
+        if (!row.open || row.childElementCount > 1) return;
         const detail = document.createElement('div');
         detail.className = 'usage-breakdown';
         const fields = [['输入', usage.input], ['输出', usage.output], ['缓存读取', usage.cacheRead],
@@ -68,47 +65,98 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
         detail.innerHTML = `<p>${esc(name)}</p>` + fields.map(([label, value]) =>
           `<span>${label} <b>${esc((value || 0).toLocaleString())}</b></span>`).join('');
         row.append(detail);
-      }, { once: true });
+      });
+      if (expanded.has(session.file)) row.open = true;
       fragment.append(row);
     }
-    if (!count) {
+    list.append(fragment);
+  }
+
+  function renderSessions(preserve = false) {
+    for (const button of $('#usageDetailModal').querySelectorAll('[data-usage-range]')) {
+      button.setAttribute('aria-pressed', String(button.getAttribute('data-usage-range') === range));
+    }
+    if (!summary) return;
+    const list = $('#usageSessionRows'), today = range === 'today';
+    const query = $('#usageSearch').value.trim().toLocaleLowerCase();
+    const scroll = preserve ? list.scrollTop : 0;
+    const expanded = new Set(preserve ? [...list.querySelectorAll('details[open]')].map(row => rowFiles.get(row)) : []);
+    const limit = preserve ? Math.max(rendered, batchSize) : batchSize;
+    let cost = 0, unpriced = 0;
+    matches = [];
+    rendered = 0;
+    // Search and totals cover all sessions, but only mount rows as needed.
+    for (const session of summary.sessionDetails || []) {
+      const usage = today ? session.today : session;
+      if (!usage?.calls && today) continue;
+      const project = session.cwd?.split(/[\\/]/).filter(Boolean).pop() || '未知项目';
+      const name = session.name || '未命名会话';
+      if (query && ![name, project].some(text => text.toLocaleLowerCase().includes(query))) continue;
+      cost += usage.cost || 0;
+      unpriced += usage.unpriced || 0;
+      matches.push({ session, usage, project, name });
+    }
+    list.replaceChildren();
+    if (matches.length) appendSessions(limit, expanded);
+    else {
       const empty = document.createElement('div');
       empty.className = 'usage-no-results';
       empty.textContent = query ? '没有匹配的会话或项目' : today ? '今天暂无用量记录' : '暂无用量记录';
-      fragment.append(empty);
+      list.append(empty);
     }
-    list.replaceChildren(fragment);
-    list.scrollTop = 0;
-    $('#usageCount').textContent = count;
+    list.scrollTop = scroll;
+    $('#usageCount').textContent = matches.length;
     const totals = query ? { cost, unpriced } : today ? summary.today : summary.totals;
     $('#usageTotal').textContent = (query ? '筛选合计 ' : today ? '今日预估 ' : '累计预估 ') + fmtUsageCost(totals);
-    for (const button of document.querySelectorAll('[data-usage-range]')) {
-      button.setAttribute('aria-pressed', String(button.getAttribute('data-usage-range') === range));
-    }
+  }
+
+  function renderMetrics(t) {
+    $('#usageDate').textContent = t?.date || localDay(new Date());
+    $('#usageMetrics').innerHTML = `
+      <div><span>Token</span><b>${t ? esc(fmtTokens(t.totalTokens || 0)) : '—'}</b></div>
+      <div><span>模型调用</span><b>${t ? esc((t.calls || 0).toLocaleString()) : '—'}<small> 次</small></b></div>
+      <div><span>预估费用 · USD</span><b>${!t ? '—' : t.unpriced && !t.cost ? '价格未提供' : fmtCost(t.cost)}</b>${t?.cost && t.unpriced ? '<small>部分未定价</small>' : ''}</div>`;
+  }
+
+  function requestSummary() {
+    // A fast close/reopen should share the in-flight disk scan.
+    pendingSummary ||= api.usageSummary(36500).catch(() => null).finally(() => { pendingSummary = null; });
+    return pendingSummary;
   }
 
   async function readSummary(seq) {
     const loading = $('#usageLoading');
-    $('#usageLocal').hidden = !summary;
-    loading.hidden = !!summary;
-    loading.textContent = '正在统计本机会话…';
-    const result = await api.usageSummary(36500).catch(() => null);
+    if (!summary) {
+      renderMetrics(null);
+      matches = [];
+      rendered = 0;
+      $('#usageCount').textContent = '';
+      $('#usageTotal').textContent = '';
+      $('#usageSessionRows').replaceChildren();
+      $('#usageSessionRows').hidden = true;
+      loading.hidden = false;
+      loading.textContent = '正在统计本机会话…';
+    }
+    let result = await requestSummary();
     if (seq !== usageDetailRequest) return;
-    if (!result?.ok) {
+    // A scan started just before midnight can finish after the date changes.
+    if (result?.ok && result.data.today.date !== localDay(new Date())) {
+      result = await requestSummary();
+      if (seq !== usageDetailRequest) return;
+    }
+    if (!result?.ok || result.data.today.date !== localDay(new Date())) {
       if (summary) toast('统计刷新失败，已保留上次结果', 'err');
       else loading.textContent = '本机用量统计失败，请点击刷新重试';
       return;
     }
+    const previous = summary;
+    if (previous && JSON.stringify(previous.sessionDetails) === JSON.stringify(result.data.sessionDetails) &&
+        previous.today.date === result.data.today.date) return;
     summary = result.data;
-    const t = summary.today || {};
-    $('#usageDate').textContent = t.date || '';
-    $('#usageMetrics').innerHTML = `
-      <div><span>Token</span><b>${esc(fmtTokens(t.totalTokens || 0))}</b></div>
-      <div><span>模型调用</span><b>${esc((t.calls || 0).toLocaleString())}<small> 次</small></b></div>
-      <div><span>预估费用 · USD</span><b>${t.unpriced && !t.cost ? '价格未提供' : fmtCost(t.cost)}</b>${t.cost && t.unpriced ? '<small>部分未定价</small>' : ''}</div>`;
+    renderMetrics(summary.today);
     loading.hidden = true;
-    $('#usageLocal').hidden = false;
-    renderSessions();
+    $('#usageSessionRows').hidden = false;
+    renderSessions(!!previous);
   }
 
   async function refreshUsageDetails(force = true) {
@@ -129,16 +177,24 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
   function openUsageDetails() {
     if (!accounts) {
       accounts = createUsageAccounts({ $, S, api, esc, toast, switchAccount, manageAccounts, loadQuota });
-      $('#usageSearch').addEventListener('input', renderSessions);
-      for (const button of document.querySelectorAll('[data-usage-range]')) {
+      $('#usageSearch').addEventListener('input', () => renderSessions());
+      const list = $('#usageSessionRows');
+      list.addEventListener('scroll', () => {
+        if (rendered < matches.length && list.scrollHeight - list.scrollTop - list.clientHeight < 400) appendSessions();
+      }, { passive: true });
+      for (const button of $('#usageDetailModal').querySelectorAll('[data-usage-range]')) {
         button.addEventListener('click', () => {
           range = button.getAttribute('data-usage-range');
           renderSessions();
         });
       }
     }
+    // Only reuse today's machine-wide snapshot. The active account and its
+    // quota are revalidated independently every time the dialog opens.
+    if (summary?.today.date !== localDay(new Date())) summary = null;
     range = 'all';
     $('#usageSearch').value = '';
+    renderSessions();
     openModal('usageDetailModal');
     return refreshUsageDetails(false);
   }
@@ -146,7 +202,6 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
   function closeUsageDetails() {
     usageDetailRequest++;
     accounts?.close();
-    summary = null;
   }
 
   function renderUsage(d) {
@@ -161,7 +216,7 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
     const today = new Date(Date.now());
     for (let i = range - 1; i >= 0; i--) {
       const dt = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      const key = localDay(dt);
       days.push({ key, label: `${dt.getMonth() + 1}/${dt.getDate()}`, ...(dayMap.get(key) || { calls: 0, tokens: 0, cost: 0, totalTokens: 0 }) });
     }
     const maxDay = Math.max(...days.map((x) => x.totalTokens || 0), 1);

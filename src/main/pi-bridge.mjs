@@ -46,6 +46,7 @@ import { quotaKindFor, fetchProviderQuota } from "./quota-providers.mjs";
 import { indirectKey, platformQuotaKind, quotaRoute, stepPlanQuota } from './quota-platforms.mjs';
 import { createFileSnapshotHooks } from "./file-snapshot.mjs";
 import { SubagentCoordinator, delegationPolicy } from './subagents.mjs';
+import { subagentRole } from '../shared/subagent-roles.mjs';
 import { predictNextPrompt } from './next-prompt.mjs';
 import { nextPromptUsages, recordNextPromptUsage } from './next-prompt-usage.mjs';
 import { subagentUsageMessages } from '../shared/subagent-usage.mjs';
@@ -1871,7 +1872,7 @@ async _doStart() {
     // turn, preserving the previous run and its usage for history.
     const { title, instruction, files } = job;
     const prompt = '请调用 delegate_tasks 单独重试下列子任务，重新选择可用模型，检查工作区已有改动后继续，完成后验收。\n' +
-      JSON.stringify({ title, instruction, files });
+      JSON.stringify({ title, role: subagentRole(job), instruction, files });
     if (session.isStreaming || session.isCompacting) await this.followUp(prompt, undefined, request.sessionId);
     else await this.prompt(prompt, {}, request.sessionId);
   }

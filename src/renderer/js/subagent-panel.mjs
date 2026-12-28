@@ -1,9 +1,32 @@
-import { toolIcon, turnChevron } from './tool-icons.mjs';
+import { turnChevron } from './tool-icons.mjs';
 import { redactDiagnostics } from '../../shared/environment-diagnostics.mjs';
+import { subagentRole, subagentRoles } from '../../shared/subagent-roles.mjs';
 
 const states = { waiting:'等待中', running:'进行中', completed:'已完成', cancelled:'已停止', failed:'失败' };
 const active = status => status === 'running' || status === 'waiting';
 const list = value => Array.isArray(value) ? value.filter(item => item && typeof item === 'object') : [];
+
+// Fixed local geometry and labels only. Neither the model's arguments nor
+// historic tool results are trusted as icon markup or style values.
+const shapes = {
+  research: 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
+  plan: 'M3 5h6v5H3z M15 14h6v5h-6z M6 10v5q0 2 2 2h7 M13 7h8 M17 3l4 4-4 4',
+  design: 'M3 3l13 4 3 9-3 3-9-3z M3 3l7 7 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm1 8 5-5 2 2-5 5z',
+  implement: 'm7 6-5 6 5 6 M17 6l5 6-5 6 M14 3l-4 18',
+  debug: 'M6 11a6 6 0 0 1 12 0v4a6 6 0 0 1-12 0z M6 11h12 M12 11v10 M7 3l2 3 M17 3l-2 3 M3 8l3 2 M3 14h3 M3 20l4-2 M21 8l-3 2 M21 14h-3 M21 20l-4-2',
+  test: 'M8 3h8 M10 3v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3 M7 15h10',
+  review: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5z m-4 10 3 3 5-6',
+  docs: 'M5 3h9l5 5v13H5z M14 3v5h5 M9 12h6 M9 16h5',
+  general: 'M8 3h8v6H8z M12 9v4 M5 16v-3h14v3 M2 16h6v5H2z M16 16h6v5h-6z',
+};
+function roleBadge(role, count = 1) {
+  const badge = document.createElement('span');
+  badge.className = 'subagent-role';
+  badge.dataset.role = role;
+  badge.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${shapes[role]}"/></svg>`;
+  badge.append(subagentRoles[role] + (count > 1 ? ' ×' + count : ''));
+  return badge;
+}
 
 // Render only display fields, as text. Never render raw SDK content, reasoning
 // blocks, command output, or markup supplied by a delegated model.
@@ -33,7 +56,7 @@ function createJob({ control, elapsed, toolLabel, renderCost }) {
   row.className = 'subagent-job';
   row.innerHTML = `
     <div class="subagent-head">
-      <strong class="subagent-title"></strong>
+      <div class="subagent-heading"><strong class="subagent-title"></strong></div>
       <span class="subagent-status"></span><span class="subagent-time"></span>
       <div class="subagent-actions">
         <button type="button" class="subagent-instruct" aria-expanded="false">追加指令</button>
@@ -117,11 +140,16 @@ function createJob({ control, elapsed, toolLabel, renderCost }) {
 
   // Keep the form, selection, scroll and any pending instruction intact when
   // the next batch of tool progress arrives.
-  function update(next, index) {
+  function update(next, index, role) {
     if (job && (job.status !== next.status || job.attempt !== next.attempt)) feedback.textContent = '';
     job = next;
     row.dataset.jobId = job.id || '';
     row.dataset.status = job.status;
+    const badge = get('role');
+    if (badge?.getAttribute('data-role') !== role) {
+      badge?.remove();
+      get('heading').prepend(roleBadge(role));
+    }
     const title = plain(job.title) || '任务 ' + (index + 1);
     write(get('title'), title);
     write(get('status'), states[job.status]);
@@ -168,11 +196,16 @@ export function mountSubagentPanel({ toolCallId, tasks, startedAt, formatDuratio
   card.dataset.tool = 'delegate_tasks';
   card.dataset.toolCallId = toolCallId;
   card.innerHTML = `
-    <summary class="subagent-summary">${toolIcon('task')}<span class="subagent-label"></span>
-      <span class="subagent-progress"></span><span class="subagent-elapsed"></span>${turnChevron}</summary>
+    <summary class="subagent-summary">
+      <span class="subagent-caption"><span class="subagent-roles"></span><span class="subagent-label"></span>
+        <span class="subagent-subject"></span></span>
+      <span class="subagent-meta"><span class="subagent-progress"></span><span class="subagent-elapsed"></span>${turnChevron}</span>
+    </summary>
     <div class="subagent-body"><div class="subagent-notice"></div></div>`;
   const body = card.querySelector('.subagent-body'), notice = card.querySelector('.subagent-notice');
   const progress = card.querySelector('.subagent-progress');
+  const badges = card.querySelector('.subagent-roles'), subject = card.querySelector('.subagent-subject');
+  let roleSummary = '';
   const cards = new Map();
   let jobs = list(tasks).map(task => ({ ...task, id:'', status:'waiting' }));
   let endedAt, finished = false;
@@ -188,26 +221,43 @@ export function mountSubagentPanel({ toolCallId, tasks, startedAt, formatDuratio
     if (card.open) for (const job of cards.values()) job.tick(now);
   }
   function render() {
-    const counts = new Map();
+    const counts = new Map(), roles = new Map();
     const remaining = new Set(cards.keys());
     for (const [index, job] of jobs.entries()) {
       const key = job.id || index;
       remaining.delete(key);
       if (!cards.has(key)) cards.set(key, createJob({ control, elapsed, toolLabel, renderCost }));
       const entry = cards.get(key);
-      entry.update(job, index);
+      const role = subagentRole(job);
+      entry.update(job, index, role);
       if (body.children[index] !== entry.row) body.insertBefore(entry.row, body.children[index] || notice);
       counts.set(job.status, (counts.get(job.status) || 0) + 1);
+      roles.set(role, (roles.get(role) || 0) + 1);
     }
     for (const key of remaining) { cards.get(key).row.remove(); cards.delete(key); }
-    write(card.querySelector('.subagent-label'), '子 Agent · ' + jobs.length + ' 项任务');
+    const description = [...roles].map(([role, n]) => subagentRoles[role] + ' ' + n + ' 项').join('、');
+    if (description !== roleSummary) {
+      roleSummary = description;
+      badges.setAttribute('title', description);
+      badges.replaceChildren(...[...roles].slice(0, 3).map(([role, n]) => roleBadge(role, n)));
+      if (roles.size > 3) {
+        const more = document.createElement('span');
+        more.className = 'subagent-more';
+        more.textContent = '+' + (roles.size - 3);
+        more.setAttribute('aria-label', '另有 ' + (roles.size - 3) + ' 种分工，展开查看');
+        badges.append(more);
+      }
+    }
+    write(card.querySelector('.subagent-label'), jobs.length > 1 ? '子 Agent · ' + jobs.length + ' 项任务' : '子 Agent');
+    write(subject, jobs.length === 1 ? plain(jobs[0].title) : '');
+    subject.setAttribute('title', subject.textContent);
     progress.replaceChildren();
     for (const status of ['failed','cancelled','running','waiting','completed']) {
       if (!counts.has(status)) continue;
       if (progress.childNodes.length) progress.append(' · ');
       const count = document.createElement('span');
       count.dataset.status = status;
-      count.textContent = states[status] + ' ' + counts.get(status);
+      count.textContent = states[status] + (jobs.length > 1 ? ' ' + counts.get(status) : '');
       progress.append(count);
     }
     if (!progress.childNodes.length) progress.textContent = finished ? '未执行' : '准备中';

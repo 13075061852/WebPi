@@ -10,6 +10,9 @@ export async function usageSummary(root, days, modelRuntime, reader) {
     const byModel = new Map();   // provider/model -> 聚合
     const byDay = new Map();     // YYYY-MM-DD -> 聚合
     const byProject = new Map(); // cwd -> 聚合
+    // Resolve each subscription model once per scan. Rates may change between
+    // refreshes and the price tier still depends on each individual call.
+    const catalog = new Map();
     let sessions = 0;
     const emptyAgg = () => ({ calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0, unpriced: 0 });
     const add = (map, key, u, amount) => {
@@ -44,11 +47,14 @@ export async function usageSummary(root, days, modelRuntime, reader) {
           const ts = new Date(m.timestamp ?? "").getTime();
           if (!Number.isFinite(ts) || ts < since) continue;
           if (!counted) { sessions++; counted = true; }
-          const amount = isSubscriptionProvider(m.provider)
-            ? estimateSubscriptionCost(modelRuntime?.getModel(m.provider, m.model), m.usage)
-            : (m.usage.cost?.total || 0);
+          const key = `${m.provider || "?"}/${m.model || "?"}`;
+          let amount = m.usage.cost?.total || 0;
+          if (isSubscriptionProvider(m.provider)) {
+            if (!catalog.has(key)) catalog.set(key, modelRuntime?.getModel(m.provider, m.model));
+            amount = estimateSubscriptionCost(catalog.get(key), m.usage);
+          }
           const date = localDate(ts);
-          add(byModel, `${m.provider || "?"}/${m.model || "?"}`, m.usage, amount);
+          add(byModel, key, m.usage, amount);
           add(byDay, date, m.usage, amount);
           add(usageBySession, "total", m.usage, amount);
           if (date === todayKey) add(usageBySession, "today", m.usage, amount);

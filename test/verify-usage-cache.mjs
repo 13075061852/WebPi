@@ -84,6 +84,38 @@ try {
   assert.equal((await delegated(1)).totals.totalTokens, 3900, 'Use each call date even if the tool finished later');
   assert.deepEqual(await usageSummary(root,30,prices,small),full);
   assert.equal(small.cache.size, 0, 'The row limit includes every child call');
+  // Exercise the Pi fast path, a split UTF-8 title, CRLF and an unterminated
+  // final record. Ordinary tools must not contribute nested usage counters.
+  const chunk = 512 * 1024;
+  const prefix = '{"type":"session_info","pad":"';
+  const suffix = '","name":"';
+  const title = prefix + 'x'.repeat(chunk - 1 - prefix.length - suffix.length) + suffix + '跨块会话"}';
+  const tool = toolName => JSON.stringify({ type:'message', id:'abc', parentId:null, timestamp:now,
+    message:{ role:'toolResult', toolCallId:'call', toolName, content:'x'.repeat(chunk * 2),
+      details:{subagents:[{...failed, id:toolName}]} } });
+  fs.writeFileSync(second, [title, tool('read'), tool('delegate_tasks'), entry(), entry()].join('\r\n'));
+  let lookups = 0;
+  const catalog = { getModel: () => { lookups++; return runtime.getModel(); } };
+  const large = await usageSummary(root, 30, catalog, reader);
+  assert.equal(large.sessionDetails[0].name, '跨块会话');
+  assert.equal(large.totals.calls, 3);
+  assert.equal(large.totals.output, 267);
+  assert.equal(lookups, 1, 'Look up one model once per scan, not once per call');
+  assert.deepEqual(await usageSummary(root, 30, catalog, reader), large);
+  assert.equal(lookups, 2, 'Refresh prices even when all files hit the cache');
+
+  // Crossing either budget must not turn a sequential rescan into all misses.
+  fs.writeFileSync(file, entry());
+  fs.writeFileSync(second, entry());
+  fs.writeFileSync(path.join(root, 'three.jsonl'), entry());
+  for (const budget of [{ maxFiles:2 }, { maxRows:2 }]) {
+    const bounded = new UsageSessionReader(budget);
+    const initial = await usageSummary(root, 30, runtime, bounded);
+    assert.equal(initial.sessions, 3);
+    assert.deepEqual(await usageSummary(root, 30, runtime, bounded), initial);
+    assert.equal(bounded.reads, 4, 'Only the uncached file should be reopened');
+    assert.equal(bounded.rows, 2);
+  }
   console.log('PASS usage cache hits, current pricing/date window, append/new/delete/replace invalidation and bounded memory');
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 

@@ -55,8 +55,8 @@ function install(runtime, createAssistantMessageEventStream) {
   const text = value => ({type:'text',text:value});
   const task = (title,model,files=[]) => ({title,instruction:title,model:'fixture/'+model,files});
   const tasks = [
-    task('编写验收清单','writer',['review.txt']), task('检查旧版页面','watch'),
-    task('复核兼容性','review'), task('核对清单内容','verify',['review.txt']),
+    {...task('编写验收清单','writer',['review.txt']),role:'docs'}, task('检查旧版页面','watch'),
+    task('复核兼容性','review'), {...task('核对清单内容','verify',['review.txt']),role:'test'},
   ];
   let stage = 0, stopped = false, retried = false;
   const gate = Promise.withResolvers();
@@ -151,6 +151,10 @@ const finalView = async () => {
   await statuses('completed,cancelled,completed,completed');
   const view = await snapshot();
   const jobs = view.messages.find(m => m.toolName === 'delegate_tasks')?.subagents;
+  const roles = ['docs','review','review','test'];
+  assert.deepEqual(jobs.map(j => j.role), roles);
+  assert.deepEqual(await ui(() => [...document.querySelectorAll('.subagent-job .subagent-role')].map(el => el.dataset.role)), roles);
+  assert.ok(await ui(() => document.querySelector('.subagent-summary [data-role="review"]')?.textContent.includes('×2')));
   assert.deepEqual(jobs.map(j => [j.modelId,j.status,j.attempt,j.usageCalls.length]),[
     ['writer','completed',1,3],['watch','cancelled',1,0],['review','completed',2,1],['verify','completed',1,2],
   ]);
