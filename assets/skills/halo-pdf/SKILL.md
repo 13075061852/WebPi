@@ -1,26 +1,20 @@
 ---
 name: halo-pdf
-description: 创建、阅读、合并、拆分和检查 PDF，支持中文图文排版、逐页渲染、文字提取、表单与页面叠加。已有 DOCX、XLSX 或 PPTX 需原样转 PDF 时优先用原生转换。
+description: 制作、阅读、合并、拆分与检查 PDF，含中文排版、页面渲染、文字提取、表单和 Office 转 PDF。
 ---
 
 # PDF 文档
 
-按[共享工作流](../office-workflow.md)调用 `office_document`。新建或美化时参考[文档视觉设计标准](../document-design.md)。用户同时需要可编辑源文件时，按相应原生格式制作并保留源文件。
+使用 `office_document`。只查页数用 `inspect`。看第 N 页直接用 `render_pdf`，设 `startPage: N, maxPages: 1`，结果含总页数，用 `read` 看图。提取文字加 `verbose: true`（每页最多 12,000 字符）。空文本可能是扫描件，批量识别另需 OCR。加密文件先取得授权的可读副本。
 
-## 创建或转换
+## 创建与转换
 
-- 图文报告和手册优先用 `render_html_pdf`。编写自包含 HTML，使用本地或内嵌资源。纸张与边距可用 `@page { size: A4; margin: 20mm; }`。长表用 `thead` 重复表头，标题用 `break-after: avoid`，能放进一页的内容块可用 `break-inside: avoid`。
-- 票据和固定坐标的表单可用 `office.PDFKit`，参考 `status` 示例目录中的 `pdf.cjs`。坐标单位为 pt，A4 约 595 × 842 pt。中文需嵌入含相应字形的字体，检查 `office.font` 是否可用。处理文档和输出流的错误，`doc.end()` 后等待写入流 `finish` 再返回文件。
-- 要保留已有 Office 文件的分页时用 `convert_pdf`。如只能独立排版生成 PDF，明确说明差异。
+- 已有 DOCX、XLSX、PPTX 需保留分页时直接用 `convert_pdf`。需要可编辑源文件时保留原生格式。若另行排版须说明差异。
+- 图文报告优先 `render_html_pdf`。用自包含 HTML 和本地或内嵌资源，示例 `@page { size: A4; margin: 20mm; }`。长表用 `thead`，标题设 `break-after: avoid`，单页放得下的块可设 `break-inside: avoid`。
+- 票据或固定坐标表单可用 `office.PDFKit`，单位 pt，A4 约 595 × 842 pt。确认 `office.font` 可用并嵌入覆盖中文的字体。处理文档和输出流错误，`doc.end()` 后等待写入流 `finish`。
 
-## 阅读与修改
+## 修改
 
-`inspect` 提供总页数。调用 `render_pdf` 提取文字时加 `verbose: true`。空文本可能来自扫描件，先用 `read` 查看图像，批量文字识别另需 OCR。若文件受密码保护，先取得授权的可读副本。
+用 `await office.PDFLib.PDFDocument.load(bytes)` 读入，`await target.copyPages(source, indices)` 复制页面，按所需顺序 `addPage`。库页索引从 0 开始，用户页码从 1 开始。先确认签名与交互字段的保留要求，白色遮盖层可能留下可提取原文，不用于安全脱敏。
 
-用 `await office.PDFLib.PDFDocument.load(bytes)` 读取文件。合并或抽页时用 `await target.copyPages(source, indices)`，按所需顺序 `addPage`。库的页索引从 0 开始，用户页码与 `render_pdf` 的 `startPage` 从 1 开始。保存前核对页数和旋转方向。
-
-可按需删除页面、旋转、叠加内容或填写表单。修改签名文件或交互表单前检查签名与字段保留要求。白色遮盖层仍可能留下可提取的原文，不用于安全脱敏。
-
-另存后比对页序、尺寸与方向。查看成品渲染图，检查中文缺字、图片、分页和裁切。
-
-[PDFKit 参考](https://pdfkit.org/docs/getting_started.html) · [pdf-lib 参考](https://pdf-lib.js.org/)
+按[工作流](../office-workflow.md)另存并验收，核对页数、顺序、尺寸、方向和渲染图中的图片、文字及裁切。

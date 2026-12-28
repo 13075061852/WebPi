@@ -133,14 +133,95 @@ export function queuedTextEditor(session, message, text) {
   };
 }
 
-function takeQueuedMessage(session, kind, index, expected) {
+function checkedQueue(session, kind, index) {
   if (kind !== 'steering' && kind !== 'followUp') throw new Error('无效的队列类型');
   const pending = kind === 'steering' ? session.getSteeringMessages() : session.getFollowUpMessages();
-  if (!Number.isInteger(index) || index < 0 || index >= pending.length || JSON.stringify(pending) !== JSON.stringify(expected)) {
+  if (!Number.isSafeInteger(index) || index < 0 || index >= pending.length) {
     throw new Error('队列已变化，请重新确认');
   }
   const messages = peekQueue(session, kind);
   if (messages.length !== pending.length) throw new Error('消息正在执行，请稍后重试');
+  return { pending, messages };
+}
+
+export function reorderQueuedMessage(session, { kind, index, toIndex, queue }, attachments) {
+  const { pending, messages } = checkedQueue(session, kind, index);
+  if (!Number.isSafeInteger(toIndex) || toIndex < 0 || toIndex >= pending.length ||
+      !Array.isArray(queue) || queue.length !== pending.length || pending.some((text, i) => {
+        const message = messages[i], first = message?.content?.[0];
+        return text !== queue[i] || message?.role !== 'user' || first?.type !== 'text' || first.text !== text;
+      })) throw new Error('队列已变化，请重新确认');
+  if (index === toIndex) return;
+
+  // Pi's PendingMessageQueue drains its messages array. Check this private
+  // layout before writing and swap whole arrays without clearing or submitting
+  // anything. The original objects carry Pi's image and voice associations.
+  const steering = kind === 'steering';
+  const slots = [
+    { owner: steering ? session.agent.steeringQueue : session.agent.followUpQueue, key: 'messages' },
+    { owner: session, key: steering ? '_steeringMessages' : '_followUpMessages' },
+    { owner: attachments, key: kind },
+  ].map(({ owner, key }) => {
+    const slot = Object.getOwnPropertyDescriptor(owner, key);
+    if (!slot?.writable || !Array.isArray(slot.value) || slot.value.length !== pending.length) {
+      throw new Error('当前核心不支持调整等待消息');
+    }
+    const next = [...slot.value];
+    next.splice(toIndex, 0, next.splice(index, 1)[0]);
+    return { owner, key, previous: slot.value, next };
+  });
+  if (slots[1].previous !== pending || messages.some((message, i) => message !== slots[0].previous[i])) {
+    throw new Error('当前核心不支持调整等待消息');
+  }
+  try {
+    for (const { owner, key, next } of slots) owner[key] = next;
+    session._emitQueueUpdate();
+  } catch (error) {
+    for (const { owner, key, previous } of slots) owner[key] = previous;
+    throw error;
+  }
+}
+
+// Queue updates rebuild the visible rows. Only reuse previews for the same
+// image object, after validating its current session and position.
+const thumbnails = new WeakMap();
+export function queuedImage(session, { kind, index, imageIndex, thumbnail = false }, nativeImage) {
+  const { pending, messages } = checkedQueue(session, kind, index);
+  const message = messages[index];
+  const parts = message?.content;
+  if (message?.role !== 'user' || !Array.isArray(parts) || parts[0]?.type !== 'text' || parts[0].text !== pending[index]) {
+    throw new Error('队列已变化，请重新确认');
+  }
+  const image = Number.isSafeInteger(imageIndex) && imageIndex >= 0 && parts.filter(part => part?.type === 'image')[imageIndex];
+  if (!image || typeof image.data !== 'string' || !image.data ||
+      typeof image.mimeType !== 'string' || !/^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(image.mimeType)) {
+    throw new Error('图片已不可用，请重新打开预览');
+  }
+  if (!thumbnail) return `data:${image.mimeType};base64,${image.data}`;
+  const cached = thumbnails.get(image);
+  if (cached) return cached;
+  // Re-encode even a small source. Never fall back to the original bytes on decode or resize failure.
+  try {
+    const source = nativeImage.createFromBuffer(Buffer.from(image.data, 'base64'));
+    if (source.isEmpty()) return '';
+    const { width, height } = source.getSize();
+    const scale = Math.min(1, 96 / Math.max(width, height));
+    const thumb = scale === 1 ? source : source.resize({
+      width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)),
+    });
+    const size = thumb.getSize();
+    if (thumb.isEmpty() || Math.max(size.width, size.height) > 96) return '';
+    const png = thumb.toPNG();
+    if (!png.length || png.length > 65536) return '';
+    const url = 'data:image/png;base64,' + png.toString('base64');
+    thumbnails.set(image, url);
+    return url;
+  } catch { return ''; }
+}
+
+function takeQueuedMessage(session, kind, index, expected) {
+  const { pending, messages } = checkedQueue(session, kind, index);
+  if (JSON.stringify(pending) !== JSON.stringify(expected)) throw new Error('队列已变化，请重新确认');
   replaceQueue(session.agent, kind, messages.filter((_, i) => i !== index));
   (kind === 'steering' ? session._steeringMessages : session._followUpMessages).splice(index, 1);
   return messages[index];

@@ -1,0 +1,164 @@
+/* The selected login and its quota are separate from machine-wide accounting. */
+#usageDetailModal {
+  --usage-accent: #78cbbb;
+  --usage-pad: 22px;
+  --usage-columns: minmax(0, 1fr) 90px 110px 14px;
+  background: rgba(0,0,0,.44);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="light"] #usageDetailModal { --usage-accent: #227b70; background: rgba(20,28,40,.26); }
+#usageDetailModal .usage-detail-panel {
+  width: min(750px, 95vw); height: min(800px, 88vh); max-height: calc(100vh - 24px);
+}
+#usageDetailModal .modal-head { padding: 12px 16px 12px var(--usage-pad); gap: 10px; }
+#usageDetailModal h3 { font-size: 15px; }
+#usageDetailModal button:active { transform: none; }
+#usageDetailModal :is(button, summary):focus-visible { outline: 2px solid var(--usage-accent); outline-offset: -2px; }
+#refreshUsageDetail, #usageManageAccounts, .usage-summary-heading button {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--txt-dim);
+  padding: 5px 7px; border-radius: 6px; white-space: nowrap;
+}
+#usageDetailModal :is(#refreshUsageDetail, #usageManageAccounts, .usage-summary-heading button):hover {
+  color: var(--txt); background: rgba(var(--ink-rgb), .06);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #refreshUsageDetail[aria-busy=true] svg { animation: spin .9s linear infinite; }
+}
+#usageDetailBody {
+  flex: 1; min-height: 0; padding: 16px var(--usage-pad) 0; display: flex; flex-direction: column;
+  gap: 18px; overflow-y: auto; font-size: 13px;
+}
+#usageAccount {
+  position: relative; flex: none; border: 1px solid var(--hair); border-radius: 12px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--usage-accent) 7%, var(--bg0)), var(--bg0));
+}
+#usageAccountToggle {
+  display: flex; width: 100%; align-items: center; gap: 11px; text-align: left;
+  padding: 13px 16px; border-radius: 11px; font-size: 13px;
+}
+#usageAccountToggle:disabled { cursor: progress; }
+#usageProviderIcon {
+  display: grid; place-items: center; border: 1px solid var(--hair); border-radius: 10px;
+  background: var(--panel); width: 38px; height: 38px; flex: none;
+}
+#usageProviderIcon .model-icon { width: 22px; height: 22px; }
+.usage-identity { flex: 1; min-width: 0; }
+.usage-identity > span:first-child { display: flex; align-items: center; gap: 8px; }
+#usageAccountName, #usageProviderName, .usage-option-name b, .usage-option-name small {
+  display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+#usageAccountName { font-size: 14px; font-weight: 600; }
+#usagePlan { flex: none; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--usage-accent); padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, currentColor 12%, transparent); }
+#usageProviderName, .usage-option-name small { font-size: 12px; color: var(--txt-dim); margin-top: 3px; }
+#usageReset { font-size: 12px; color: var(--txt-dim); white-space: nowrap; }
+.usage-switch {
+  display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--hair-2); background: var(--panel);
+  padding: 6px 10px; border-radius: 8px; font-size: 12px; white-space: nowrap;
+}
+#usageAccountToggle:is(:hover, [aria-expanded=true]) .usage-switch { background: var(--panel-2); border-color: var(--txt-faint); }
+#usageAccountToggle[aria-expanded=true] .chev { transform: rotate(180deg); }
+#usageAccountMenu {
+  position: absolute; top: 61px; right: 12px; width: min(440px, calc(100% - 24px)); z-index: 3;
+  border-radius: 12px; border: 1px solid var(--hair-2); background: var(--panel); box-shadow: var(--shadow-lg);
+  padding: 6px; display: flex; flex-direction: column; max-height: min(400px, calc(85vh - 130px));
+}
+.usage-menu-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 2px 6px 10px; }
+#usageAccountList { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+#usageAccountList button {
+  width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px;
+  border-radius: 8px; font-size: 13px; text-align: left;
+}
+#usageAccountList button:enabled:hover { background: rgba(var(--ink-rgb), .05); }
+#usageAccountList button:disabled { cursor: default; color: var(--txt-faint); }
+#usageAccountList button[aria-current=true] { color: var(--txt); background: color-mix(in srgb, var(--usage-accent) 10%, transparent); }
+.usage-option-name { min-width: 0; flex: 1; }
+.usage-option-name b { font-weight: 550; }
+.usage-option-quota { max-width: 46%; color: var(--txt-dim); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.usage-option-action { min-width: 40px; font-size: 12px; text-align: right; }
+[aria-current=true] .usage-option-action { color: var(--usage-accent); }
+#usageAccountMenu p { margin: 6px 0 0; padding: 10px 10px 5px; border-top: 1px solid var(--hair); color: var(--txt-dim); font-size: 12px; }
+#usageAllowance:not(:empty) { margin: 0 16px; border-top: 1px solid var(--hair); padding: 11px 0; }
+.usage-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(135px, 100%),1fr)); gap: 12px 24px; }
+.usage-window > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; }
+.usage-window b { font-size: 14px; }
+.usage-track { margin: 6px 0 4px; height: 5px; border-radius: 6px; background: rgba(var(--ink-rgb), .09); }
+.usage-track i { display: block; height: 100%; background: var(--usage-accent); border-radius: inherit; }
+.usage-window.low .usage-track i { background: var(--warn); }
+.usage-window small { color: var(--txt-dim); font-size: 11.5px; }
+.usage-summary-heading, .ultra-usage { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--txt-dim); font-size: 12px; }
+.usage-windows + :is(.usage-summary-heading, .ultra-usage) { margin-top: 8px; }
+.usage-summary-heading button { color: var(--usage-accent); padding: 2px; }
+.ultra-usage { line-height: 1.55; max-height: 4.65em; overflow: auto; overflow-wrap: anywhere; align-items: flex-start; }
+#usageLocal { flex: 1; min-height: 290px; display: flex; flex-direction: column; }
+#usageLocal > :not(#usageSessionRows) { flex: none; }
+.usage-today, .usage-list-tools, .usage-foot { display: flex; align-items: center; gap: 10px; }
+.usage-today :is(span, time), #usageCount { font-size: 12px; color: var(--txt-dim); font-weight: 400; }
+.usage-today time { margin-left: auto; }
+#usageMetrics {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 10px 0 18px;
+  background: rgba(var(--ink-rgb), .035); border: 1px solid var(--hair); padding: 13px 0; border-radius: 10px;
+}
+#usageMetrics > div { padding: 0 16px; }
+#usageMetrics > div + div { border-left: 1px solid var(--hair-2); }
+#usageMetrics span, #usageMetrics small { color: var(--txt-dim); font-weight: 400; font-size: 12px; }
+#usageMetrics span { display: block; margin-bottom: 4px; }
+#usageMetrics b { font-size: 20px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+#usageMetrics > div > small { display: inline-block; margin-left: 6px; }
+.usage-list-tools { margin-bottom: 8px; }
+.usage-list-tools h4 { font-size: 13px; white-space: nowrap; }
+#usageCount { margin-left: 3px; }
+.usage-ranges { display: flex; gap: 2px; border-radius: 8px; padding: 3px; background: rgba(var(--ink-rgb),.06); }
+.usage-ranges button { border-radius: 6px; font-size: 12px; padding: 4px 12px; color: var(--txt-dim); white-space: nowrap; }
+.usage-ranges button[aria-pressed=true] { background: var(--panel); color: var(--txt); box-shadow: 0 1px 4px #0001; }
+.usage-search { margin-left: auto; display: flex; align-items: center; gap: 7px; border: 1px solid var(--hair-2); color: var(--txt-faint); padding: 6px 9px; border-radius: 8px; width: 198px; min-width: 0; }
+.usage-search:focus-within { border-color: var(--usage-accent); }
+#usageSearch { flex: 1; width: 0; min-width: 0; color: var(--txt); font: inherit; font-size: 12px; background: none; border: none; outline: none; }
+#usageSearch::placeholder { color: var(--txt-faint); }
+.usage-columns, #usageSessionRows summary {
+  display: grid; align-items: center; grid-template-columns: var(--usage-columns); gap: 12px; text-align: right;
+}
+.usage-columns { color: var(--txt-faint); font-size: 12px; padding: 5px 8px 8px 0; border-bottom: 1px solid var(--hair); }
+.usage-columns span:first-child, .usage-session-title { min-width: 0; text-align: left; }
+#usageSessionRows { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
+#usageSessionRows details { display: block; padding: 0; }
+#usageSessionRows summary { list-style: none; padding: 9px 0; cursor: pointer; border-radius: 6px; }
+#usageSessionRows summary:hover { background: rgba(var(--ink-rgb), .035); }
+#usageSessionRows summary::-webkit-details-marker { display: none; }
+#usageSessionRows summary > span:nth-child(3) { overflow-wrap: anywhere; font-weight: 550; }
+#usageSessionRows .chev { color: var(--txt-faint); }
+#usageSessionRows details[open] .chev { transform: rotate(90deg); }
+#usageSessionRows .usage-session-title :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#usageSessionRows .usage-session-title small { font-size: 11.5px; margin-top: 3px; }
+.usage-breakdown { display: flex; gap: 6px 16px; flex-wrap: wrap; color: var(--txt-dim); background: var(--bg0); padding: 10px 12px; border-radius: 8px; font-size: 12px; margin-bottom: 8px; user-select: text; }
+.usage-breakdown p { width: 100%; line-height: 1.6; overflow-wrap: anywhere; margin: 0; }
+#usageSessionRows .usage-breakdown b { color: var(--txt); display: inline; font-size: inherit; }
+.usage-foot { justify-content: space-between; border-top: 1px solid var(--hair); font-size: 12px; color: var(--txt-dim); padding: 12px 0; }
+#usageTotal { color: var(--txt); font-weight: 550; text-align: right; }
+#usageLoading, .usage-no-results { flex: 1; display: grid; place-items: center; color: var(--txt-dim); }
+.usage-no-results { height: 100%; }
+
+@media (max-height: 700px), (max-width: 600px) {
+  #usageDetailModal { --usage-pad: 14px; --usage-columns: minmax(0, 1fr) 64px 80px 12px; }
+  #usageDetailModal .usage-detail-panel { height: 94vh; }
+  #usageDetailModal .modal-head { padding-block: 7px; }
+  #usageDetailBody { padding-top: 10px; gap: 12px; }
+  #usageAccountToggle { padding: 9px 11px; gap: 8px; }
+  #usageAccountMenu { top: 51px; right: 4px; width: min(440px, calc(100% - 8px)); }
+  #usageAllowance:not(:empty) { margin: 0 11px; padding: 8px 0; }
+  .usage-windows { gap: 6px 14px; }
+  .usage-windows + .usage-summary-heading { margin-top: 4px; }
+  #usageMetrics { margin: 7px 0 10px; padding: 9px 0; }
+  #usageMetrics > div { padding: 0 10px; }
+  #usageMetrics b { font-size: 17px; }
+  .usage-columns, #usageSessionRows summary, .usage-list-tools { gap: 8px; }
+  .usage-ranges button { padding-inline: 8px; }
+  #usageSessionRows summary, .usage-foot { padding-block: 7px; }
+  .usage-foot span { max-width: 53%; }
+}
+@media (max-height: 510px), (max-width: 440px) {
+  #usageLocal { min-height: 330px; }
+  #usageProviderIcon { display: none; }
+  .usage-windows { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .usage-search { width: 110px; }
+  .usage-menu-head { padding-block: 0; }
+}

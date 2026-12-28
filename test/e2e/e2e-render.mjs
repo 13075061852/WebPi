@@ -3,6 +3,7 @@
  * pi event streams through window.__haloDispatch and captures screenshots.
  * Verifies the full renderer pipeline without depending on network/model access.
  */
+import assert from 'node:assert/strict';
 import { spawn } from "node:child_process";
 import { writeFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,9 +118,9 @@ async function evalJS(expression) {
   if (r.result?.exceptionDetails) throw new Error("page exception: " + JSON.stringify(r.result.exceptionDetails).slice(0, 400));
   return r.result?.result?.value;
 }
-async function screenshot(file) {
+async function screenshot(file, directory = fixture) {
   const r = await send("Page.captureScreenshot", { format: "png" });
-  const output = path.join(fixture, path.basename(file));
+  const output = path.join(directory, path.basename(file));
   writeFileSync(output, Buffer.from(r.result.data, "base64"));
   console.log("saved", output);
 }
@@ -215,12 +216,255 @@ for (let i = 0; i < 60; i++) {
   await sleep(250);
 }
 if (!sessionReady) { electron.kill(); throw new Error('Queue removal test requires an initialized session'); }
-const queueSetup = await evalJS(`(async () => {
+const queueStarted = await evalJS(`(async () => {
   window.__steeringRun = window.halo.prompt('测试即时介入');
   for (let i = 0; i < 60 && !document.querySelector('#messages').textContent.includes('正在处理原指令'); i++) {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
-  if (!document.querySelector('#messages').textContent.includes('正在处理原指令')) return false;
+  return document.querySelector('#messages').textContent.includes('正在处理原指令');
+})()`);
+if (!queueStarted) { electron.kill(); throw new Error('Could not start the real queue scenario'); }
+
+// Preview attachments on a real pending SDK message. The file has never been
+// sent, so the pending message alone must confer (and release) read access.
+async function verifyQueuedPreviews() {
+  const file = path.join(fixture, '封面设计清单.txt');
+  const content = '旅行手册 · 封面设计清单\n\n横版封面    1600 × 900\n竖版封面    1080 × 1440\n安全边距    64 px\n\n保留晨光与暮色两套配色，使用相同的主标题和版式。';
+  writeFileSync(file, content);
+  const instruction = '请比较两张封面的构图和色彩，按清单导出横版与竖版，检查小窗口下的标题和图片裁切效果，完成后把两套方案放在一起给我看。';
+  const text = instruction + '\n@"' + file.replaceAll('\\', '/') + '"';
+  const check = async (condition, reason) => {
+    for (let attempt = 0; attempt < 75; attempt++) {
+      if (await evalJS(`(async () => !!(${condition}))()`)) return;
+      await sleep(60);
+    }
+    throw Error('Queue preview: ' + reason);
+  };
+  const click = async selector => {
+    const point = await evalJS(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      const rect = el.getBoundingClientRect(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      return el.contains(document.elementFromPoint(x,y)) && {x,y};
+    })()`);
+    if (!point) throw Error('Queue control obscured: ' + selector);
+    for (const type of ['mousePressed','mouseReleased']) await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
+  };
+  const resize = async (width, height, theme) => {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor:1, mobile:false });
+    await evalJS(`document.documentElement.dataset.theme='${theme}'`);
+    await sleep(450);
+  };
+  mkdirSync('test/results', {recursive:true});
+  const shot = name => screenshot('queue-' + name + '.png', 'test/results');
+  const denied = `(await window.halo.attachmentPreview(${JSON.stringify(file)})).ok === false`;
+  await send('Page.bringToFront');
+  await resize(1150,830,'dark');
+  await check(denied, 'unqueued file is readable');
+  const submitted = await evalJS(`(async () => {
+    const makeImage = (sky, sun, hill, water) => {
+      const canvas = document.createElement('canvas'); canvas.width=640; canvas.height=360;
+      const g = canvas.getContext('2d'), gradient = g.createLinearGradient(0,0,0,300);
+      gradient.addColorStop(0,sky); gradient.addColorStop(1,sun); g.fillStyle=gradient; g.fillRect(0,0,640,360);
+      g.fillStyle=sun; g.beginPath(); g.arc(420,143,66,0,2*Math.PI); g.fill();
+      g.fillStyle=hill; g.fill(new Path2D('M0 212L146 112L298 204L350 161L455 224L565 156L640 187V360H0Z'));
+      g.fillStyle=water; g.fillRect(0,243,640,117);
+      g.fillStyle=sun;
+      for(let i=0;i<12;i++) g.fillRect(382+i*3,248+i*8,80-i*6,2);
+      return {type:'image',mimeType:'image/png',data:canvas.toDataURL().split(',')[1]};
+    };
+    const images = [makeImage('#55adc8','#fff4c3','#315b70','#619ba4'),makeImage('#876297','#ffc170','#523d68','#af646c')];
+    window.__queueSample = {images, names:['湖畔晨光.png','山间暮色.png']};
+    const reply = await window.halo.followUp(${JSON.stringify(text)}, window.__queueSample);
+    input.value='记得保留一份可编辑的源文件。'; input.dispatchEvent(new Event('input',{bubbles:true}));
+    return reply.ok;
+  })()`);
+  if (!submitted) throw Error('Queue preview submission rejected');
+  await check(`queueRow.querySelectorAll('button.queue-image img').length === 2 &&
+    [...queueRow.querySelectorAll('button.queue-image img')].every(img=>img.naturalWidth>0 && img.naturalWidth<=96) &&
+    queueRow.querySelector('button.queue-file .message-file-name')?.textContent === '封面设计清单.txt' &&
+    queueRow.querySelector('button.queue-file .message-file-type')?.textContent === 'TXT · ${Buffer.byteLength(content)} B'`, 'missing real attachment thumbnails or metadata');
+  const snapshot = () => evalJS(`(async () => {
+    const { queued, state } = (await window.halo.snapshotView()).data;
+    return {queued, active:state.isStreaming && btnSend.classList.contains('streaming'), draft:input.value};
+  })()`);
+  const before = await snapshot();
+  if (!before.active || !before.draft || before.queued.followUp.length !== 1 || before.queued.followUp[0] !== text)
+    throw Error('Unexpected queue state before preview');
+  const layout = `[queueRow,...queueRow.querySelectorAll('.queue-chip,.queue-actions,.queue-edit,.queue-promote,.queue-remove,.queue-file,.queue-image')].every(el=>{
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight && el.scrollWidth<=el.clientWidth+1;
+  }) && queueRow.querySelector('.queue-summary').title.includes(${JSON.stringify(instruction)}) &&
+    !queueRow.querySelector('.queue-text').textContent.includes('@"')`;
+  await check(layout,'desktop controls overflow'); await shot('desktop');
+  await resize(520,600,'light');
+  await check(layout,'short-window controls overflow'); await shot('short');
+  const folded = await evalJS("queueRow.querySelector('.queue-text').offsetHeight");
+  await click('#queueRow .queue-summary');
+  await check(`queueRow.querySelector('.queue-summary[aria-expanded=true] .queue-text')?.offsetHeight > ${folded} &&
+    queueRow.querySelector('.queue-text').textContent === ${JSON.stringify(instruction)}`, 'long message cannot expand');
+  await click('#queueRow .queue-summary');
+  await check(`queueRow.querySelector('.queue-text').offsetHeight === ${folded}`, 'long message cannot collapse');
+  await resize(1150,830,'dark');
+  await click('#queueRow button.queue-image');
+  const visibleImage = i => `document.querySelector('dialog.image-viewer[open] .image-counter')?.textContent === '${i+1} / 2' &&
+    document.querySelector('dialog.image-viewer img').naturalWidth === 640 &&
+    document.querySelector('dialog.image-viewer img').src.endsWith(window.__queueSample.images[${i}].data)`;
+  await check(visibleImage(0), 'full-size first image did not open');
+  await sleep(300); await shot('image');
+  for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+  await check(visibleImage(1), 'keyboard image navigation failed');
+  await click('dialog.image-viewer .image-prev');
+  await check(visibleImage(0), 'previous-image navigation failed');
+  await click('dialog.image-viewer header button');
+  await check("!document.querySelector('dialog.image-viewer')", 'viewer did not close');
+  await click('#queueRow button.queue-file');
+  await check(`pvBody.querySelector('.attachment-text')?.textContent === ${JSON.stringify(content)} &&
+    btnOpenFile.hidden && !document.body.classList.contains('preview-collapsed') &&
+    !localStorage.getItem('halo-session-preview-state')?.includes('封面设计清单.txt')`, 'queued read-only file preview failed');
+  await sleep(450); await shot('file');
+  await click('#btnPreviewToggle');
+  await check("document.body.classList.contains('preview-collapsed')", 'could not close file preview');
+  if (JSON.stringify(await snapshot()) !== JSON.stringify(before)) throw Error('Preview changed the draft, queue or running task');
+  await sleep(350);
+
+  // Exercise actual pointer capture, keyboard controls and the SDK queue. The
+  // original attachment message must survive every reorder, including editing below.
+  const queueKey = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown','keyUp']) await send('Input.dispatchKeyEvent',{type,key,code:key,windowsVirtualKeyCode});
+  };
+  const addTasks = async tasks => {
+    for (const task of tasks) assert.ok(await evalJS(`window.halo.followUp(${JSON.stringify(task)}).then(r=>r.ok)`));
+  };
+  const order = async tasks => {
+    const labels = tasks.map(t => t === text ? instruction : t);
+    await check(`JSON.stringify([...queueRow.querySelectorAll('.queue-chip .queue-text')].map(el=>el.textContent)) === JSON.stringify(${JSON.stringify(labels)})`,
+      'visible tasks in the wrong order');
+    const current = await snapshot();
+    assert.deepEqual(current.queued.followUp, tasks);
+    assert.deepEqual(current.queued.followUpAttachments, tasks.map(t => t === text ? ['湖畔晨光.png','山间暮色.png'] : []));
+    assert.deepEqual(current.queued.steering, []);
+    assert.ok(current.active && current.draft === before.draft, 'Reordering interrupted the running task or changed the draft');
+    return current;
+  };
+  const drag = async (from, to, edge = false, selector = '.queue-grip') => {
+    const start = await evalJS(`(() => {
+      const rows = queueRow.querySelectorAll('.queue-chip'), grip = rows[${from}].querySelector(${JSON.stringify(selector)});
+      const r = grip.getBoundingClientRect(), target = rows[${to}].getBoundingClientRect();
+      const x = r.x+r.width/2, y = r.y+r.height/2;
+      return grip.contains(document.elementFromPoint(x,y)) && {x,y, end:${edge}
+        ? queueRow.getBoundingClientRect().bottom - 4
+        : target.y + target.height * ${from < to ? .76 : .24}};
+    })()`);
+    assert.ok(start, 'Queue grip must be visible and reachable');
+    const {x,y,end} = start;
+    await send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+    for (let step=1; step<=6; step++) {
+      await send('Input.dispatchMouseEvent',{type:'mouseMoved',x,y:y+(end-y)*step/6,button:'left',buttons:1});
+      await sleep(20);
+    }
+    return () => send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y:end,button:'left',buttons:0,clickCount:1});
+  };
+  const first = '统一章节标题和页码样式', second = '校对目录并补齐缺少的书签';
+  await addTasks([first,second]);
+  await order([text,first,second]);
+  await check("queueRow.querySelectorAll('.queue-grip').length === 3 && queueRow.querySelectorAll('.queue-image img').length === 2",
+    'missing grips or images before dragging');
+  const release = await drag(0,2);
+  await sleep(150); await shot('dragging');
+  await release();
+  const moved = await order([first,second,text]);
+  await check("queueRow.querySelectorAll('.queue-chip')[2].querySelectorAll('.queue-image img').length === 2 && queueRow.querySelectorAll('.queue-chip')[2].querySelector('.queue-file')",
+    'attachments did not move with their task');
+  await sleep(250); await shot('reordered');
+  const cancel = await drag(2,0);
+  await queueKey('Escape',27);
+  await cancel();
+  await sleep(150);
+  assert.deepEqual(await order([first,second,text]), moved, 'Escape must leave the queue revision unchanged');
+  await evalJS("queueRow.querySelector('.queue-file').closest('.queue-chip').querySelector('.queue-grip').focus()");
+  for (const [key, code, expected] of [['ArrowUp',38,[first,text,second]],['ArrowDown',40,[first,second,text]]]) {
+    await queueKey(key, code);
+    await order(expected);
+    await check("document.activeElement === queueRow.querySelector('.queue-file').closest('.queue-chip').querySelector('.queue-grip')", 'keyboard focus lost on reorder');
+  }
+  await click('#queueRow button.queue-image');
+  await check(visibleImage(0), 'reordered image no longer opens the original');
+  await click('dialog.image-viewer header button');
+  await check("!document.querySelector('dialog.image-viewer')", 'reordered image did not close');
+
+  // Hold the pointer just inside the lower edge, without wheel events. Drop
+  // past rows that were initially outside the queue viewport.
+  const extra = ['更新扉页','校对后记','生成索引','检查插图','导出打印版'];
+  await resize(520,600,'light');
+  await evalJS('queueRow.scrollTop = 0');
+  const dragText = await drag(0,1,false,'.queue-text');
+  await dragText();
+  await order([second,first,text]);
+  await check("queueRow.scrollWidth <= queueRow.clientWidth && queueRow.querySelector('.queue-file').checkVisibility()", 'narrow queue layout overflow');
+  await sleep(200); await shot('reordered-short');
+  const moveBack = await drag(1,0);
+  await moveBack();
+  await order([first,second,text]);
+  const outdated = await drag(0,1);
+  await addTasks(extra.slice(0,1));
+  await check("!queueRow.classList.contains('queue-sorting')", 'new queue did not cancel an outdated drag');
+  await outdated();
+  await order([first,second,text,extra[0]]);
+  await resize(1150,830,'dark');
+  await addTasks(extra.slice(1));
+  await order([first,second,text,...extra]);
+  await evalJS('queueRow.scrollTop = 0');
+  await check('queueRow.scrollTop === 0 && queueRow.scrollHeight > queueRow.clientHeight + 100', 'long queue did not overflow');
+  const dropLast = await drag(0,extra.length + 2,true);
+  await check('queueRow.scrollTop + queueRow.clientHeight >= queueRow.scrollHeight - 2', 'drag did not auto-scroll to the queue end');
+  await sleep(80);
+  await dropLast();
+  await order([second,text,...extra,first]);
+  for (let count=extra.length + 2;count>0;count--) {
+    await evalJS("queueRow.querySelector('.queue-chip:not(:has(.queue-file)) .queue-remove').click()");
+    await check(`queueRow.querySelectorAll('.queue-chip').length === ${count}`, 'failed to withdraw extra task');
+  }
+  await order([text]);
+  assert.ok(await evalJS("!queueRow.querySelector('.queue-grip')"), 'one task has nothing to reorder');
+  console.log('PASS queue drag, Escape cancellation, keyboard movement, original attachment and edge auto-scroll');
+
+  await click('#queueRow .queue-edit');
+  await check(`queueRow.hidden && input.value === ${JSON.stringify(before.draft + '\n' + text)} &&
+    attachRow.querySelectorAll('img').length === 2 &&
+    [...attachRow.querySelectorAll('img')].every((img,i)=>img.src.endsWith(window.__queueSample.images[i].data))`, 'editing lost queue data');
+  await check(denied, 'removed file still has queue access');
+  await check("!pvBody.querySelector('.attachment-text') && !pvName.textContent.includes('封面设计清单.txt')", 'removed attachment preview still visible');
+  await evalJS(`while(attachRow.querySelector('.attach-remove')) attachRow.querySelector('.attach-remove').click();
+    input.value=''; input.dispatchEvent(new Event('input',{bubbles:true}));`);
+  await evalJS(`window.halo.followUp('检查四张图', { images: [...window.__queueSample.images, ...window.__queueSample.images],
+    names:['晨光.png','暮色.png','晨光小图.png','暮色小图.png'] })`);
+  await check("queueRow.querySelector('.queue-more')?.checkVisibility()", 'no overflow disclosure');
+  await click('#queueRow .queue-more');
+  await check("[...queueRow.querySelectorAll('button.queue-image img')].filter(img=>img.checkVisibility() && img.naturalWidth).length === 4",
+    'cannot reveal additional attachments');
+  await click('#queueRow .queue-remove');
+  await check("queueRow.hidden && btnSend.classList.contains('streaming')", 'withdrawal interrupted the original task');
+  await evalJS(`window.halo.followUp('请帮我看看这张图的配色，做成封面是否合适？', {
+    images:[window.__queueSample.images[0]], names:['湖畔晨光.png']
+  })`);
+  await check("queueRow.querySelector('button.queue-image img')?.naturalWidth && queueRow.querySelector('.queue-image-name')?.textContent === '湖畔晨光.png'", 'single image preview missing');
+  await shot('single');
+  await resize(400, 560, 'light');
+  await shot('single-narrow');
+  await check("queueRow.scrollWidth <= queueRow.clientWidth && queueRow.querySelector('button.queue-remove').getBoundingClientRect().right <= innerWidth", 'single image overflow');
+  await click('.queue-image-name');
+  await check("document.querySelector('dialog.image-viewer[open] img')?.naturalWidth === 640", 'image name did not open the photo');
+  await click('dialog.image-viewer header button');
+  await check("!document.querySelector('dialog.image-viewer')", 'single viewer did not close');
+  await click('#queueRow .queue-remove');
+  await check("queueRow.hidden", 'single withdrawal failed');
+  await resize(1150,830,'dark');
+  await evalJS('delete window.__queueSample');
+  console.log('PASS real queued attachments, read-only preview, image gallery, preserved draft, editing and withdrawal');
+}
+try { await verifyQueuedPreviews(); }
+catch (error) { electron.kill(); throw error; }
+const queueSetup = await evalJS(`(async () => {
   const first = await window.halo.followUp('等待撤回');
   const second = await window.halo.followUp('继续等待');
   const third = await window.halo.followUp('直接介入');

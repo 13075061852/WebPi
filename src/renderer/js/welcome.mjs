@@ -62,8 +62,10 @@ export function initWelcome({ input, drafts, isReady, resizeComposer }) {
   });
   let empty = !messages.firstChild;
   function sync() {
-    input.placeholder = !isReady() ? '核心唤醒中，请稍候…'
-      : empty ? '描述任务，或输入 @ 引用项目文件' : '描述你要完成的任务…  Enter 发送 · Shift+Enter 换行';
+    if (!input.hasAttribute('data-next-prompt')) {
+      input.placeholder = !isReady() ? '核心唤醒中，请稍候…'
+        : empty ? '描述任务，或输入 @ 引用项目文件' : '描述你要完成的任务…  Enter 发送 · Shift+Enter 换行';
+    }
     if (inserted && (!empty || !drafts.visible(inserted.owner) || input.value !== inserted.text)) invalidate();
     if ((!empty || input.value) && !prompts.hidden) expand(false);
   }
@@ -78,4 +80,5 @@ export function initWelcome({ input, drafts, isReady, resizeComposer }) {
   }).observe(messages, { childList: true });
   sync();
   initWelcomeCat(document.getElementById('welcomeCat'), input);
+  return sync;
 }

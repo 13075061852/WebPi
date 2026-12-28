@@ -22,7 +22,9 @@ export class TurnCost {
   constructor() { this.messages = new Map(); }
   add(message) {
     if (message.__partial || !message.usage) return;
-    const key = JSON.stringify([message.timestamp, message.provider, message.model, message.usage, message.content]);
+    // Parallel child calls can finish in the same millisecond with identical usage.
+    const key = JSON.stringify(message.subagentId ? ['subagent', message.subagentId, message.subagentCall]
+      : [message.timestamp, message.provider, message.model, message.usage, message.content]);
     this.messages.set(key, message);
   }
   format(fx, models = []) {

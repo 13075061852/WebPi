@@ -730,10 +730,14 @@ function bootstrap() {
   });
   handle("halo:init", (cwd) => bridge.start(cwd));
   handle("halo:prompt", (text, opts, sessionId) => bridge.prompt(text, opts, sessionId));
+  handle("halo:next-prompt", request => bridge.nextPrompt(request));
   handle("halo:steer", (text, attachments, sessionId) => bridge.steer(text, attachments, sessionId));
   handle("halo:followUp", (text, attachments, sessionId) => bridge.followUp(text, attachments, sessionId));
   handle("halo:queue-promote", (request) => bridge.promoteQueued(request));
+  handle("halo:queue-reorder", (request) => bridge.reorderQueued(request));
+  handle("halo:subagent-control", request => bridge.subagentControl(request));
   handle("halo:queue-remove", (request) => bridge.removeQueued(request));
+  handle("halo:queue-image", (request) => bridge.queueImage(request, nativeImage));
   handle("halo:abort", sessionId => {
     bridge.assertCurrentSession(sessionId);
     desktop.revoke();

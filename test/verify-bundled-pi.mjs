@@ -97,13 +97,19 @@ try {
   assert.throws(() => validate('write', { content: 'missing path' }), /path/);
   assert.throws(() => validate('video_generate', { action: 'not-an-action' }), /action/);
   assert.deepEqual(validate('video_generate', { action: 'list' }), { action: 'list' });
+  assert.deepEqual(validate('video_generate', { action: 'models', full: true }), { action: 'models', full: true });
+  assert.deepEqual(validate('list_agent_models', { verbose: true }), { verbose: true });
+  assert.ok(tools.has('icon_library'), 'Active tools include icons alongside collaboration tools');
+  assert.throws(() => validate('image_generate', { prompt:'fixture', aspect_ratio:'unknown' }), /aspect_ratio/);
+  assert.equal(validate('image_generate', { prompt:'fixture', aspect_ratio:'16:9' }).aspect_ratio, '16:9');
   if (process.platform === 'win32') {
     assert.equal(validate('powershell', { command: 'Write-Output fixture', timeout: '15' }).timeout, 15);
   }
   console.log('PASS real Pi tool schemas: built-in and custom tools, coercion, invalid arguments and transcript isolation');
   assert.ok(tools.has('video_generate'), 'Video generation must be available to the actual Pi agent');
-  bridge.video = { run: async (_id, args, cwd) => ({ status: 'fixture', action: args.action, cwd }) };
+  bridge.video = { run: async (_id, args, cwd) => ({ tasks: [], action: args.action, cwd }) };
   const video = await tools.get('video_generate').execute('video-fixture', { action: 'list' });
+  assert.deepEqual(JSON.parse(video.content[0].text), { tasks: [] });
   assert.equal(path.resolve(video.details.cwd), path.resolve(project));
   await tools.get('write').execute('write-fixture', { path: 'fixture.txt', content: 'bundled SDK works\n' });
   const read = await tools.get('read').execute('read-fixture', { path: 'fixture.txt' });

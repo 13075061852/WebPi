@@ -76,7 +76,7 @@ export class CloudflareService {
       const deployment = records.findLast(item => item.type === 'deploy');
       const urls = [...new Set((deployment?.targets || []).filter(target => typeof target === 'string' && /^https:\/\//.test(target)))];
       return { deployed: true, worker: deployment?.worker_name || null, urls,
-        message: urls.length ? '部署成功。界面会在回复底部统一显示含完整网址的交付卡片，支持内置浏览器预览、复制和外部打开。正文只简短说明部署结果，不要重复输出网址或 Markdown 链接。' : '部署成功，但未返回公共访问地址，请检查 workers_dev 或自定义域名配置，不要编造链接' };
+        message: urls.length ? '部署成功，网址见交付卡片。' : '部署成功，但未返回公共访问地址，请检查 workers_dev 或自定义域名配置，不要编造链接' };
     } finally {
       this.deploying.delete(cwd);
       if (fs.existsSync(outputFile)) fs.unlinkSync(outputFile);
@@ -86,8 +86,8 @@ export class CloudflareService {
 }
 export function cloudflareTool(cwd, getService) {
   return { name: 'cloudflare_deploy', label: 'Cloudflare 部署',
-    description: '仅在用户要求部署或更新线上网站时使用。status 查看授权账户；deploy 部署当前项目并返回实际网站链接。先完成构建和必要检查，准备项目内 wrangler.jsonc（静态网站 assets.directory 只指向公开构建产物、workers_dev:true；有后端则按 Workers 兼容性配置），不得上传密钥、.env 或整个含私密文件的工作区。不需要另外安装 Wrangler。多账户时明确选择 account_id。失败不能声称成功，成功后由底部交付卡片统一展示 urls，正文不要重复输出部署网址或链接。',
-    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'deploy'] }, config: { type: 'string' }, account_id: { type: 'string' } }, required: ['action'] },
+    description: '用户明确要求上线才部署。status 查授权，多账户指定 account_id。deploy 前构建并验证项目内 Wrangler 配置，静态 assets.directory 仅含公开产物，禁传密钥、.env 或私有工作区。',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['status', 'deploy'] }, config: { type: 'string', description: '默认 wrangler.jsonc，其他配置传项目内路径' }, account_id: { type: 'string' } }, required: ['action'] },
     execute: async (_id, args, signal, onUpdate) => {
       const service = getService(); if (!service) throw Error('Cloudflare 服务未就绪');
       if (!['status', 'deploy'].includes(args.action)) throw Error('无效的部署操作');

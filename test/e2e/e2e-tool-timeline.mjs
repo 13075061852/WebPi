@@ -124,19 +124,25 @@ await evalJS(`
 
 
 try {
+ await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+ await send('Page.bringToFront');
  await sleep(1200);
  const live=await evalJS(`(()=>{
  const d=window.__haloDispatch; d({type:'agent_start'});
- const checks=[];
+ const waiting=document.querySelector('.turn-status-text');
+ const placeholder={visible:waiting.checkVisibility(),animation:getComputedStyle(waiting).animationName,
+   gradient:getComputedStyle(waiting).backgroundImage,hasTimer:!!document.querySelector('.turn-status-meta')};
+ const checks=[], start=Date.now()-75000;
  for(let i=0;i<7;i++){
  if(i===0||i===3){
  const message={role:'assistant',content:[{type:'text',text:'阶段进度 '+i}]};
  d({type:'message_start',message});d({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'阶段进度 '+i}});d({type:'message_end',message});
  }
- d({type:'tool_execution_start',toolCallId:'compact-'+i,toolName:'read',args:{path:'file-'+i}});
+ const stepAt=i<3?start+i*30000:Date.now();
+ d({type:'tool_execution_start',stepAt,toolCallId:'compact-'+i,toolName:'read',args:{path:'file-'+i}});
  // Leave the seventh tool running, so its delayed updates can arrive after
  // another tool starts without changing which step is newest.
- if(i!==6)d({type:'tool_execution_end',toolCallId:'compact-'+i,isError:i===2,result:{content:[{type:'text',text:'result '+i}]}});
+ if(i!==6)d({type:'tool_execution_end',stepAt:stepAt+(i<3?3000:0),toolCallId:'compact-'+i,isError:i===2,result:{content:[{type:'text',text:'result '+i}]}});
  const turn=document.querySelector('.turn');
  const last=turn.lastElementChild;
  checks.push({rows:turn.querySelectorAll(':scope > .tool, :scope > .tool-history').length,
@@ -145,7 +151,7 @@ try {
    label:last.querySelector('.step-summary')?.textContent});
  }
  const turn=document.querySelector('.turn');
- return {checks,statusAtTop:!!turn.querySelector(':scope > .turn-status'),texts:turn.querySelectorAll(':scope > .md').length,
+ return {checks,placeholder,statusAtTop:!!turn.querySelector('.turn-status')?.checkVisibility(),texts:turn.querySelectorAll(':scope > .md').length,
    groups:[...turn.querySelectorAll('.tool-history')].map(group=>({count:group.querySelectorAll('.tool').length,afterText:group.previousElementSibling.matches('.md'),open:group.open}))};
  })()`);
  assert.equal(live.checks[0].groups,0,'The first visible step must not create an empty history fold');
@@ -157,7 +163,11 @@ try {
  }
  assert.equal(live.checks[2].label,'已读取文件 3 次');
  assert.match(live.checks[6].label,/读取\s+file-6/);
- assert.ok(live.statusAtTop && live.texts===2);
+ assert.ok(!live.statusAtTop && live.texts===2);
+ assert.ok(live.placeholder.visible && !live.placeholder.hasTimer);
+ assert.equal(live.placeholder.animation,'statusTextFlow');
+ assert.ok(live.placeholder.gradient.includes('linear-gradient'));
+ assert.equal(await evalJS("document.querySelector('.step-duration').textContent"),'用时 1分钟 3秒');
  assert.deepEqual(live.groups,[{count:3,afterText:true,open:false},{count:4,afterText:true,open:false}]);
  const active=await evalJS(`(()=>{
  const d=window.__haloDispatch,turn=document.querySelector('.turn'),older=turn.querySelector('.tool.running');
@@ -168,16 +178,21 @@ try {
  for(let i=0;i<2;i++)d({type:'tool_execution_end',toolCallId:'compact-6',result:{content:[{type:'text',text:'late result'}]}});
  const status=turn.querySelector('.turn-status-text'),summary=turn.querySelector('.tool-history.is-running .step-summary');
  return {count:turn.querySelectorAll('.tool-history .tool').length,same:latest===turn.querySelector('.tool.running'),
-   label:summary.textContent,visible:summary.checkVisibility(),status:status.textContent,updated,ended:older.querySelector('.tool-out').textContent,
-   animation:getComputedStyle(status).animationName,gradient:getComputedStyle(status).backgroundImage};
+   label:summary.textContent,visible:summary.checkVisibility(),header:status.checkVisibility(),updated,ended:older.querySelector('.tool-out').textContent};
  })()`);
- assert.deepEqual({...active,animation:undefined,gradient:undefined},{count:8,same:true,label:'运行 echo animation',visible:true,
-   status:'正在运行命令…',updated:'late progress',ended:'late result',animation:undefined,gradient:undefined});
- assert.equal(active.animation,'statusTextFlow');
- assert.ok(active.gradient.includes('linear-gradient'));
+ assert.deepEqual(active,{count:8,same:true,label:'运行 echo animation',visible:true,
+   header:false,updated:'late progress',ended:'late result'});
  await screenshot('test/shot-progress-folds.png');
+ const durations = () => evalJS("[...document.querySelectorAll('.step-duration')].map(el=>el.textContent)");
+ const beforeTick=await durations();
+ await sleep(1200);
+ const afterTick=await durations();
+ assert.equal(afterTick[0],beforeTick[0]);
+ assert.notEqual(afterTick[1],beforeTick[1],'Only the active group keeps counting');
  await evalJS(`window.__haloDispatch({type:'tool_execution_end',toolCallId:'active-animation',result:{content:[]}})`);
+ const stopped=await durations();
  await sleep(600); // A status ticker must not change the completed summary.
+ assert.deepEqual(await durations(),stopped);
  assert.deepEqual(await evalJS(`[...document.querySelectorAll('.tool-history .step-summary')].map(el=>el.textContent)`),
    ['已读取文件 3 次','已执行 5 个步骤']);
  const ended=await evalJS(`(()=>{
@@ -205,15 +220,24 @@ try {
  d({type:'message_start',message:{role:'assistant',content:[]}});
  d({type:'message_update',assistantMessageEvent:{type:'thinking_delta',delta:'分析下一步'}});
  d({type:'message_update',assistantMessageEvent:{type:'thinking_delta',delta:'，确认结果'}});
- return {tools:turn.querySelectorAll(':scope > .tool').length,thinking:turn.querySelectorAll(':scope > .think').length,archived:turn.querySelectorAll('.tool-history .tool').length,updated:restored.querySelector('.tool-out').textContent,same:turn.querySelector('.tool-history .tool:last-child')===restored,open:turn.querySelector(':scope > .think').open};
+ const group=turn.querySelector('.tool-history');
+ return {tools:turn.querySelectorAll(':scope > .tool, :scope > .think').length,thinking:group.querySelectorAll('.think').length,
+   archived:group.querySelectorAll('.tool').length,updated:restored.querySelector('.tool-out').textContent,
+   same:group.querySelectorAll('.tool')[1]===restored,open:group.open || group.querySelector('.think').open};
  })()`);
- assert.deepEqual(thought,{tools:0,thinking:1,archived:2,updated:'restored result',same:true,open:true});
+ assert.deepEqual(thought,{tools:0,thinking:1,archived:2,updated:'restored result',same:true,open:false});
+ await sleep(300);
+ assert.equal(await evalJS("document.querySelector('.turn').innerText.includes('分析下一步')"),false);
+ await evalJS("document.querySelector('.tool-history > summary').click(); document.querySelector('.think > summary').click()");
+ await sleep(280);
+ assert.equal(await evalJS("document.querySelector('.think-body').innerText.trim()"),'分析下一步，确认结果');
+ await evalJS("document.querySelector('.think > summary').click();document.querySelector('.tool-history > summary').click()");
  // The final assistant message repeats already streamed thinking. It must
  // close the same node rather than restoring a second copy.
  const thinkingEnd=await evalJS(`(()=>{
- const d=window.__haloDispatch,turn=document.querySelector('.turn'),thinking=turn.querySelector(':scope > .think');
+ const d=window.__haloDispatch,turn=document.querySelector('.turn'),thinking=turn.querySelector('.tool-history .think');
  d({type:'message_end',message:{role:'assistant',content:[{type:'thinking',thinking:'分析下一步，确认结果'}]}});
- const preserved=turn.querySelector(':scope > .think')===thinking&&!thinking.open;
+ const preserved=turn.querySelector('.tool-history .think')===thinking&&!thinking.open;
  d({type:'tool_execution_start',toolCallId:'after-thinking',toolName:'read',args:{path:'after-thinking.txt'}});
  return {preserved,visible:turn.querySelectorAll(':scope > .tool').length,thinking:turn.querySelectorAll('.think').length,archived:turn.querySelectorAll('.tool-history .think').length,latest:turn.querySelector('.tool-history .step-summary').textContent};
  })()`);
@@ -231,6 +255,60 @@ try {
  mkdirSync('test/results',{recursive:true});
  await send('Page.bringToFront');
  await send('Emulation.setDeviceMetricsOverride',{width:1120,height:830,deviceScaleFactor:1,mobile:false});
+ // Restoring concurrent tools must preserve wall time, including completed
+ // thinking before a tool and an in-flight thought after the last tool.
+ const base=Date.now()-94000;
+ const timed={...running,startedAt:base,activeTools:{},toolTimings:{},
+   messages:[{role:'user',timestamp:base,content:[{type:'text',text:'整理项目文档，并检查目录和预览效果。'}]}]};
+ const addSteps=(prefix,count,at,description)=>{
+   const calls=Array.from({length:count},(_,i)=>({type:'toolCall',id:prefix+i,
+     ...(i%2?{name:'bash',arguments:{command:'git status --short'}}:{name:'read',arguments:{path:'docs/intro.md'}})}));
+   timed.messages.push({role:'assistant',timestamp:at,content:[{type:'text',text:description}]},
+     {role:'assistant',timestamp:at+1000,content:[{type:'thinking',thinking:'核对文件列表',stepTiming:{start:at+2000,end:at+12000}},...calls]});
+   for (const [i,call] of calls.entries()) {
+     const start=at+12000+i*1000, end=start+5000;
+     timed.toolTimings[call.id]={start,end};
+     timed.messages.push({role:'toolResult',timestamp:end,toolCallId:call.id,durationMs:5000,content:[]});
+   }
+ };
+ addSteps('a',3,base,'我会先梳理文档目录，检查首页和各章节之间的链接。');
+ addSteps('b',7,base+28000,'目录已经整理好，接下来检查预览里的标题层级和图片显示。');
+ timed.partial={role:'assistant',timestamp:base+60000,content:[
+   {type:'thinking',thinking:'检查预览窗口',stepTiming:{start:base+61000}}]};
+ await evalJS('window.__haloRestoreView('+JSON.stringify(timed)+')');
+ await evalJS("document.documentElement.dataset.theme='dark'");
+ await sleep(450);
+ assert.deepEqual(await evalJS(`[...document.querySelectorAll('.tool-history')].map(group=>[
+   group.querySelector('.step-summary').textContent,group.open,group.querySelectorAll('.think').length,
+   group.classList.contains('is-running')])`),[['已执行 3 个步骤',false,1,false],['已执行 7 个步骤',false,2,true]]);
+ assert.equal((await durations())[0],'用时 17秒');
+ assert.equal(await evalJS("document.querySelector('.turn').innerText.includes('检查预览窗口')"),false);
+ assert.equal(await evalJS("document.querySelector('.tool-elapsed').textContent"),'5.0秒');
+ await screenshot('test/results/steps-timed.png');
+ timed.partial.content[0].stepTiming.end=base+90000;
+ timed.partial.content.push({type:'text',text:'预览已核对。'});
+ await evalJS('window.__haloRestoreView('+JSON.stringify(timed)+')');
+ await evalJS("window.__haloDispatch("+JSON.stringify({type:'message_end',message:timed.partial})+")");
+ assert.deepEqual(await durations(),['用时 17秒','用时 1分钟']);
+ assert.deepEqual(await evalJS("[document.querySelectorAll('.think').length,document.querySelectorAll('.tool-history').length,document.querySelectorAll('.turn > .think').length]"),[3,2,0]);
+ await evalJS("window.__haloDispatch({type:'agent_settled'})");
+ assert.equal(await evalJS("document.querySelectorAll('.turn.complete > .process-group:not([open]) .think').length"),3);
+ // With no adjacent tools, keep the thought accessible in its own closed
+ // disclosure. Use event times even if the renderer gets both deltas at once.
+ const solo=await evalJS(`(()=>{
+   const d=window.__haloDispatch, stepAt=Date.now()-3000;
+   d({type:'agent_start'});
+   d({type:'message_start',message:{role:'assistant',content:[]}});
+   d({type:'message_update',stepAt,assistantMessageEvent:{type:'thinking_delta',delta:'检索目录'}});
+   const turn=document.querySelector('.turn:not(.complete)'), group=turn.querySelector('.tool-history');
+   const hidden=!group.open && !group.querySelector('.think').open && !turn.innerText.includes('检索目录');
+   d({type:'message_update',stepAt:stepAt+3000,assistantMessageEvent:{type:'text_delta',delta:'已核对'}});
+   const row=[hidden,group.querySelector('.step-summary').textContent,group.querySelector('.step-duration').textContent];
+   d({type:'agent_settled'});
+   return row;
+ })()`);
+ assert.deepEqual(solo,[true,'已思考','用时 3秒']);
+ console.log('PASS restored step timing, overlapping calls, folded thinking and no duplicates after message_end');
  const scene={...running,activeTools:{},messages:[{role:'user',content:[{type:'text',text:'生成一份公司介绍模板，从官网查找品牌素材。'}]}]};
  await evalJS('window.__haloRestoreView('+JSON.stringify(scene)+')');
  const summary='.tool-history > summary';
@@ -252,12 +330,15 @@ try {
  })()`);
  const checkRows=async()=>{
    await sleep(360);
+   await evalJS("Promise.all(document.querySelector('#layout').getAnimations().map(a=>a.finished.catch(()=>{})))");
    const rows=await evalJS(`[...document.querySelectorAll('${summary}')].map(el=>({
-     text:el.innerText.trim(),visible:el.checkVisibility(),oneLine:el.offsetHeight<=30,
-     fits:el.getBoundingClientRect().right<=innerWidth&&el.scrollWidth<=el.clientWidth+1
+     text:el.querySelector('.step-summary').innerText.trim(),visible:el.checkVisibility(),oneLine:el.offsetHeight<=30,
+     timed:el.querySelector('.step-duration').checkVisibility() && el.querySelector('.step-duration').textContent.startsWith('用时 '),
+     fits:el.getBoundingClientRect().right<=innerWidth&&el.scrollWidth<=el.clientWidth+1,
+     bounds:[el.getBoundingClientRect().left,el.getBoundingClientRect().right,innerWidth,el.scrollWidth,el.clientWidth]
    }))`);
    assert.deepEqual(rows.map(r=>r.text.replace(/\s+/g,' ')),['已运行 8 条命令','联网搜索 '+query]);
-   assert.ok(rows.every(r=>r.visible&&r.oneLine&&r.fits),JSON.stringify(rows));
+   assert.ok(rows.every(r=>r.visible&&r.oneLine&&r.fits&&r.timed),JSON.stringify(rows));
    const layout=await evalJS(`(()=> {
      const center=el=>{const box=el.getBoundingClientRect();return box.top+box.height/2};
      return [...document.querySelectorAll('${summary}')].map(row=>{
@@ -353,15 +434,19 @@ try {
    body.scrollTop=body.scrollHeight;
    return [body.checkVisibility(),body.querySelectorAll('.tool').length,body.querySelectorAll('.tool.error').length,body.scrollTop>0]})()`),[true,86,2,true]);
  console.log('PASS completed summary contains only duration, token rate and cost with expandable results at both widths');
- const pending={...running,partial:{role:'assistant',content:[{type:'toolCall',id:'queued',name:'bash',arguments:{command:'not started'}}]}};
+ const pending={...running,partial:{role:'assistant',content:[
+   {type:'thinking',thinking:'检查参数',stepTiming:{start:Date.now()-4000}},
+   {type:'toolCall',id:'queued',name:'bash',arguments:{command:'not started'}}]}};
  await evalJS('window.__haloRestoreView('+JSON.stringify(pending)+')');
  assert.equal(await evalJS("document.querySelectorAll('.tool.running').length"),1);
+ assert.equal(await evalJS("document.querySelectorAll('.tool-history:not([open]) .think.running').length"),1);
  await evalJS(`(()=>{
    const d=window.__haloDispatch;
    d({type:'tool_execution_start',toolCallId:'queued',toolName:'bash',args:{command:'next'}});
    d({type:'tool_execution_end',toolCallId:'queued',result:{content:[]}});
  })()`);
  assert.deepEqual(await evalJS("[document.querySelectorAll('.tool').length,document.querySelector('.step-summary').textContent]"),[3,'运行 restored command']);
+ assert.equal(await evalJS("document.querySelectorAll('.think.running').length"),0);
  console.log('PASS command groups, native keyboard disclosure, details, long search, pending calls and out-of-order completion');
 
  // A long-running desktop launch keeps the original activity and shows the

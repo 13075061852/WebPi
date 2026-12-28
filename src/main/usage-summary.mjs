@@ -32,7 +32,7 @@ export async function usageSummary(root, days, modelRuntime, reader) {
         // 流式逐行处理：会话文件可能很大，整文件读入会撑高内存峰值
         let cwd = "";
         let counted = false;
-        let title = "", modified = "";
+        let title = "", modified = -Infinity;
         const usageBySession = new Map();
         files.add(full);
         for await (const record of reader.read(full)) {
@@ -40,22 +40,22 @@ export async function usageSummary(root, days, modelRuntime, reader) {
           if (record.type === 'title') { title = record.title; continue; }
           if (record.type === 'user') { title ||= record.title; continue; }
           const m = record;
-          const obj = record;
-          const ts = Date.parse(obj.timestamp || "");
+          // Session entries use ISO strings, individual child calls use epoch milliseconds.
+          const ts = new Date(m.timestamp ?? "").getTime();
           if (!Number.isFinite(ts) || ts < since) continue;
           if (!counted) { sessions++; counted = true; }
-          const model = isSubscriptionProvider(m.provider) ? modelRuntime?.getModel(m.provider, m.model) : null;
           const amount = isSubscriptionProvider(m.provider)
-            ? estimateSubscriptionCost(model, m.usage)
+            ? estimateSubscriptionCost(modelRuntime?.getModel(m.provider, m.model), m.usage)
             : (m.usage.cost?.total || 0);
+          const date = localDate(ts);
           add(byModel, `${m.provider || "?"}/${m.model || "?"}`, m.usage, amount);
-          add(byDay, localDate(ts), m.usage, amount);
+          add(byDay, date, m.usage, amount);
           add(usageBySession, "total", m.usage, amount);
-          if (localDate(ts) === todayKey) add(usageBySession, "today", m.usage, amount);
-          if (obj.timestamp > modified) modified = obj.timestamp;
+          if (date === todayKey) add(usageBySession, "today", m.usage, amount);
+          modified = Math.max(modified, ts);
           add(byProject, cwd || "未知项目", m.usage, amount);
         }
-        if (counted) sessionDetails.push({ file: full, cwd, name: title || "未命名会话", modified, ...usageBySession.get("total"), today: usageBySession.get("today") || emptyAgg() });
+        if (counted) sessionDetails.push({ file: full, cwd, name: title || "未命名会话", modified: new Date(modified).toISOString(), ...usageBySession.get("total"), today: usageBySession.get("today") || emptyAgg() });
       }
     };
     await scan(root);

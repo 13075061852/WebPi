@@ -5,9 +5,9 @@ const library = () => catalog ||= JSON.parse(fs.readFileSync(new URL('../../asse
 export function iconLibraryTool() {
   return {
     name: 'icon_library', label: 'SVG 图标库',
-    description: '离线 Lucide SVG 图标库。query 用英文语义搜索（lightbulb、shuffle、volume）；names 获取最多 12 个完整 SVG 和授权。可嵌入 HTML 或写入远程项目。禁止用 emoji 代替界面图标。',
+    description: '离线 Lucide。query 英文搜索，names 按已知名称取 SVG 和授权。',
     parameters: { type: 'object', properties: {
-      query: { type: 'string', description: '英文名称或标签；空值列出前 40 项' },
+      query: { type: 'string', description: '名称或标签，最多返回 40 项' },
       names: { type: 'array', items: { type: 'string' }, maxItems: 12 },
     } },
     execute: async (_id, args, signal) => {
@@ -22,13 +22,13 @@ export function iconLibraryTool() {
         });
         result = { library: 'Lucide', version: data.version, icons,
           license: fs.readFileSync(new URL('../../assets/icons/LICENSE', import.meta.url), 'utf8'),
-          usage: 'SVG 内联 HTML，使用 currentColor；装饰图标加 aria-hidden="true"，纯图标按钮加 aria-label。随项目保留授权。React/Vue 使用项目现有 SVG 图标库或 lucide-react / lucide-vue-next 按需导入。' };
+          usage: 'HTML 内联，组件按需导入。装饰图标用 aria-hidden，图标按钮用 aria-label。保留授权。' };
       } else {
         const words = String(args.query || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
         const names = Object.keys(data.icons).filter(name => words.every(word =>
           [name, ...(data.tags[name] || [])].some(value => value.toLowerCase().includes(word))));
         result = { library: 'Lucide', version: data.version, total: names.length, names: names.slice(0, 40),
-          next: '使用 names 参数获取 SVG；结果过多时缩小英文搜索词。' };
+          next: '用 names 获取 SVG。' };
       }
       return { content: [{ type: 'text', text: JSON.stringify(result) }], details: { library: 'Lucide' } };
     },

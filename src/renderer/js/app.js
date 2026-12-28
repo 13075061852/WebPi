@@ -8,6 +8,7 @@ import { fileIconFor } from './file-icons.mjs';
 import { formatFileSize } from './file-size.mjs';
 import { createSessionPreviewState } from './session-preview-state.mjs';
 import { createComposerDrafts } from './composer-drafts.mjs';
+import { createQueueOrder } from './queue-order.mjs';
 import { syncConversationSelection } from './conversation-selection.mjs';
 import { mountConversationList, mountRunningIndicator } from './conversation-list.mjs';
 import { createConversationMotion } from './conversation-motion.mjs';
@@ -45,9 +46,12 @@ import { toolIcon, thinkingIcon, turnChevron } from './tool-icons.mjs';
 import { attachCompactionSummary, formatCompactionStats } from './compaction-summary.mjs';
 import { wireToolDetails, setToolDetailsOpen, updateToolDetailsArgs, renderToolResult, MAX_TOOL_OUTPUT } from './tool-details.mjs';
 import { TurnCost } from './turn-cost.mjs';
+import { mountSubagentPanel } from './subagent-panel.mjs';
+import { subagentUsageMessages } from '../../shared/subagent-usage.mjs';
 import { mountImageProgress } from './image-progress.mjs';
 import { mountVideoProgress } from './video-progress.mjs';
 import { initWelcome } from './welcome.mjs';
+import { initNextPrompt } from './next-prompt.mjs';
 import { createServerUI } from './server-ui.mjs';
 import { formatQuotaShort, createQuotaUI } from './quota-ui.mjs';
 import { FOLDER_IC, createFileTree } from './file-tree.mjs';
@@ -124,18 +128,19 @@ const S = {
   files: [],                  // local file attachments [{name, path, size}]
   images: [],                 // pending attachments [{name, mediaType, data}]
   composerRevision: 0,        // protects a newer text/attachment draft from delayed send failures
+  nextPrompt: null,
   models: [],
   resources: { skills: [], prompts: [], extensions: [] },
   assistant: null,            // current per-message body inside the turn container
   turn: null,                 // Claude-style turn block: one avatar, content flows downward
   assistantText: "",
   thinking: null,
+  thinkStreamed: false,
   toolCards: new Map(),       // toolCallId -> {card, outEl, descEl, path, startedAt, toolName}
   queued: { steering: [], followUp: [], steeringAttachments: [], followUpAttachments: [] },
   previewMode: "render", // 预览模式：render（渲染页面）| source（源代码）
   sessions: [],
   renderQueued: false,
-  agentStartedAt: 0,
   pendingRestore: false,      // 核心就绪后待执行的会话恢复
   /* workspace / preview */
   activity: [],               // [{path, tool, time, diff}]
@@ -143,6 +148,7 @@ const S = {
   expanded: new Set(),        // expanded folder paths
   selectedFile: null,
   previewFile: null,
+  queuedPreview: null,
   treeTimer: null,
   quota: { provider: null, data: null },   // 当前模型剩余额度（每个工具步骤结束后动态刷新）
   creating: null,             // { parent: string|null, kind: "file"|"dir" } 行内新建状态
@@ -566,6 +572,7 @@ function applyState(st) {
   thinking.sync(st);
 
   renderStats(st.usage);
+  if ($('#usageDetailModal').classList.contains('show')) syncUsageAccount();
   refreshTurnCosts(st.billingFx);
 
   const ready = !!st.ready;
@@ -586,7 +593,7 @@ function applyState(st) {
 const quotaRefresh = createQuotaRefreshQueue({
   request: (provider, force) => window.halo.modelQuota(provider, force).catch(() => null),
   currentProvider: () => S.state?.model?.provider || null,
-  apply: (provider, data) => { S.quota = { provider, data }; renderQuotaChip(); },
+  apply: (provider, data) => { S.quota = { provider, data }; renderQuotaChip(); syncUsageAccount(true); },
 });
 function loadQuota(provider, force = false) {
   if (!provider) return;
@@ -614,6 +621,7 @@ function fmtTokens(n) {
 }
 
 function setStreamingUI(v) {
+  if (v) S.nextPrompt?.dismiss();
   S.streaming = v;
   syncQueueActions();
   chatScroll?.setStreaming(v);
@@ -624,8 +632,7 @@ function setStreamingUI(v) {
   updateTurnStatus();
 }
 
-/* stall watchdog 已移除：工具执行/长思考静默属正常现象，不再显示停滞提示；
- * 回合状态行（turn-status）已实时反映“正在思考 / 正在执行 X”。 */
+/* 工具执行和长思考期间允许静默，通过步骤计时反映进度。 */
 
 /* ============================================================
    pi event stream -> UI
@@ -707,8 +714,8 @@ function handlePiEvent(event, sessionId, seq) {
         break;
       }
       case "message_start": onMessageStart(event.message); break;
-      case "message_update": onMessageUpdate(event.assistantMessageEvent); break;
-      case "message_end": onMessageEnd(event.message, event.outputRate); break;
+      case "message_update": onMessageUpdate(event.assistantMessageEvent, event.stepAt); break;
+      case "message_end": onMessageEnd(event.message, event.outputRate, event.stepAt); break;
 
       case "tool_execution_start": onToolStart(event); break;
       case "tool_execution_update": onToolUpdate(event); break;
@@ -730,9 +737,9 @@ function handlePiEvent(event, sessionId, seq) {
         quotaRefreshedTools.clear();
         S.retrying = false;
         S.activeTools.clear();
-        S.agentStartedAt = Date.now();
         setStreamingUI(true);
-        ensureTurn(); // Claude 式回合块立即出现，头像只出现一次
+        ensureTurn();
+        updateTurnStatus();
         break;
       case "agent_end":
         S.activeTools.clear();
@@ -767,9 +774,11 @@ function handlePiEvent(event, sessionId, seq) {
         loadQuota(S.state?.model?.provider, true);
         quotaRefreshedTools.clear();
         gitRepositoriesUI?.notifyWorkspaceChanged();
+        if (!event.aborted) S.nextPrompt?.schedule(sessionId, seq);
         break;
 
       case "queue_update": {
+        if (event.steering?.length || event.followUp?.length) S.nextPrompt?.dismiss();
         S.queued = { steering: event.steering || [], followUp: event.followUp || [],
           steeringAttachments: event.steeringAttachments || [], followUpAttachments: event.followUpAttachments || [], revision: event.revision };
         renderQueue();
@@ -805,15 +814,12 @@ function ensureTurn(context = S) {
   wrap.className = "turn";
   wrap.__texts = []; // 本轮各段原始文本
   wrap.__startedAt = Date.now();
-  wrap.__toolCount = 0;
   wrap.innerHTML = `
     <div class="turn-status" hidden>
       <span class="pi-orb" aria-hidden="true"><svg viewBox="0 0 32 32"><circle class="orbit-track" cx="16" cy="16" r="13"/><g class="orbit-outer"><path d="M16 3a13 13 0 0 1 11.26 6.5 M27.26 22.5A13 13 0 0 1 16 29 M4.74 22.5a13 13 0 0 1 0-13"/><circle class="orbit-satellite" cx="16" cy="3" r="1.5"/></g><g class="orbit-inner"><ellipse cx="16" cy="16" rx="9" ry="5.5" transform="rotate(-35 16 16)"/><path d="M16 7a9 9 0 0 1 9 9"/></g><path class="orbit-core" d="M16 9.5 18 14l4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2Z"/></svg></span>
       <span class="turn-status-copy">
         <b class="turn-status-text">正在思考…</b>
-        <span class="turn-status-meta">刚刚开始</span>
       </span>
-
     </div>`;
   (context.historyHost || $("#messages")).appendChild(wrap);
   context.turn = wrap;
@@ -828,19 +834,20 @@ function compactToolTimeline(turn) {
   const changed = new Set();
   let archive = null;
   for (const node of Array.from(turn.children)) {
+    if (node.matches('.turn-status')) continue;
     if (node.matches('.tool-history')) { archive = node; continue; }
     if (!node.matches('.tool, .think')) { archive = null; continue; }
     if (node.matches('.has-progress-card, .running[data-tool="video_generate"]') || node.querySelector('.video-confirmation')) { archive = null; continue; }
-    if (node === latest && (!archive || node.matches('.think'))) continue;
+    if (node === latest && !archive && node.matches('.tool')) continue;
     if (!archive) {
       archive = document.createElement('details');
       archive.className = 'process-group tool-history';
-      archive.innerHTML = `<summary><span class="step-summary"></span>${turnChevron}</summary><div class="process-body"></div>`;
+      archive.innerHTML = `<summary><span class="step-summary"></span><span class="step-duration" hidden></span>${turnChevron}</summary><div class="process-body"></div>`;
       historyStats.set(archive, newStepStats());
       turn.insertBefore(archive, node);
     }
     archive.querySelector('.process-body').appendChild(node);
-    if (node.matches('.tool')) recordStep(historyStats.get(archive), node);
+    recordStep(historyStats.get(archive), node);
     changed.add(archive);
   }
   for (const group of changed) updateToolHistory(group);
@@ -849,15 +856,20 @@ function compactToolTimeline(turn) {
 // Update only the affected card. Recounting every command on each output
 // event makes long batches progressively slower.
 const historyStats = new WeakMap();
+const stepTimings = new WeakMap();
 function newStepStats() {
-  return { count: 0, commands: 0, photos: 0, names: new Set(), running: new Set() };
+  return { count: 0, commands: 0, photos: 0, names: new Set(), running: new Set(), start: Infinity, end: 0 };
 }
 function recordStep(stats, card) {
+  const timing = stepTimings.get(card);
+  if (timing?.start > 0) stats.start = Math.min(stats.start, timing.start);
+  if (timing?.end > 0) stats.end = Math.max(stats.end, timing.end);
+  if (card.classList.contains('running')) stats.running.add(card);
+  if (card.matches('.think')) return;
   const name = card.dataset.tool;
   stats.count++;
   stats.names.add(name);
   if (['bash', 'powershell', 'ssh_exec'].includes(name)) stats.commands++;
-  if (card.classList.contains('running')) stats.running.add(card);
   if (card.classList.contains('has-read-image')) stats.photos++;
 }
 function stepSummary({ count, commands, photos, names }) {
@@ -870,21 +882,40 @@ function stepSummary({ count, commands, photos, names }) {
   return { icon: toolIcon(commands === count ? 'bash' : name), label };
 }
 
+// Measure the group's wall time once, even when multiple tools overlap.
+function updateStepDuration(group, now = Date.now()) {
+  const stats = historyStats.get(group);
+  if (!stats) return;
+  const elapsed = (stats.running.size ? now : stats.end) - stats.start;
+  const label = group.querySelector('.step-duration');
+  label.hidden = !Number.isFinite(elapsed) || elapsed < 0;
+  if (label.hidden) return;
+  const duration = elapsed < 1000 && !stats.running.size ? '不足1秒' : formatDuration(elapsed / 1000);
+  const text = '用时 ' + duration;
+  if (label.textContent !== text) label.textContent = text;
+}
+
 function updateToolHistory(group, finished = null) {
   const stats = historyStats.get(group);
   if (!stats) return;
-  if (finished && stats.running.delete(finished) && finished.classList.contains('has-read-image')) stats.photos++;
+  if (finished && stats.running.delete(finished)) {
+    if (finished.classList.contains('has-read-image')) stats.photos++;
+    stats.end = Math.max(stats.end, stepTimings.get(finished)?.end || 0);
+  }
   const current = [...stats.running].at(-1);
   const summary = group.querySelector('.step-summary');
   group.classList.toggle('is-running', !!current);
-  group.classList.toggle('thoughts-only', !stats.count);
   group.setAttribute('aria-busy', String(!!current));
-  if (current) {
+  updateStepDuration(group);
+  if (current?.matches('.tool')) {
     const name = current.querySelector('.tool-name').textContent;
     const arg = current.querySelector('.tool-arg');
     const target = arg.querySelector('.tool-file-name')?.textContent || arg.textContent;
     summary.textContent = [name, target].filter(Boolean).join(' ');
     summary.title = summary.textContent;
+  } else if (current) {
+    summary.textContent = stats.count ? stepSummary(stats).label : '思考中…';
+    summary.removeAttribute('title');
   } else {
     const { icon, label } = stepSummary(stats);
     summary.innerHTML = icon + esc(label);
@@ -1128,9 +1159,27 @@ function renderTurnCost(label, cost, fx) {
   label.title = value.text + '\n' + value.title;
 }
 
+const subagentCosts = new WeakMap();
+function renderSubagentCost(label, job) {
+  const cost = new TurnCost();
+  for (const message of subagentUsageMessages([job], job.startedAt)) cost.add(message);
+  if (!cost.messages.size) {
+    subagentCosts.delete(label);
+    label.textContent = '';
+    label.removeAttribute('title');
+    return;
+  }
+  subagentCosts.set(label, cost);
+  renderTurnCost(label, cost, S.state?.billingFx);
+}
+
 function refreshTurnCosts(fx) {
   for (const label of $$('.turn-cost')) {
     const cost = /** @type {AppTurn} */ (label.closest('.turn'))?.__turnCost;
+    if (cost) renderTurnCost(label, cost, fx);
+  }
+  for (const label of $$('.subagent-cost')) {
+    const cost = subagentCosts.get(label);
     if (cost) renderTurnCost(label, cost, fx);
   }
 }
@@ -1141,6 +1190,10 @@ function finalizeTurn(context = S) {
   context.turn = null;
   if (!turn) return;
   for (const rec of context.toolCards.values()) if (rec.card.classList.contains('running') && turn.contains(rec.card)) {
+    if (rec.subagents) {
+      finishSubagents(rec, null, Date.now());
+      continue;
+    }
     rec.imageProgress?.finish('ended');
     rec.videoProgressCard?.finish('ended');
     if (rec.desktopProgress) {
@@ -1198,10 +1251,10 @@ function finalizeTurn(context = S) {
   showTurnArtifacts(turn, context.historyHost);
   // Errors belong below the completed turn's timing, answer and delivered files.
   for (const error of $$(':scope > .error-card', turn)) turn.appendChild(error);
-  if (!$(".md, .think, .tool, .error-card", turn)) turn.remove();
+  if (!$(".md, .think, .tool, .subagent-panel, .error-card", turn)) turn.remove();
 }
 
-/* 回合内等待状态：π 动画图标 + 当前动作 + Esc 提示（行首，替代文末光标） */
+/* Only show a waiting hint until the timeline can represent the current action. */
 let _statusTimer = null;
 function turnStatusText(toolName, rec) {
   if (S.retrying) return "自动重试中…";
@@ -1216,7 +1269,7 @@ function turnStatusText(toolName, rec) {
   if (toolName === 'bash' || toolName === 'powershell') return '正在运行命令…';
   if (toolName === 'web_search') return '正在联网搜索…';
   if (toolName) return `正在执行 ${toolLabel(toolName)}`;
-  if (S.assistant) return "正在回复…";
+  if (S.assistant) return "";
   if (S.streaming) return "正在思考…";
   return "";
 }
@@ -1225,55 +1278,38 @@ function updateTurnStatus() {
   const row = turn && $(".turn-status", turn);
   if (!row) return;
   // A late completion must not clear the status of another, still active tool.
+  const now = Date.now();
+  const activeGroups = new Set();
+  if (S.thinking) activeGroups.add(S.thinking.el.closest('.tool-history'));
   let toolName, current;
   for (const [id, name] of S.activeTools) {
     toolName = name;
     current = S.toolCards.get(id);
+    if (current?.subagents) {
+      current.subagents.tick(now);
+      continue;
+    }
     current?.imageProgress?.tick();
     current?.videoProgressCard?.tick();
-  }
-  const txt = turnStatusText(toolName, current);
-  const clearMergedHistory = (keep = null) => {
-    for (const group of turn.querySelectorAll(':scope > .tool-history.has-turn-status')) {
-      if (group !== keep) group.classList.remove('has-turn-status');
+    if (current) {
+      const group = current.card.closest('.tool-history');
+      if (group) activeGroups.add(group);
+      if (current.startedAt > 0) {
+        const elapsed = formatDuration((now - current.startedAt) / 1000);
+        if (current.elapsedEl.textContent !== elapsed) current.elapsedEl.textContent = elapsed;
+      }
     }
-  };
-  if (!txt) {
-    row.hidden = true;
-    clearMergedHistory();
-    if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
-    return;
   }
+  for (const group of activeGroups) updateStepDuration(group, now);
+  const txt = turnStatusText(toolName, current);
   const label = $(".turn-status-text", row);
-  label.textContent = txt;
+  if (label.textContent !== txt) label.textContent = txt;
   if (current?.desktopProgress) label.title = txt;
   else label.removeAttribute('title');
-  const elapsed = Math.max(0, Math.round((Date.now() - (turn.__startedAt || Date.now())) / 1000));
-  const liveRate = turn.__outputRate?.live() || '';
-  // Only the active tool's own progress row can take over the turn status.
-  const progress = current?.imageProgress || current?.videoProgressCard;
-  const hasRichProgress = !S.retrying && progress?.card.parentElement === turn;
-  row.hidden = hasRichProgress;
-  const hideIdleRate = !liveRate || liveRate === '约 0.0 token/s';
-  const metaParts = hasRichProgress ? [] : [
-    elapsed < 2 ? "" : formatDuration(elapsed),
-    hideIdleRate ? "" : liveRate,
-  ].filter(Boolean);
-  const metaEl = $(".turn-status-meta", row);
-  metaEl.textContent = metaParts.join(' · ');
-  metaEl.hidden = !metaParts.length;
-  const firstContent = [...turn.children].find((node) => node !== row);
-  const leadingHistory = !hasRichProgress && firstContent?.matches('.tool-history.thoughts-only') ? firstContent : null;
-  const leadingSummary = leadingHistory?.querySelector(':scope > summary') || null;
-  if (leadingSummary) {
-    clearMergedHistory(leadingHistory);
-    leadingHistory.classList.add('has-turn-status');
-    if (row.parentElement !== leadingSummary || leadingSummary.firstElementChild !== row) leadingSummary.prepend(row);
-  } else {
-    clearMergedHistory();
-    if (row.parentElement !== turn || turn.firstElementChild !== row) turn.prepend(row);
-  }
-  scrollDown();
+  const special = S.retrying || !!current?.desktopProgress;
+  row.hidden = !txt || (!special && turn.childElementCount > 1);
+  if (!row.hidden && special && row !== turn.lastElementChild) turn.appendChild(row);
+  if (!row.hidden) scrollDown();
 }
 function startStatusTicker() {
   if (_statusTimer) return;
@@ -1289,31 +1325,36 @@ function insertTurnContent(turn, node) {
   else turn.appendChild(node);
 }
 
-/* 思考过程：流式展开；阶段结束后保留为一行自然语言步骤，点击可看全文。 */
-function ensureThink() {
+/* Keep thinking inside a closed step disclosure, including while it streams. */
+function ensureThink(t0 = Date.now()) {
   if (S.thinking) return S.thinking;
   const d = document.createElement("details");
   d.className = "think";
+  if (t0) {
+    d.classList.add('running');
+    stepTimings.set(d, { start: t0 });
+  }
   d.innerHTML = `<summary>${thinkingIcon()}<span class="think-preview">正在分析下一步…</span><span class="think-label">思考中</span></summary><div class="think-body"></div>`;
   insertTurnContent(ensureTurn(), d);
   compactToolTimeline(S.turn);
   updateTurnStatus();
-  d.open = true;
-  S.thinking = { el: d, body: $(".think-body", d), label: $(".think-label", d), preview: $(".think-preview", d), buf: "", t0: Date.now() };
+  S.thinking = { el: d, body: $(".think-body", d), label: $(".think-label", d), preview: $(".think-preview", d), buf: "", t0 };
+  scrollDown();
   return S.thinking;
 }
 
 const thinkPreviewText = (buf) =>
   String(buf).replace(/[*_#`>]/g, "").replace(/\s+/g, " ").trim().slice(0, 240);
 
-function collapseThink() {
+function collapseThink(end = Date.now()) {
   const t = S.thinking;
   if (!t) return;
   if (t.frame) { cancelAnimationFrame(t.frame); t.frame = 0; streamRender(t.body, t.buf); }
-  const secs = Math.max(1, Math.round((Date.now() - t.t0) / 1000));
-  t.label.textContent = `${secs}s`;
+  t.el.classList.remove('running');
+  if (t.t0) stepTimings.set(t.el, { start: t.t0, end });
+  t.label.textContent = t.t0 ? formatDuration(Math.max(1, (end - t.t0) / 1000)) : '思考';
   t.preview.textContent = thinkPreviewText(t.buf) || "完成阶段分析";
-  t.el.open = false;
+  updateToolHistory(t.el.closest('.tool-history'), t.el);
   S.thinking = null;
 }
 
@@ -1328,8 +1369,8 @@ function ensureTextBlock() {
   return md;
 }
 
-function finalizeMessage() {
-  collapseThink();
+function finalizeMessage(stepAt = undefined) {
+  collapseThink(stepAt);
   if (S.assistant) {
     // 最终渲染：去掉流式光标
     S.assistant.innerHTML = rich(S.assistantText);
@@ -1359,20 +1400,20 @@ function onMessageStart(msg) {
   collapseThink(); // 上一条消息残留的思考阶段收起，不能直接丢弃
 }
 
-function onMessageUpdate(ev) {
+function onMessageUpdate(ev, stepAt) {
   if (!ev) return;
   if (['text_delta', 'thinking_delta', 'toolcall_delta'].includes(ev.type)) {
     const turn = ensureTurn();
     (turn.__outputRate ||= new OutputRate()).delta(ev.delta);
   }
   if (ev.type === "text_delta") {
-    collapseThink(); // 文本开始输出时把思考折叠为一行
+    collapseThink(stepAt);
     ensureTextBlock();
     S.assistantText += ev.delta || "";
     scheduleRender();
   } else if (ev.type === "thinking_delta") {
     S.thinkStreamed = true;
-    const t = ensureThink();
+    const t = ensureThink(stepAt);
     t.buf += ev.delta || "";
     if (!t.frame) t.frame = requestAnimationFrame(() => {
       t.frame = 0;
@@ -1385,7 +1426,7 @@ function onMessageUpdate(ev) {
   }
 }
 
-function onMessageEnd(msg, outputRate) {
+function onMessageEnd(msg, outputRate, stepAt) {
   if (!msg || msg.role !== "assistant") return;
   (ensureTurn().__turnCost ||= new TurnCost()).add(msg);
   S.turn?.__outputRate?.end(msg.usage);
@@ -1393,7 +1434,7 @@ function onMessageEnd(msg, outputRate) {
 
   // A1: surface model errors that pi reports on the message itself
   if (msg.stopReason === "error" && msg.errorMessage) {
-    finalizeMessage();
+    finalizeMessage(stepAt);
     renderModelError(msg.errorMessage, { provider: msg.provider, model: msg.model });
     refreshState();
     return;
@@ -1405,7 +1446,7 @@ function onMessageEnd(msg, outputRate) {
   if (!S.thinkStreamed && !S.thinking && Array.isArray(msg.content)) {
     const think = msg.content.filter((c) => c.type === "thinking").map((c) => c.thinking).join("");
     if (think.trim()) {
-      const t = ensureThink();
+      const t = ensureThink(0);
       t.buf = think;
       t.body.innerHTML = rich(think);
       t.label.textContent = "思考过程";
@@ -1420,7 +1461,7 @@ function onMessageEnd(msg, outputRate) {
     const text = msg.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
     if (text.trim()) { S.assistantText = text; ensureTextBlock(); }
   }
-  finalizeMessage();
+  finalizeMessage(stepAt);
 }
 
 function scheduleRender() {
@@ -1495,6 +1536,8 @@ function renderFatalError(raw) {
 
 /* ---- tool timeline ---- */
 const TOOL_LABELS = {
+  list_agent_models: "查看协作模型",
+  delegate_tasks: "子 Agent",
   image_generate: "图片生成",
   video_generate: "视频生成",
   video_subtitles: "视频字幕",
@@ -1631,15 +1674,53 @@ function setDesktopProgress(rec, message = undefined) {
   return true;
 }
 
+function finishToolTiming(rec, end, durationMs) {
+  const duration = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs
+    : rec.startedAt > 0 && end >= rec.startedAt ? end - rec.startedAt : null;
+  if (duration == null) return;
+  if (end > 0) stepTimings.set(rec.card, { start: rec.startedAt || end - duration, end });
+  const secs = duration / 1000;
+  rec.elapsedEl.textContent = secs < .1 ? '不足0.1秒' : secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs);
+}
+
+// A delegation has its own persistent disclosure. It must never be flattened
+// into the ordinary tool timeline or counted there a second time.
+function subagentRecord(toolCallId, args, startedAt, sessionId) {
+  const subagents = mountSubagentPanel({
+    toolCallId, tasks: args?.tasks, startedAt, formatDuration, toolLabel, renderCost: renderSubagentCost,
+    control: (jobId, action, text) => {
+      if (!sessionId || S.switchingSession || S.state?.sessionId !== sessionId) throw Error('会话已切换，请重新打开任务');
+      return window.halo.subagentControl({ sessionId, toolCallId, jobId, action, ...(text ? { text } : {}) });
+    },
+  });
+  return { card: subagents.card, toolName: 'delegate_tasks', startedAt, subagents };
+}
+
+function finishSubagents(rec, jobs, end, error = '', durationMs = undefined) {
+  rec.subagents.finish(jobs, end, error, durationMs);
+  const turn = rec.card.closest('.turn');
+  if (!turn) return;
+  for (const message of subagentUsageMessages(jobs, end)) {
+    (turn.__turnCost ||= new TurnCost()).add(message);
+  }
+}
+
 function onToolStart(ev) {
   const { toolCallId, toolName, args } = ev;
   if (S.activeTools.has(toolCallId) && S.toolCards.has(toolCallId)) return;
-  collapseThink(); // 工具开跑前收起思考阶段，只留一行摘要
+  collapseThink(ev.stepAt);
   S.activeTools.set(toolCallId, toolName);
   setStreamingUI(true);
   const turn = ensureTurn();
-  turn.__toolCount = (turn.__toolCount || 0) + 1;
-  updateTurnStatus();
+  const startedAt = ev.stepAt || Date.now();
+  if (toolName === 'delegate_tasks') {
+    const rec = subagentRecord(toolCallId, args, startedAt, S.state?.sessionId);
+    S.toolCards.set(toolCallId, rec);
+    insertTurnContent(turn, rec.card);
+    updateTurnStatus();
+    scrollDown();
+    return;
+  }
 
   // 时间线工具步骤：动作 + 目标；输出按需展开，搜索类结果默认展示。
   const card = document.createElement("div");
@@ -1660,9 +1741,7 @@ function onToolStart(ev) {
   if (toolName === 'image_generate' || (toolName === 'video_generate' && args?.action === 'status')) {
     card.classList.add('has-progress-card');
   }
-  insertTurnContent(turn, card);
-  compactToolTimeline(turn);
-  updateTurnStatus();
+  stepTimings.set(card, { start: startedAt });
   S.toolCards.set(toolCallId, {
     card,
     out: $(".tool-out", card),
@@ -1672,8 +1751,11 @@ function onToolStart(ev) {
     command: (args && (args.command || args.cmd)) || "",
     args: args || {},
     toolName,
-    startedAt: Date.now(),
+    startedAt,
   });
+  insertTurnContent(turn, card);
+  compactToolTimeline(turn);
+  updateTurnStatus();
   if (toolName === 'desktop_control') {
     if (setDesktopProgress(S.toolCards.get(toolCallId))) updateTurnStatus();
   } else if (toolName === 'image_generate') {
@@ -1719,6 +1801,10 @@ function onToolUpdate(ev) {
   const rec = S.toolCards.get(ev.toolCallId);
   if (!rec) return;
   const partialOutput = ev.partialResult || ev.partial || ev.result;
+  if (rec.subagents) {
+    rec.subagents.update(partialOutput?.details?.subagents);
+    return;
+  }
   if (rec.imageProgress && partialOutput?.details?.imageProgress) {
     rec.imageProgress.update(partialOutput.details.imageProgress);
   }
@@ -1784,9 +1870,14 @@ function onToolEnd(ev) {
 
   if (!rec) return;
   // elapsed + 状态点
+  const end = ev.stepAt || Date.now();
+  if (rec.subagents) {
+    const error = isError ? result?.content?.find(c => c.type === 'text')?.text || '委派失败' : '';
+    finishSubagents(rec, result?.details?.subagents, end, error, ev.durationMs);
+    return;
+  }
   rec.card.querySelector('.video-confirmation')?.remove();
-  const secs = (Date.now() - rec.startedAt) / 1000;
-  rec.elapsedEl.textContent = secs >= 0.5 ? (secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs)) : "";
+  finishToolTiming(rec, end, ev.durationMs);
   rec.card.classList.remove("running");
 
   let text = "";
@@ -1810,7 +1901,7 @@ function onToolEnd(ev) {
   }
   const turn = rec.card.closest('.turn');
   if (!isError) {
-    collectArtifactResult(turn, rec.toolName, text, secs * 1000, result?.details);
+    collectArtifactResult(turn, rec.toolName, text, rec.startedAt ? end - rec.startedAt : ev.durationMs, result?.details);
     // The completed file is deliverable now, even if the assistant continues
     // thinking or running unrelated tools before its final response.
     if (turn?.isConnected && ['video_generate','image_generate'].includes(rec.toolName)) {
@@ -1865,31 +1956,161 @@ function onToolEnd(ev) {
 
 /* ---- queue ---- */
 
+let renderedQueueSession;
+const queueOrder = createQueueOrder($('#queueRow'), async (kind, index, toIndex) => {
+  const sessionId = renderedQueueSession, revision = S.queued.revision;
+  if (S.switchingSession || !sessionId || S.state?.sessionId !== sessionId) return false;
+  try {
+    const result = await window.halo.reorderQueued({ sessionId, revision, kind, index, toIndex, queue: S.queued[kind] });
+    if (!result.ok) throw Error(result.error || '调整顺序失败');
+    return S.state?.sessionId === sessionId && S.queued.revision === revision + 1;
+  } catch (error) {
+    if (S.state?.sessionId === sessionId) toast(error.message || '调整顺序失败', 'err');
+    return false;
+  }
+});
+
 function syncQueueActions() {
   if (!S.queued.followUp.length) return;
   const active = S.streaming || S.state?.isCompacting || compactingSessions.has(S.state?.sessionId);
   for (const button of $$('.queue-promote', $('#queueRow'))) button.hidden = !active;
 }
 
+/** @type {IntersectionObserver | undefined} */
+let queueThumbnails;
+const queueTextLayout = new ResizeObserver(entries => {
+  for (const { target } of entries) {
+    if (!target.isConnected || target.getAttribute('aria-expanded') === 'true') continue;
+    const text = target.querySelector('.queue-text');
+    if (text.scrollWidth > text.clientWidth || text.textContent.includes('\n')) {
+      target.setAttribute('aria-expanded', 'false');
+    } else {
+      target.removeAttribute('aria-expanded');
+    }
+    target.toggleAttribute('disabled', !target.hasAttribute('aria-expanded'));
+  }
+});
+
 function renderQueue() {
   const row = $("#queueRow");
+  queueOrder.cancel();
+  const sessionId = S.state?.sessionId, revision = S.queued.revision;
+  renderedQueueSession = sessionId;
   const items = [
-    ...S.queued.steering.map((t, index) => ({ t, k: "引导", kind: 'steering', index, names: S.queued.steeringAttachments?.[index] || [] })),
-    ...S.queued.followUp.map((t, index) => ({ t, k: "追加", kind: 'followUp', index, names: S.queued.followUpAttachments?.[index] || [] })),
-  ];
+    ...S.queued.steering.map((t, index) => ({ t, kind: /** @type {const} */ ('steering'), index, names: S.queued.steeringAttachments?.[index] || [] })),
+    ...S.queued.followUp.map((t, index) => ({ t, kind: /** @type {const} */ ('followUp'), index, names: S.queued.followUpAttachments?.[index] || [] })),
+  ].map(item => ({ ...item, ...userMessageFiles(item.t) }));
+  const preview = S.queuedPreview;
+  if (preview && !items.some(item => item.files.some(file => resolvePreviewPath(file.path, S.state?.cwd) === preview.path))) {
+    S.queuedPreview = null;
+    if (preview.request === portPreviewRequest) resetPreview();
+  }
+  queueThumbnails?.disconnect();
+  queueTextLayout.disconnect();
+  row.replaceChildren();
   row.hidden = items.length === 0;
   row.setAttribute("aria-label", `等待消息，共 ${items.length} 条`);
-  row.innerHTML = items.map((i) =>
-    `<div class="queue-chip">
-      <div class="queue-summary" title="${esc([i.t, ...i.names.map((name) => `图片：${name}`)].filter(Boolean).join('\n'))}">
+  if (!items.length) return;
+
+  // Only fetch small previews for visible attachments, never full images on queue updates.
+  const previews = new WeakMap();
+  queueThumbnails = new IntersectionObserver((entries, observer) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      observer.unobserve(target);
+      const queued = previews.get(target);
+      window.halo.queueImage({ ...queued, thumbnail: true }).then(reply => {
+        if (!reply?.ok || !reply.data || !target.isConnected) return;
+        const image = new Image();
+        image.alt = '';
+        image.onload = () => target.replaceChildren(image);
+        image.src = reply.data;
+      }).catch(() => {}); // Keep the image icon when no thumbnail is available.
+    }
+  }, { root: row });
+
+  for (const { text, files, kind, index, names } of items) {
+    const steering = kind === 'steering';
+    const counts = [names.length && `${names.length} 张图片`, files.length && `${files.length} 个文件`].filter(Boolean);
+    const chip = document.createElement('div');
+    chip.className = 'queue-chip';
+    chip.dataset.queueKind = kind;
+    chip.innerHTML = `
+      <button type="button" class="queue-summary" aria-expanded="false">
         <svg class="queue-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4v8a2 2 0 0 0 2 2h8m-3-3 3 3-3 3M9 5h6M9 8h4"/></svg>
-        <span class="queue-text">${esc(i.t || (i.names.length ? `图片 ${i.names.length} 张` : "消息"))}</span>
-        ${i.names.length || i.k === '引导' ? `<small>${[i.names.length ? `图片 ${i.names.length} 张` : '', i.k === '引导' ? '调整方向' : ''].filter(Boolean).join(' · ')}</small>` : ''}
-      </div>
-      <div class="queue-actions"><button class="queue-edit" data-kind="${i.kind}" data-index="${i.index}">重新编辑</button>${i.k === '追加' ? `<button class="queue-promote" data-index="${i.index}">介入当前任务</button>` : ''}<button class="queue-remove" data-kind="${i.kind}" data-index="${i.index}">撤回</button></div>
-    </div>`).join("");
+        ${steering ? '<small>调整方向</small>' : ''}
+        <span class="queue-text">${esc(text || counts.join(' · ') || '消息')}</span>
+        <svg class="queue-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+      </button>
+      <div class="queue-actions"><button class="queue-edit" data-kind="${kind}" data-index="${index}">重新编辑</button>${steering ? '' : `<button class="queue-promote" data-index="${index}">介入当前任务</button>`}<button class="queue-remove" data-kind="${kind}" data-index="${index}">撤回</button></div>`;
+    if (S.queued[kind].length > 1 && Number.isSafeInteger(revision)) {
+      queueOrder.addGrip(chip, index, S.queued[kind].length, text || counts.join('，'));
+    }
+    const summary = $('.queue-summary', chip);
+    if (counts.length) summary.title = trunc([text, ...names, ...files.map(file => file.name)].filter(Boolean).join('\n'), 260);
+    queueTextLayout.observe(summary);
+    summary.addEventListener('click', () => {
+      summary.setAttribute('aria-expanded', String(summary.getAttribute('aria-expanded') !== 'true'));
+    });
+    row.append(chip);
+    if (!counts.length) continue;
+    const attachments = document.createElement('div');
+    attachments.className = 'queue-attachments';
+    attachments.setAttribute('role', 'group');
+    attachments.setAttribute('aria-label', counts.join('，'));
+    const gallery = names.map((name, imageIndex) => ({ name, queued: { sessionId, kind, index, revision, imageIndex } }));
+    for (const { name, queued } of gallery) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'queue-image';
+      button.title = name;
+      button.setAttribute('aria-label', `查看图片 ${name}`);
+      button.innerHTML = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>';
+      button.addEventListener('click', () => {
+        if (S.switchingSession || S.state?.sessionId !== sessionId) return;
+        openImagePreview('', name, gallery, queued.imageIndex);
+      });
+      attachments.append(button);
+      if (names.length === 1 && !files.length) {
+        chip.classList.add('queue-single-image');
+        const caption = document.createElement('button');
+        caption.type = 'button';
+        caption.className = 'queue-image-name';
+        caption.title = `查看图片 ${name}`;
+        caption.textContent = name;
+        caption.tabIndex = -1;
+        caption.addEventListener('click', () => button.click());
+        chip.append(caption);
+      }
+      if (sessionId && Number.isSafeInteger(revision)) {
+        previews.set(button, queued);
+        queueThumbnails.observe(button);
+      }
+    }
+    for (const file of files) {
+      const card = attachmentCard(file, true);
+      card.classList.add('queue-file');
+      card.title = file.path;
+      attachments.append(card);
+    }
+    const extra = Array.from(attachments.querySelectorAll('button')).slice(3);
+    if (extra.length) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'queue-more';
+      const expand = (open) => {
+        for (const card of extra) card.hidden = !open;
+        more.setAttribute('aria-expanded', String(open));
+        more.textContent = open ? '收起' : `+${extra.length}`;
+        more.title = open ? '收起附件' : `查看全部附件（${counts.join('，')}）`;
+      };
+      expand(false);
+      more.addEventListener('click', () => expand(more.getAttribute('aria-expanded') !== 'true'));
+      attachments.append(more);
+    }
+    chip.append(attachments);
+  }
   syncQueueActions();
-  const sessionId = S.state?.sessionId, revision = S.queued.revision;
   const queues = { steering: [...S.queued.steering], followUp: [...S.queued.followUp] };
   for (const button of $$('.queue-promote', row)) button.addEventListener('click', async () => {
     const actions = $$('button', button.parentElement);
@@ -2160,10 +2381,10 @@ async function send() {
 
   try {
     const messageText = [text, ...sent.files.map(file => `@"${file.path.replace(/\\/g, "/")}"`)].filter(Boolean).join("\n");
+    const attachments = sentImages.length ? { images: sentImages.map(toPiImage), names: sentImages.map(image => image.name) } : undefined;
     const result = queued
-      ? await window.halo.followUp(messageText,
-        sentImages.length ? { images: sentImages.map(toPiImage), names: sentImages.map((image) => image.name) } : undefined, focus.sessionId)
-      : await window.halo.prompt(messageText, { preview: currentPreviewContext(), ...(sentImages.length ? { images: sentImages.map(toPiImage) } : {}) }, focus.sessionId);
+      ? await window.halo.followUp(messageText, attachments, focus.sessionId)
+      : await window.halo.prompt(messageText, { preview: currentPreviewContext(), ...attachments }, focus.sessionId);
     if (result?.ok === false) throw new Error(result.error || "指令执行失败");
   } catch (e) {
     toast(`发送失败：${e?.message || e}`, "err");
@@ -2195,6 +2416,25 @@ function requestAttachmentSize(file, label, type) {
   }, 0);
 }
 
+/** @param {{name:string, path:string}} file */
+function attachmentCard(file, queued = false) {
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "message-file";
+  const extLabel = file.name.includes('.') ? file.name.split('.').pop().toUpperCase() : '文件';
+  card.innerHTML = `<span class="message-file-icon" aria-hidden="true">${fileIconFor(file.name)}</span><span class="message-file-info"><span class="message-file-name">${esc(file.name)}</span><span class="message-file-type">${esc(extLabel)}</span></span><svg class="message-file-open" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>`;
+  card.title = `预览 ${file.name}`;
+  card.setAttribute('aria-label', `预览 ${file.name}`);
+  const typeLabel = card.querySelector('.message-file-type');
+  requestAttachmentSize(file.path, typeLabel, typeLabel.textContent);
+  card.addEventListener('click', () => {
+    if (queued && S.switchingSession) return;
+    void setPreview(file.path, true, { attachment: true, queueCard: queued ? card : undefined })
+      .catch(error => toast(`预览失败：${error.message}`, 'err'));
+  });
+  return card;
+}
+
 function renderUserMsg(text, images, historyHost = S.historyHost, timestamp = null) {
   const display = userMessageFiles(text);
   text = display.text;
@@ -2212,19 +2452,7 @@ function renderUserMsg(text, images, historyHost = S.historyHost, timestamp = nu
     const files = document.createElement("div");
     files.className = "message-files";
     files.setAttribute("aria-label", "上传的文件");
-    for (const file of display.files) {
-      const card = document.createElement("button");
-      card.type = "button";
-      card.className = "message-file";
-      const extLabel = file.name.includes('.') ? file.name.split('.').pop().toUpperCase() : '文件';
-      card.innerHTML = `<span class="message-file-icon" aria-hidden="true">${fileIconFor(file.name)}</span><span class="message-file-info"><span class="message-file-name">${esc(file.name)}</span><span class="message-file-type">${esc(extLabel)}</span></span><svg class="message-file-open" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>`;
-      card.title = `预览 ${file.name}`;
-      card.setAttribute('aria-label', `预览 ${file.name}`);
-      const typeLabel = card.querySelector('.message-file-type');
-      requestAttachmentSize(file.path, typeLabel, typeLabel.textContent);
-      card.addEventListener('click', () => { void setPreview(file.path, true, { attachment: true }).catch(error => toast(`预览失败：${error.message}`, 'err')); });
-      files.appendChild(card);
-    }
+    for (const file of display.files) files.appendChild(attachmentCard(file));
     wrap.appendChild(files);
   }
   $$(".imgs img", wrap).forEach((img) => {
@@ -2291,6 +2519,8 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
   };
   const msgs = [...(view.messages || [])];
   if (view.partial) msgs.push({ ...view.partial, __partial: true });
+  const live = !earlier && !!view.state?.isStreaming;
+  const liveAfter = live ? msgs.findLastIndex(m => m.role === 'user') : msgs.length;
   // 历史回放不播入场动效（切换会话/启动时保持安静）
   // Build off-screen so intermediate chunks never paint or change scroll position.
   const toolCards = new Map(); // toolCallId -> 卡片引用，用于回填 toolResult
@@ -2316,6 +2546,11 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
       const rec = toolCards.get(m.toolCallId);
       if (rec) {
         const text = (m.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+        if (rec.subagents) {
+          finishSubagents(rec, m.subagents ?? m.details?.subagents, stepTimings.get(rec.card)?.end || timestamp,
+            m.isError ? text || '委派失败' : '', m.durationMs);
+          return;
+        }
         if (!m.isError) collectArtifactResult(context.turn, rec.toolName, text,
           m.timestamp && rec.startedAt ? timestamp - rec.startedAt : undefined, m.details);
         rec.out.dataset.has = "1";
@@ -2327,16 +2562,14 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
           text,
           details: m.details,
           isError: m.isError,
-          readImage: readImageSource(rec, m.content || [], text, (view.before || 0) + index, m.toolCallId),
+          readImage: readImageSource(rec, m.content || [], text, m.imageMessage ?? (start + index), m.toolCallId),
           onOpenFile: openToolFile,
         });
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
         rec.card.classList.remove("running");
         rec.card.classList.add(toolOutcome(m.isError, text));
-        if (m.timestamp && rec.startedAt) {
-          const secs = (timestamp - rec.startedAt) / 1000;
-          if (secs >= 0.5) rec.elapsedEl.textContent = (secs < 60 ? `${secs.toFixed(1)}秒` : formatDuration(secs));
-        }
+        const timing = stepTimings.get(rec.card);
+        finishToolTiming(rec, timing?.end || timestamp, m.durationMs);
       }
       return;
     }
@@ -2349,6 +2582,10 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
     turn.__startedAt = turnStart;
     turn.__endedAt = savedTiming?.end || timestamp;
     turn.__estimated = !savedTiming;
+    // The SDK may already be streaming tool arguments while the thinking
+    // interval is still open. Only resume the newest unfinished block.
+    const liveThought = m.__partial && m.content?.findLast(c => c.type === 'thinking' &&
+      (c.stepTiming?.start ? !c.stepTiming.end : c === m.content.at(-1)));
     for (const c of m.content || []) {
       if (c.type === "thinking") {
         if (!c.thinking || !c.thinking.trim()) continue;
@@ -2359,12 +2596,27 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         turn.appendChild(d);
         $(".think-body", d).innerHTML = rich(c.thinking);
         $(".think-preview", d).textContent = thinkPreviewText(c.thinking);
-        if (m.__partial) {
-          S.thinkStreamed = true;
-          S.thinking = { el: d, body: $(".think-body", d), label: $(".think-label", d), preview: $(".think-preview", d), buf: c.thinking, t0: view.startedAt || Date.now() };
+        if (m.__partial) S.thinkStreamed = true;
+        const timing = index > liveAfter && c.stepTiming;
+        if (timing?.start) stepTimings.set(d, timing);
+        if (c === liveThought) {
+          const t0 = timing?.start || timestamp || 0;
+          d.classList.add('running');
+          if (t0) stepTimings.set(d, { start: t0 });
+          S.thinking = { el: d, body: $(".think-body", d), label: $(".think-label", d), preview: $(".think-preview", d), buf: c.thinking, t0 };
+        } else if (timing?.end) {
+          $(".think-label", d).textContent = formatDuration(Math.max(1, (timing.end - timing.start) / 1000));
         }
       } else if (c.type === "toolCall") {
         // 与实时渲染一致的工具时间线，输出区待对应 toolResult 回填
+        const timing = index > liveAfter && view.toolTimings?.[c.id];
+        if (c.name === 'delegate_tasks') {
+          const rec = subagentRecord(c.id, c.arguments, timing?.start || timestamp, view.state?.sessionId || S.state?.sessionId);
+          if (timing?.start) stepTimings.set(rec.card, timing);
+          toolCards.set(c.id, rec);
+          turn.appendChild(rec.card);
+          continue;
+        }
         const card = document.createElement("div");
         card.className = "tool running" + (FILE_TOOLS.has(c.name) ? " is-file-tool" : "");
         card.dataset.tool = c.name;
@@ -2382,12 +2634,13 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         const out = $(".tool-out", card);
         wireToolDetails(card, c.arguments, { toolName: c.name, onOpenFile: openToolFile });
         turn.appendChild(card);
+        if (timing?.start) stepTimings.set(card, timing);
         toolCards.set(c.id, {
           card, out, arg: $(".tool-arg", card), elapsedEl: $(".tool-elapsed", card), toolName: c.name,
           args: c.arguments || {},
           prompt: c.arguments?.prompt || '',
           referenceCount: Array.isArray(c.arguments?.references) ? c.arguments.references.length : 0,
-          startedAt: m.timestamp ? new Date(m.timestamp).getTime() : 0,
+          startedAt: timing?.start || timestamp || 0,
         });
       } else if (c.type === "text") {
         if (!c.text || !c.text.trim()) continue;
@@ -2428,7 +2681,6 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
   });
   if (switchSeq !== S.sessionSwitchSeq) return;
   // 没等到结果的工具调用：会话仍在执行则交给实时事件流续接（同步到 S.toolCards），否则标成完成
-  const live = !earlier && !!view.state?.isStreaming;
   for (const [id, rec] of toolCards) {
     if (rec.card.classList.contains("running") && live && context.turn?.contains(rec.card)) {
       // The SDK may already have streamed the next call's arguments. Its
@@ -2437,7 +2689,10 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
         rec.card.remove();
         continue;
       }
-      if (rec.toolName === 'image_generate') {
+      if (!stepTimings.has(rec.card) && rec.startedAt) stepTimings.set(rec.card, { start: rec.startedAt });
+      if (rec.subagents) {
+        rec.subagents.update(view.subagentProgress?.[id]);
+      } else if (rec.toolName === 'image_generate') {
         rec.card.classList.add('has-progress-card');
         const ownerTurn = rec.card.closest('.turn');
         rec.imageProgress = mountImageProgress(ownerTurn,
@@ -2455,6 +2710,10 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
       continue;
     }
     if (rec.card.classList.contains("running")) {
+      if (rec.subagents) {
+        finishSubagents(rec, null, stepTimings.get(rec.card)?.end);
+        continue;
+      }
       rec.card.classList.remove("running");
       rec.card.classList.add("done");
       rec.out.dataset.has = "1";
@@ -2466,7 +2725,6 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
     turn.__history = false;
     turn.__estimated = false;
     turn.__startedAt = view.startedAt || turnStart || Date.now();
-    turn.__toolCount = $$(".tool", turn).length;
     compactToolTimeline(turn);
     S.activeTools = view.activeTools ? new Map(Object.entries(view.activeTools))
       : new Map([...S.toolCards].map(([id, rec]) => [id, rec.toolName]));
@@ -2680,6 +2938,7 @@ async function restoreWorkspace() {
 }
 
 function setConversationWaiting(waiting) {
+  if (waiting) S.nextPrompt?.dismiss();
   $("#conversationWaiting").hidden = !waiting;
   if (waiting) $("#chat").setAttribute("aria-busy", "true");
   else $("#chat").removeAttribute("aria-busy");
@@ -2769,6 +3028,7 @@ function clearChat(preserveMessages = false) {
   S.turn = null;
   S.assistantText = "";
   S.thinking = null;
+  S.thinkStreamed = false;
   S.activeTools.clear();
   S.retrying = false;
   S.activity = [];
@@ -2954,7 +3214,8 @@ function wireUI() {
   const liveCall = initLiveCall({ getSessionId: () => S.state?.ready && !S.switchingSession ? S.state.sessionId : null,
     configure: () => liveSettings.open(), showError: message => toast(message, 'err') });
   liveSettings = initLiveSettings({ openSettings, onPreviewChange: liveCall.preview });
-  initWelcome({ input: $("#input"), drafts: composerDrafts, isReady: () => S.state?.ready, resizeComposer });
+  const restorePlaceholder = initWelcome({ input: $("#input"), drafts: composerDrafts, isReady: () => S.state?.ready, resizeComposer });
+  S.nextPrompt = initNextPrompt({ input: $("#input"), state: S, drafts: composerDrafts, restorePlaceholder, resizeComposer });
   $("#btnOpenFile").addEventListener("click", () => openFileExternally(S.previewFile));
   // window controls
   $("#winMin").addEventListener("click", () => window.halo.minimize());
@@ -3124,6 +3385,7 @@ function wireUI() {
   input.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (handleMentionKey(e)) return;
+    if (S.nextPrompt.handleKey(e)) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (e.altKey) {
@@ -3152,6 +3414,7 @@ function wireUI() {
       else abort();
       return;
     }
+    input.focus({ preventScroll: true });
     send();
   });
 
@@ -3166,7 +3429,7 @@ function wireUI() {
   $("#ctxQuota").addEventListener("click", openUsageDetails);
   $('#openVideoUsage').addEventListener('click', openVideoUsage);
   $('#refreshVideoUsage').addEventListener('click', openVideoUsage);
-  $("#refreshUsageDetail").addEventListener("click", openUsageDetails);
+  $("#refreshUsageDetail").addEventListener("click", () => refreshUsageDetails());
 
   // Paste images or native files into the composer.
   input.addEventListener("paste", (e) => {
@@ -3474,6 +3737,7 @@ function resetPreview() {
   portPreviewRequest++;
   previewService = null; selectedPortKey = null; updatePortSelection();
   S.previewFile = null;
+  S.queuedPreview = null;
   fileEditor.detach(); $('#btnOpenFile').hidden = true; $('#pvMode').hidden = true;
   $('#pvBody').innerHTML = previewEmpty();
   $('#pvName').textContent = '未选择文件';
@@ -3550,8 +3814,8 @@ function mountDocumentResult(body, data, loadPage, request) {
   }
 }
 
-/** @param {string} p @param {boolean} [force] @param {{ reveal?: boolean, attachment?: boolean }} [options] */
-async function setPreview(p, force, { reveal = true, attachment } = {}) {
+/** @param {string} p @param {boolean} [force] @param {{ reveal?: boolean, attachment?: boolean, queueCard?: HTMLElement }} [options] */
+async function setPreview(p, force, { reveal = true, attachment, queueCard } = {}) {
   const DOC_PREVIEW_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt']);
   const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif']);
   const VIDEO_PREVIEW_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogv']);
@@ -3564,16 +3828,27 @@ async function setPreview(p, force, { reveal = true, attachment } = {}) {
   if (!p) return;
   const remembered = sessionPreviewState.target();
   attachment ??= remembered?.attachment === true && normPath(remembered.file || '') === normPath(p);
+  const sessionSeq = S.sessionSwitchSeq;
   if (reveal && window.innerWidth < 1120 && !await ensurePreviewWidth()) return;
-  if (reveal) setPreviewCollapsed(false);
+  if (attachment && sessionSeq !== S.sessionSwitchSeq) return;
+  if (queueCard) {
+    if (!queueCard.isConnected) return;
+    document.querySelector('.term-open')?.classList.remove('term-open');
+    $('#btnTerm').classList.remove('active');
+    closePreviewAddress();
+  }
+  if (reveal) setPreviewCollapsed(false, { remember: !queueCard });
   if (!force && S.previewFile === p) return;
   const request = ++portPreviewRequest;
   previewService = null; selectedPortKey = null; updatePortSelection();
   $('#btnBrowser').classList.remove('active');
   $('#btnBrowser').title = '浏览器预览';
   $('#btnBrowser').setAttribute('aria-label', '浏览器预览');
-  S.previewFile = p;
-  sessionPreviewState.rememberTarget({ kind: "file", file: p, mode: S.previewMode, ...(attachment ? { attachment: true } : {}) });
+  // A pending attachment is temporary. Never persist its path or pass it on
+  // as the workspace file in the next prompt's preview context.
+  S.queuedPreview = queueCard ? { path: p, request } : null;
+  S.previewFile = queueCard ? null : p;
+  if (!queueCard) sessionPreviewState.rememberTarget({ kind: "file", file: p, mode: S.previewMode, ...(attachment ? { attachment: true } : {}) });
   $("#btnOpenFile").hidden = !p;
   const baseName = p.split(/[\\/]/).pop() || "";
   const dotIdx = baseName.lastIndexOf(".");
@@ -3878,9 +4153,10 @@ async function openConversationImagePreview(img) {
   }
 }
 
+/** @param {{src?:string, name:string, ref?:{message:number,part:number,inline?:number}, queued?:AppQueueImage}[]} [gallery] */
 function openImagePreview(src, name = "截图", gallery = [{ src, name }], initialIndex = 0) {
-  /** @type {{src?:string, name:string, ref?:{message:number,part:number,inline?:number}}[]} */
-  let items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
+  /** @type {typeof gallery} */
+  const items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
   let index = Math.max(0, Math.min(items.length - 1, Number(initialIndex) || 0));
   let displayed = index, request = 0;
   const seq = S.sessionSwitchSeq, sessionId = S.state?.sessionId;
@@ -3895,13 +4171,15 @@ function openImagePreview(src, name = "截图", gallery = [{ src, name }], initi
     index = (next + items.length) % items.length;
     const item = items[index];
     let source = item.src;
-    if (item.ref) {
+    if (item.ref || item.queued) {
       if (seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
-      const reply = await window.halo.historyImage(sessionId, item.ref).catch(() => null);
+      const reply = await (item.queued ? window.halo.queueImage(item.queued)
+        : window.halo.historyImage(sessionId, item.ref)).catch(() => null);
       if (ticket !== request || !dialog.isConnected || seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
-      if (!reply?.ok) {
+      if (!reply?.ok || !reply.data) {
         index = displayed;
-        toast("读取历史图片失败，请重试", "err");
+        if (item.queued && !image.hasAttribute('src')) modalMotion.close(dialog);
+        toast(item.queued ? "图片暂不可用，请重新查看队列" : "读取历史图片失败，请重试", "err");
         return;
       }
       // Don't cache the bytes in the gallery. Only the visible image owns them.
@@ -3958,6 +4236,7 @@ function openImagePreview(src, name = "截图", gallery = [{ src, name }], initi
 }
 
 function renderAttachments() {
+  S.nextPrompt?.dismiss();
   S.composerRevision++;
   const row = $("#attachRow");
   row.hidden = S.images.length === 0 && S.files.length === 0;
@@ -4382,6 +4661,7 @@ function closeModal(m) {
   const el = m || modalMotion.top();
   if (!el) return;
   if (el.id === 'videoUsageModal') closeVideoUsage();
+  if (el.id === 'usageDetailModal') closeUsageDetails();
   if (el.id === 'digitalHumanModal') digitalHuman?.close();
   if (el.id === 'settingsModal') {
     digitalHuman?.closeProfile();
@@ -4426,12 +4706,13 @@ function scrollDown(force = false) {
    auth / login modal（与 pi CLI 共享 ~/.pi/agent/auth.json）
    ============================================================ */
 const {
-  setAuthFilter, openAuthModal, renderAuthRows,
+  setAuthFilter, openAuthModal, renderAuthRows, switchAccount,
   onAuthListClick, saveApiKey, beginAccountRename, onAuthEvent, updateAuthSummary,
 } = createAuthModal({
   $, S, esc, formatQuotaShort, toast, openModal,
   relTime: (iso) => relTime(iso),
   quotaRefresh, renderQuotaChip, loadQuota, loadModels, applyState,
+  onAccountChange: () => { S.nextPrompt?.dismiss(); return syncUsageAccount(true); },
   confirmResetMs: CONFIRM_RESET_MS,
 });
 
@@ -4447,18 +4728,51 @@ const relTime = (iso) => {
   if (d < 86400 * 365) return Math.floor(d / 86400 / 30) + " 个月前";
   return Math.floor(d / 86400 / 365) + " 年前";
 };
+const wallpaperQuick = $('#wallpaperQuick');
+const wallpaperRange = $('#wallpaperTransparency');
 function syncWallpaperTransparency() {
   const cover = parseFloat(document.documentElement.style.getPropertyValue('--wallpaper-cover'));
   const value = Math.round(100 * (1 - (Number.isFinite(cover) ? cover : .65)));
-  $('#wallpaperTransparency').value = String(value);
+  wallpaperQuick.hidden = !document.documentElement.dataset.wallpaper;
+  wallpaperRange.value = String(value);
   $('#wallpaperTransparencyValue').value = value + '%';
+  $('#wallpaperQuickValue').textContent = String(value);
+  wallpaperQuick.setAttribute('aria-valuenow', String(value));
+  wallpaperQuick.setAttribute('aria-valuetext', value + '%');
 }
-$('#wallpaperTransparency').addEventListener('input', (event) => {
-  if (!(event.target instanceof HTMLInputElement)) return;
-  const value = Number(event.target.value);
+function saveWallpaperTransparency() {
+  const value = wallpaperRange.valueAsNumber;
   document.documentElement.style.setProperty('--wallpaper-cover', String(1 - value / 100));
   try { localStorage.setItem('halo-wallpaper-transparency', String(value)); } catch {}
   syncWallpaperTransparency();
+}
+wallpaperRange.addEventListener('input', saveWallpaperTransparency);
+function adjustWallpaperTransparency(change) {
+  const previous = wallpaperRange.value;
+  wallpaperRange.stepUp(change);
+  if (wallpaperRange.value !== previous) saveWallpaperTransparency();
+}
+// A wheel notch adjusts five points. Accumulate smaller trackpad deltas for fine control.
+let wheelPixels = 0;
+wallpaperQuick.addEventListener('pointerleave', () => { wheelPixels = 0; });
+wallpaperQuick.addEventListener('wheel', event => {
+  if (wallpaperQuick.hidden || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  event.preventDefault();
+  const delta = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+    ? Math.max(-100, Math.min(100, event.deltaY)) : Math.sign(event.deltaY) * 100;
+  if (wheelPixels * delta < 0) wheelPixels = 0;
+  wheelPixels += delta;
+  const change = Math.trunc(wheelPixels / 20);
+  wheelPixels %= 20;
+  if (change) adjustWallpaperTransparency(-change);
+}, { passive: false });
+wallpaperQuick.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const change = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1,
+    PageUp: 10, PageDown: -10, Home: -100, End: 100 }[event.key];
+  if (change == null) return;
+  event.preventDefault();
+  adjustWallpaperTransparency(change);
 });
 function syncThemeChoices() {
   syncWallpaperTransparency();
@@ -4517,8 +4831,12 @@ const packagePanel = createPackagePanel({
 
 /* ---- 用量统计 ---- */
 const {
-  openVideoUsage, closeVideoUsage, openUsageDetails, loadUsage,
-} = createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory });
+  openVideoUsage, closeVideoUsage, openUsageDetails, closeUsageDetails, refreshUsageDetails, syncUsageAccount, loadUsage,
+} = createUsagePanel({
+  $, S, esc, fmtTokens, toast, openModal, initVideoHistory, switchAccount,
+  loadQuota: (provider, force) => quotaRefresh.enqueue(provider, force),
+  manageAccounts() { closeModal($('#usageDetailModal')); void openAuthModal(); },
+});
 
 /* ============================================================
    tiny rich text (safe markdown-lite)

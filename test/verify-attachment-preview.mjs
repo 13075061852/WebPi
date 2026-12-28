@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { previewAttachment, attachmentFileMetadata } from '../src/main/attachment-preview.mjs';
+import { registerWorkspaceIpc } from '../src/main/ipc/media-and-workspace.mjs';
 import { formatFileSize } from '../src/renderer/js/file-size.mjs';
 
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'halo-attachment-preview-'));
@@ -16,6 +17,23 @@ try {
   assert.deepEqual(await attachmentFileMetadata([file], message(file)), [{ file, bytes: Buffer.byteLength(result.content) }]);
   assert.deepEqual(await attachmentFileMetadata([file], []), [], 'Metadata cannot inspect another chat or arbitrary local files');
   const empty = path.join(dir, '空文件.txt'); await fs.writeFile(empty, '');
+  const handlers = new Map();
+  const bridge = { session: null, snapshotMessages: () => message(empty) };
+  registerWorkspaceIpc({ bridge, handle: (name, handler) => handlers.set(name, handler) });
+  const readQueued = () => handlers.get('halo:attachment-preview')({ file });
+  const metadata = () => handlers.get('halo:attachment-files')([file, empty]);
+  for (const getter of ['getSteeringMessages', 'getFollowUpMessages']) {
+    const pending = [`附件\n@"${file}"`];
+    bridge.session = { [getter]: () => pending };
+    assert.equal((await readQueued()).content, result.content);
+    assert.deepEqual((await metadata()).map(item => item.file), [file, empty]);
+    pending.splice(0, 1, `正文 @"${file}"`);
+    await assert.rejects(readQueued(), /不属于当前对话/);
+    assert.deepEqual(await metadata(), [{ file: empty, bytes: 0 }]);
+    pending.push(`@"${file}"`);
+    bridge.session = null;
+    await assert.rejects(readQueued(), /不属于当前对话/);
+  }
   assert.deepEqual(await attachmentFileMetadata([empty], message(empty)), [{ file: empty, bytes: 0 }]);
   for (const [bytes, label] of [[0,'0 B'],[1023,'1023 B'],[1024,'1.0 KB'],[1048576,'1.0 MB'],[1073741824,'1.0 GB'],[undefined,'大小未知'],[-1,'大小未知']]) assert.equal(formatFileSize(bytes), label);
   assert.equal((await previewAttachment(file, 1, [{ role: 'user', content: `@"${file}"` }])).content, result.content);

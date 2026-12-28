@@ -8,6 +8,7 @@ type AppPiImage = { type: 'image'; data: string; mimeType: string };
 type AppImage = { name: string; data: string; mediaType: string };
 type AppFile = { name: string; path: string; size: number };
 type AppQueueItem = { sessionId: string; queue: string[]; index: number; revision: number };
+type AppQueueImage = Omit<AppQueueItem, 'queue'> & { kind: 'steering' | 'followUp'; imageIndex: number };
 // previewDocument's cache is untyped, so describe the two serializable results.
 type AppDocument =
   | { ext: 'docx' | 'xlsx' | 'pptx'; bytes: Uint8Array }
@@ -52,12 +53,16 @@ interface AppApi extends PackageActions {
   setThinking(level: string): PanelReply<AppState>;
   listResources(): PanelReply<ReturnType<AppBridge['listResources']>>;
   promoteQueued(item: AppQueueItem): PanelReply<AppState>;
+  reorderQueued(item: AppQueueItem & { kind: 'steering' | 'followUp'; toIndex: number }): PanelReply<AppState>;
+  subagentControl(request: { sessionId:string; toolCallId:string; jobId:string; action:'stop'|'instruct'|'retry'; text?:string }): PanelReply<unknown>;
+  nextPrompt(request: { sessionId:string; seq:number; cancel?:boolean }): PanelReply<string>;
   removeQueued(item: AppQueueItem & { edit: boolean; kind: 'steering' | 'followUp' }):
     PanelReply<AppState & { queuedDraft?: { text: string; images: AppImage[] } }>;
+  queueImage(item: AppQueueImage & { thumbnail?: boolean }): PanelReply<string>;
   compact(instructions: string, sessionId: string): PanelReply<{
     ok?: boolean; error?: string; tokensBefore?: number; estimatedTokensAfter?: number; summary?: string;
   }>;
-  prompt(text: string, options: { preview?: { kind: string } | null; images?: AppPiImage[] }, sessionId: string): PanelReply<AppState>;
+  prompt(text: string, options: { preview?: { kind: string } | null; images?: AppPiImage[]; names?: string[] }, sessionId: string): PanelReply<AppState>;
   followUp(text: string, attachments: { names: string[]; images: AppPiImage[] } | undefined, sessionId: string): PanelReply<AppState>;
   abort(sessionId: string): PanelReply<AppState>;
   listSessions(): PanelReply<AppSession[]>;
@@ -113,7 +118,7 @@ interface Window {
 }
 
 type AppTurn = HTMLDivElement & {
-  __texts: string[]; __startedAt: number; __toolCount: number;
+  __texts: string[]; __startedAt: number;
   __turnCost?: import('./turn-cost.mjs').TurnCost;
 };
 type AppWebview = import('electron').WebviewTag;

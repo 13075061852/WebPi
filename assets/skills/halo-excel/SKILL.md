@@ -1,28 +1,20 @@
 ---
 name: halo-excel
-description: 创建、读取和修改 Excel（XLSX）工作簿，适用于数据整理、预算表、公式核对、分组汇总、筛选、冻结、数据验证和打印设置。仅需 CSV 或计算结果时无需创建工作簿。
+description: 读写 Excel（XLSX）工作簿，整理数据、汇总预算、核对公式和格式。无需工作簿时直接给 CSV 或结果。
 ---
 
 # Excel 工作簿
 
-按[共享工作流](../office-workflow.md)调用 `office_document`。新建或美化时参考[文档视觉设计标准](../document-design.md)和 `status` 示例目录中的 `excel.cjs`。
+用 `office_document`。只查表名、行列数和公式警告用 `inspect`。读取单元格或编辑时，在 `run` 脚本中用 `const book = new office.ExcelJS.Workbook()` 和 `await book.xlsx.readFile(source)`，检查相关合并区、引用、验证规则与格式。含 XLSM 宏、透视表、切片器或复杂图表时，先确认工具能否无损保留。可编辑图表保留原生对象。
 
-## 读取与编辑
+## 数据与计算
 
-用 `new office.ExcelJS.Workbook()` 创建工作簿。修改前用 `await book.xlsx.readFile(source)` 读取原件，检查工作表名、合并区域、公式引用、验证规则与格式。用 `await book.xlsx.writeFile(file)` 另存 XLSX。
+- 区分源数据、假设与结果，标注单位和期间。长编号和前导零用文本，金额与比率用数值，日期用 `Date`，以 `numFmt` 控制显示。
+- 按需设输入验证、冻结表头和筛选，合计行通常置于筛选范围外。打印检查列宽、`pageSetup.printArea` 与纸张方向。
+- ExcelJS 不重算。公式省略前导等号，如 `{ formula: "SUM(D7:D9)", result: total }`。从源数据独立计算缓存，输入变化同步更新。无法可靠计算时注明待重算，不填占位数字。
 
-区分原始数据、假设和计算结果，标明单位与时间范围。长编号或带前导零的编号写文本，金额与比率写数值，日期写 `Date`，用 `numFmt` 控制显示。
+## 保存与验收
 
-输入区可设数据验证。冻结明细表头，筛选范围包含表头和数据，合计行通常放在范围外。调整列宽、`pageSetup.printArea` 和纸张方向，过宽时分区打印。
+用 `await book.xlsx.writeFile(file)` 另存，按[工作流](../office-workflow.md)验收。核对 `checks` 中的 `sheets`、`formulaWarnings`（详细输出也最多 100 条）和 `calculated`。无警告仍可能缓存过期。重读成品，对照 `cell.formula`、`cell.result` 验证引用与结果，覆盖相关的零、负数、空值、布尔与舍入边界。
 
-## 公式与验收
-
-ExcelJS 不计算公式。公式不带前导等号。例如明细在 D7 至 D9 时，合计可写 `{ formula: "SUM(D7:D9)", result: total }`。从源数据独立算出 `total`，修改输入后同步更新受影响的缓存。无法可靠计算的结果注明待重算，不填占位数字。
-
-核对 `checks` 中的 `sheets`、`formulaWarnings` 和 `calculated`。即使开启详细输出也只返回前 100 条警告。重读成品，用 `cell.formula` 和 `cell.result` 复核引用与结果，包括零、负数、空值、布尔值及舍入边界。没有警告也可能有过期缓存。
-
-`book.calcProperties.fullCalcOnLoad = true` 仅请求下次打开时重算。若需验证实际重算，在可用的电子表格引擎中重算副本后读回比对。导出 PDF 不会更新原工作簿的缓存。
-
-涉及 XLSM 宏、透视表、切片器或复杂图表时，先判断工具能否保留这些对象。ExcelJS 无法保证无损往返，需可编辑图表时保留原生对象或选用具备此能力的引擎，注明静态图片的局限。
-
-[ExcelJS 参考](https://github.com/exceljs/exceljs)
+`book.calcProperties.fullCalcOnLoad = true` 只请求下次打开时重算。需要实测时用表格引擎重算副本再读回比对，导出 PDF 不更新原表缓存。

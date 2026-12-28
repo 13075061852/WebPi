@@ -35,6 +35,19 @@ try {
     assert.deepEqual(events.at(-1).steeringAttachments, []);
     assert.deepEqual(events.at(-1).followUpAttachments, [['报告.png']]);
 
+    // Pi may redirect an ordinary prompt to follow-up after asynchronous input checks.
+    bridge.session.prompt = async (text, options) => {
+      assert.equal(Object.hasOwn(options, 'names'), false, 'Filenames belong to the UI only');
+      await Promise.resolve();
+      if (text === '直接执行') bridge.session.emit({ type:'agent_start' });
+      bridge.session.emit({ type:'queue_update', steering:[], followUp:['后续任务', '异步排队', ...(text === '直接执行' ? ['其他消息'] : [])] });
+    };
+    await bridge.prompt('异步排队', { images:[image, image], names:['异步.png'] });
+    assert.deepEqual(events.at(-1).followUpAttachments, [['报告.png'], ['异步.png', '图片 2']]);
+    await bridge.prompt('直接执行', { images:[image] });
+    assert.deepEqual(events.at(-1).followUpAttachments.at(-1), [], 'A started prompt cannot label an unrelated follow-up');
+    bridge.session.emit({ type:'queue_update', steering:[], followUp:[] });
+
     // SDK input handlers can consume input without emitting queue_update.
     // Exercise both queues while preserving an earlier item and concurrent calls.
     for (const [method, kind, attachmentKey] of [
@@ -54,6 +67,11 @@ try {
         await bridge[method]('已有任务', { images:[image], names:['已有.png'] });
         assert.deepEqual(events.at(-1)[attachmentKey], [['已有.png']]);
       };
+
+      bridge.session[method] = async text => { emitQueue([text]); return 'queued'; };
+      await bridge[method]('混合命名', { images:[image, image, image], names:['截图.png', ' '] });
+      assert.deepEqual(events.at(-1)[attachmentKey], [['截图.png', '图片 2', '图片 3']]);
+      assert.deepEqual(bridge.snapshotView().queued[attachmentKey], events.at(-1)[attachmentKey]);
 
       await startExisting();
       const beforeHandled = events.length;
@@ -93,6 +111,35 @@ try {
       resolveQueued();
       await queued;
       assert.deepEqual(events.at(-1)[attachmentKey], [['已有.png'], ['排队并发.xlsx']], `${method}: cleanup removes only its own concurrent item`);
+
+      // Neither preflight should reserve a position. The SDK acceptance order
+      // determines which attachment names belong to each queue entry.
+      for (const order of [['A', 'B'], ['B', 'A']]) {
+        await startExisting();
+        const gates = { A:Promise.withResolvers(), B:Promise.withResolvers() };
+        const messages = ['已有任务'];
+        bridge.session[method] = async text => {
+          await gates[text].promise;
+          messages.push(text);
+          emitQueue([...messages]);
+          return 'queued';
+        };
+        const pending = {
+          A:bridge[method]('A', { images:[image], names:['A.png'] }),
+          B:bridge[method]('B', { images:[image, image], names:['B.png'] }),
+        };
+        const expected = [['已有.png']];
+        assert.deepEqual(bridge.snapshotView().queued[attachmentKey], expected);
+        for (const key of order) {
+          gates[key].resolve();
+          await pending[key];
+          expected.push(key === 'A' ? ['A.png'] : ['B.png', '图片 2']);
+          assert.deepEqual(events.at(-1)[attachmentKey], expected, `${method}: accepted ${messages.join(', ')}`);
+          assert.deepEqual(bridge.snapshotView().queued[attachmentKey], expected);
+        }
+        emitQueue(messages.slice(1));
+        assert.deepEqual(events.at(-1)[attachmentKey], expected.slice(1));
+      }
     }
   } finally { await bridge.dispose(); }
   console.log('PASS queue image payloads, labels, dequeue alignment, and SDK input dispositions');

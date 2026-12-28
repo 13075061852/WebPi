@@ -1,6 +1,7 @@
 // Real Electron renderer + artifactFiles IPC. All videos and account state are
 // temporary; no model, video provider, or external network is used.
 import assert from 'node:assert/strict';
+import { videoTool } from '../../src/main/video-generation.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,7 +105,8 @@ try {
   const probe = net.createServer();
   probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
-  child = spawn(executable, [bootstrap, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`],
+  // Some Windows drivers advertise H.264 recording but return empty clips.
+  child = spawn(executable, [bootstrap, '--disable-accelerated-video-encode', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`],
     { cwd: root, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-7000); });
   child.on('error', error => { output = error.message; });
@@ -150,6 +152,7 @@ try {
     return output;
   })()`);
   const recordings = clips.map(clip => Buffer.from(clip.data, 'base64'));
+  assert.ok(recordings.every(bytes => bytes.length > 0), 'Both canvas recordings must contain video');
   const size = Math.max(...recordings.map(bytes => bytes.length));
   const bytes = recordings.map(recording => Buffer.concat([recording, Buffer.alloc(size - recording.length)]));
   const digest = bytes.map(value => createHash('sha256').update(value).digest('hex'));
@@ -246,12 +249,17 @@ try {
 
   // Live delivery starts with the provider filename. Final assistant text
   // selects the copied, descriptive filename, without losing its metadata.
+  const prompt = '场景与分镜原稿'.repeat(100);
+  const tool = videoTool(workspace, () => ({ run: async () => ({ ...result, prompt }) }));
+  const generated = await tool.execute('generation', { action: 'generate', prompt });
+  assert.equal(generated.details.prompt, prompt);
+  assert.deepEqual(JSON.parse(generated.content[0].text), result);
   await restore([], 'live-video-copy');
   await evaluate(`(() => {
-    const d=window.__haloDispatch,result=${JSON.stringify(result)};
+    const d=window.__haloDispatch;
     d({type:'agent_start'});
     d({type:'tool_execution_start',toolCallId:'generation',toolName:'video_generate',args:{action:'generate'}});
-    d({type:'tool_execution_end',toolCallId:'generation',toolName:'video_generate',isError:false,result:{content:[{type:'text',text:JSON.stringify(result)}],details:result}});
+    d({type:'tool_execution_end',toolCallId:'generation',toolName:'video_generate',isError:false,result:${JSON.stringify(generated)}});
   })()`);
   await singleDelivery(original, 'Immediate live delivery');
   const streamedText = `短片制作完成。\n▶ [播放 ${path.basename(original)}](${mediaLink(original)})\n\n规格说明。`;

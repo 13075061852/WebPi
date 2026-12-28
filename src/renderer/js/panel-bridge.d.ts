@@ -15,7 +15,7 @@ type ServerRow = {
 };
 type AuthProvider = {
   id: string; name: string; canOAuth: boolean; canApiKey: boolean; configured: boolean; subscription: boolean;
-  accounts?: { id: string; label: string; quota: unknown; plan?: string; savedAt?: number; credentialUnavailable?: boolean }[];
+  accounts?: { id: string; label: string; type?: string; quota: unknown; plan?: string; savedAt?: number; credentialUnavailable?: boolean }[];
   currentId?: string; activeId?: string; hasStored?: boolean; apiKeyName?: string; quotaNotice?: string;
   quotaKind?: string; portalId?: string | null;
 };
@@ -33,7 +33,7 @@ type UsageSummary = {
   daily: (UsageTotals & { date: string })[];
   models: (UsageTotals & { key: string })[];
   projects: (UsageTotals & { cwd: string })[];
-  sessionDetails: (UsageTotals & { cwd: string; name: string; modified: string })[];
+  sessionDetails: (UsageTotals & { cwd: string; name: string; modified: string; today: UsageTotals })[];
 };
 
 type TerminalHistoryStatus = {

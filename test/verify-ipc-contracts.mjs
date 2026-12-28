@@ -33,6 +33,8 @@ vm.runInNewContext(fs.readFileSync('src/preload/preload.cjs','utf8'), {
 const id='session-1', project='C:/项目', file=project+'/草稿.md';
 const image={ type:'image', data:'AA==', mimeType:'image/png' };
 const queued={ sessionId:id, index:0, queue:['follow-up'], revision:0 };
+const reorder={ ...queued, kind:'followUp', toIndex:1, queue:['first','second'] };
+const queueImage={ sessionId:id, kind:'followUp', index:0, revision:1, imageIndex:0 };
 const saved={ path:file, content:'', revision:'f'.repeat(64) };
 const state={ ready:true, sessionId:id, cwd:project };
 const history={ enabled:false, blocked:false };
@@ -50,6 +52,9 @@ const valid = {
   liveChoice:[liveChoice], installSenseVoice:[],
   prompt:['', {images:[image],preview:null}, id], steer:['instruction',undefined,id], followUp:['next',{names:['A'],images:[image]},id],
   abort:[id], compact:[undefined,id], promoteQueued:[queued], removeQueued:[{...queued,kind:'followUp',revision:0,edit:false}],
+  queueImage:[queueImage], reorderQueued:[reorder],
+  subagentControl:[{sessionId:id,toolCallId:'batch',jobId:'job',action:'stop'}],
+  nextPrompt:[{sessionId:id,seq:9}],
   getState:[], snapshotView:[true], historyPage:[id,12], historyImages:[id,12], listSessions:[], openSession:[file], newSession:[], deleteSession:[file], renameSession:[file,'Name'],
   historyIndex:[id,12], historyImage:[id,{ message:0, part:1 }],
   projectSwitch:[project], projectAdd:[project], projectRemove:[project], projectRename:[project,'My project'], projectReorder:[[project]],
@@ -200,12 +205,41 @@ api.historyImage(id,readRef);
 assert.equal(calls.get('halo:history-image')[0].ref.toolCallId,'photo');
 for (const toolCallId of [42,'',' ','a\0b',null]) assert.throws(() => api.historyImage(id,{...readRef,toolCallId}), /请求参数/);
 assert.throws(() => api.historyImage(id,{...readRef,inline:0}), /请求参数/);
+assert.deepEqual(calls.get('halo:queue-reorder'), [reorder]);
+api.reorderQueued({...reorder,kind:'steering'});
+assert.deepEqual(calls.get('halo:queue-reorder'), [{...reorder,kind:'steering'}]);
+for (const bad of [{ sessionId:'' }, { kind:'other' }, { index:-1 }, { toIndex:undefined }, { toIndex:1.5 },
+  { toIndex:-1 }, { toIndex:'1' }, { toIndex:2 ** 53 }, { revision:undefined }, { queue:[1] }, { toKind:'steering' }]) {
+  assert.throws(() => api.reorderQueued({...reorder,...bad}), /请求参数/);
+}
+assert.deepEqual(calls.get('halo:queue-image'), [queueImage]);
+const child = { sessionId:id, toolCallId:'batch', jobId:'job' };
+await api.nextPrompt({ sessionId:id, seq:9, cancel:true });
+for (const bad of [{sessionId:''}, {seq:-1}, {seq:NaN}, {cancel:'yes'}, {text:'arbitrary'}, {model:'other'}]) {
+  assert.throws(() => api.nextPrompt({sessionId:id,seq:9,...bad}), /请求参数/);
+}
+await api.subagentControl({...child, action:'instruct', text:'补充操作'});
+await api.subagentControl({...child, action:'retry'});
+for (const bad of [{action:'instruct'}, {action:'stop',text:'a'}, {action:'spawn'}, {action:'retry',jobId:''}]) {
+  assert.throws(() => api.subagentControl({...child,...bad}), /请求参数/);
+}
+api.queueImage({...queueImage,kind:'steering',thumbnail:true});
+assert.deepEqual(calls.get('halo:queue-image'), [{...queueImage,kind:'steering',thumbnail:true}]);
+for (const bad of [{ sessionId:' ' }, { kind:'other' }, { revision:undefined }, { revision:-1 }, { index:1.2 },
+  { imageIndex:undefined }, { imageIndex:'0' }, { imageIndex:-1 }, { imageIndex:2 ** 53 }, { thumbnail:1 }, { file }]) {
+  assert.throws(() => api.queueImage({...queueImage,...bad}), /请求参数/);
+}
+checkIpcReply('halo:queue-image', '');
+for (const bad of ['file:///image.png', 'data:image/svg+xml;base64,AA==', 'data:image/png;base64,!?', { data:'AAAA' }]) {
+  assert.throws(() => checkIpcReply('halo:queue-image', bad), /返回数据/);
+}
 assert.throws(() => api.ptyResize({id,cols:Infinity,rows:24}), /请求参数/);
 assert.throws(() => api.prompt('next',{images:[{...image,data:42}]},id), /请求参数/);
 assert.throws(() => api.saveEditableFile({...saved,revision:''}), /请求参数/);
 assert.throws(() => api.projectReorder([project,null]), /请求参数/);
 assert.throws(() => api.authAccountRename('secret-account',null,'name'), error => !error.message.includes('secret-account'));
 const replies = {
+  'halo:next-prompt':'检查一下窄窗口里的布局',
   'halo:live-settings':liveSettings, 'halo:live-settings-save':liveSettings,
   'halo:live-sensevoice-install':true,
   'halo:live-preferences-save':preferences, 'halo:live-preview':bytes, 'halo:live-preview-stop':undefined,
@@ -216,6 +250,7 @@ const replies = {
   'halo:history-index':[{offset:1,question:'Example',answer:''},{offset:2,question:'Timestamped',answer:'',timestamp:123}],
   'halo:history-images':[],
   'halo:history-image':'data:image/png;base64,AAA',
+  'halo:queue-image':'data:image/png;base64,AA==',
   'halo:pty-history-status':history, 'halo:pty-list':{terminals:[],history},
 };
 assert.deepEqual(Object.keys(replies).sort(), [...checkedReplies].sort());

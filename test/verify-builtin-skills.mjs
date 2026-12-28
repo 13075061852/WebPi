@@ -32,6 +32,8 @@ const allOff = builtinDeliveryPolicy(policy, {disabledBuiltinSkills:names});
 for (const required of ['只要求提示词时不调', '视频参数确认区', '不重复提交收费任务', '用户明确授权', 'preview_control']) {
   assert.ok(allOff.includes(required), required);
 }
+for (const absent of ['image_generate', 'video_subtitles', 'office_document']) assert.ok(!allOff.includes(absent), absent);
+assert.ok(allOff.includes('video_generate'), 'Video generation remains independent from prompt enhancement');
 assert.equal(builtinDeliveryPolicy(policy, {disabledBuiltinSkills:['preview_control','__proto__']}),policy);
 const config = { data: {disabledBuiltinSkills:['older-skill']}, set(key, value) {this.data[key] = value;} };
 setBuiltinSkillEnabled(config,'halo-preview-test',false);
@@ -44,5 +46,9 @@ assert.deepEqual(find('ＰＰＴ 汇报'), ['halo-powerpoint']);
 assert.deepEqual(find('/skill:字幕'), ['halo-video-subtitles']);
 assert.deepEqual(find('网页 试玩'), ['halo-preview-test']);
 assert.deepEqual(find('表格 公式'), ['halo-excel']);
+assert.deepEqual(find('冻结 筛选'), ['halo-excel']);
+assert.deepEqual(find('word 页眉'), ['halo-word']);
+assert.deepEqual(find('小游戏 试玩'), ['halo-preview-test']);
+assert.deepEqual(find('参考图 画幅'), ['halo-imagegen']);
 assert.deepEqual(find('这不是任何技能'), []);
 console.log('PASS bundled skill metadata, local links, search, scoped opt-out, preserved authorization and tool policy');

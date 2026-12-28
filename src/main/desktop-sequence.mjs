@@ -6,20 +6,20 @@ import { comparePatch, createFrameSampler, regionRect } from './desktop-observat
 const actions = ['click', 'double_click', 'hover', 'scroll', 'type', 'key'];
 const pace = ['auto', 'fast', 'normal', 'careful'];
 const integer = { type: 'integer' };
-const activity = { type: 'string', maxLength: 32, description: '显示在目标窗口上的本步动作短句，如“绘制大象轮廓”“给耳朵上色”。不要写推理过程、输入值、路径或隐私信息。' };
+const activity = { type: 'string', maxLength: 32, description: '向用户简述当前动作，勿含推理、输入值、路径或隐私' };
 export const sequenceProperties = {
   activity,
-  region: { type: 'object', description: '截图或回看时只取窗口内这一块。区域相对整窗，下一次操作的 x/y 相对返回图片。', required: ['x','y','width','height'],
+  region: { type: 'object', description: '相对整窗的截图区域。后续坐标从局部图左上角起算', required: ['x','y','width','height'],
     additionalProperties: false, properties: { x: integer, y: integer, width: integer, height: integer } },
-  pace: { type: 'string', enum: pace, description: '默认 auto，稳定目标和 draw 快速执行，绘制保留完整曲线采样。需要放慢时选 normal 或 careful。' },
+  pace: { type: 'string', enum: pace, description: '默认 auto，稳定操作与 draw 自动提速。放慢用 normal 或 careful' },
   steps: { type: 'array', minItems: 1,
-    description: '同一前台窗口的连续操作。按任务自行安排步数和检查点，需回看时设 observeAfter=true。纯键盘可直接连续输入，type 只发键盘事件，换格或换行单独发 key。鼠标点位用当前截图内 x/y 或最近 inspect 的 ref。若后续依赖新画面则先观察。', items: {
+    description: '同一前台窗口。手动逐格用 type，换格或换行用 key，不用 fill 或公式填充，无需逐格截图。鼠标用图内 x/y 或紧接同窗 inspect+observeAfter 的 ref。依赖新画面时先观察。', items: {
       type: 'object', required: ['action'], additionalProperties: false,
       properties: { action: { type: 'string', enum: actions }, x: integer, y: integer, activity,
         ref: { type: 'string', maxLength: 16 }, deltaX: integer, deltaY: integer,
         key: { type: 'string', enum: batchKeys }, text: { type: 'string', minLength: 1 },
-        inputMode: { type: 'string', enum: ['keyboard'], description: '仅用于 type，批次内默认键盘输入。' },
-        waitFor: { type: 'string', maxLength: 150, description: '本步后须与某个可见控件的完整名称或值一致，忽略首尾空白。超时即停。' },
+        inputMode: { type: 'string', enum: ['keyboard'], description: '批次 type 只用键盘' },
+        waitFor: { type: 'string', maxLength: 150, description: '回执须完整匹配可见控件名称或值，忽略首尾空白。超时即停。' },
         pace: { type: 'string', enum: pace } },
     } },
 };

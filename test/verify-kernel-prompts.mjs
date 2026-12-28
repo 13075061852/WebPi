@@ -132,7 +132,7 @@ try {
   const disabledPrompt = buildSystemPrompt((await bridge.session.extensionRunner.emitBeforeAgentStart({ messageType: 'user', prompt: '检查关闭技能' }, {
     cwd: project, forceSystemPrompt: bridge.session.systemPrompt,
   })).systemPromptOptions);
-  assert.ok(!disabledPrompt.includes('先读取内置 `halo-ui-design`'), 'Disabled skills must not be forced by shared policy');
+  assert.ok(!disabledPrompt.includes('`halo-ui-design`'), 'Disabled skills must not be forced by shared policy');
   assert.ok(!disabledPrompt.includes('## 网页与界面生成'), 'Disabled skill section must be stripped cleanly');
   assert.ok(loader.getSkills().skills.some(skill => skill.name === 'halo-excel'));
   setBuiltinSkillEnabled(store, 'halo-ui-design', true);

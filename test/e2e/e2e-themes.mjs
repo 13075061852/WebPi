@@ -101,6 +101,7 @@ try {
     assert.equal(value.theme, palette); assert.equal(value.surface, '');
     assert.equal(value.palette, selected.startsWith('solid-') ? selected : '');
     assert.equal(value.wallpaper, selected.startsWith('scene-') ? selected : '');
+    assert.equal(await evaluate('!document.querySelector("#wallpaperQuick").hidden'), Boolean(value.wallpaper));
     assert.equal(value.saved, selected);
     assert.equal(await evaluate('!!document.querySelector(".glass-lens,.glass-surface,.glass-filter-defs,[data-theme-choice=glass]")'), false);
     assert.equal(await evaluate('performance.getEntriesByType("resource").some(r=>/theme-glass|glass-material|glass-backdrop/.test(r.name))'), false);
@@ -236,6 +237,46 @@ try {
       chat.backgroundColor === sidebar.backgroundColor && chat.backdropFilter !== 'none' &&
       chat.backdropFilter === sidebar.backdropFilter;
   })()`), 'Welcome and sidebar share the dark wallpaper after reload');
+  await openAppearance(); await click('[data-theme-tab=oriental]'); await choose('scene-ink');
+  await click('#settingsModal [data-close]');
+  await waitFor(() => evaluate('document.querySelector("#settingsModal").hidden'), 'Settings did not close');
+  if (await evaluate('document.querySelector("#center").inert')) await click('#btnPreviewToggle');
+  await waitFor(() => evaluate(`document.querySelector('#pvBody .pv-empty')?.getBoundingClientRect().width > 0 &&
+    !document.documentElement.classList.contains('layout-motion')`), 'Empty preview did not open');
+  await capture('wallpaper-ink.png');
+  assert.ok(await evaluate(`(() => {
+    const style = selector => getComputedStyle(document.querySelector(selector));
+    const chat = style('#chat');
+    const panes = ['#titlebar', '#sidebar', '#center'];
+    const children = ['#sideNav', '#modelCard', '.pv-head', '#previewAddressForm', '#pvBody', '.pv-devices', '#chatHead', '#termView'];
+    const transparent = 'rgba(0, 0, 0, 0)';
+    return chat.backgroundColor !== transparent && chat.backdropFilter.startsWith('blur(') &&
+      panes.every(s => style(s).backgroundColor === chat.backgroundColor && style(s).backdropFilter === chat.backdropFilter) &&
+      children.every(s => style(s).backgroundColor === transparent && style(s).backdropFilter === 'none');
+  })()`), 'Titlebar and all three panes must tint and blur the wallpaper exactly once');
+  const waterPoint = await evaluate(`(() => {
+    document.querySelector('#input').focus();
+    const box = document.querySelector('#wallpaperQuick').getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  })()`);
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved', ...waterPoint});
+  const wheel = async (deltaY, expected) => {
+    await send('Input.dispatchMouseEvent', {type:'mouseWheel', ...waterPoint, deltaX:0, deltaY});
+    await waitFor(() => evaluate(`(() => {
+      const value = ${expected};
+      const level = getComputedStyle(document.querySelector('#wallpaperWater path')).transform;
+      return document.querySelector('#wallpaperQuickValue').textContent === String(value) &&
+        document.querySelector('#wallpaperTransparency').valueAsNumber === value &&
+        document.querySelector('#wallpaperTransparencyValue').value === value + '%' &&
+        localStorage.getItem('halo-wallpaper-transparency') === String(value) &&
+        Math.abs(new DOMMatrixReadOnly(level).f - (12 - .24 * value)) < .01 &&
+        getComputedStyle(document.querySelector('#center')).backdropFilter === 'blur(' + (100 - value) * 12 / 100 + 'px)';
+    })()`), 'Wheel must update the number, waterline, wallpaper and saved setting together', 3000);
+  };
+  await wheel(-120, 40);
+  await wheel(120, 35);
+  assert.equal(await evaluate('document.activeElement.id'), 'input', 'Hover scrolling keeps the typing focus');
+  await send('Input.dispatchMouseEvent', {type:'mouseMoved', x:10, y:120});
   await openAppearance(); await choose('light');
   await send('Emulation.setDeviceMetricsOverride',{width:760,height:700,deviceScaleFactor:1,mobile:false});
   await capture('appearance-compact.png');

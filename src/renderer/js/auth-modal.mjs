@@ -9,12 +9,13 @@ import { keyLinks, usageLink } from './provider-portals.mjs';
 export function createAuthModal({
   $, S, esc, relTime, formatQuotaShort, toast, openModal,
   quotaRefresh, renderQuotaChip, loadQuota, loadModels, applyState,
-  confirmResetMs, api = window.halo,
+  confirmResetMs, api = window.halo, onAccountChange = () => {},
 }) {
   let authRows = [];
   let authFilter = "all"; // all | oauth | key
   const authPending = new Map(); // providerId -> pending api key
   const saving = new Set();
+  const switching = new Set();
   let listVersion = 0;
 
   function setAuthFilter(filter) {
@@ -157,7 +158,10 @@ export function createAuthModal({
     const accDel = e.target.closest("[data-acc-x]");
     if (accDel) { removeAccount(accDel.dataset.accX, accDel.dataset.accId, accDel); return; }
     const accChip = e.target.closest("[data-acc-chip]");
-    if (accChip) { switchAccount(accChip.dataset.accChip, accChip.dataset.accId); return; }
+    if (accChip) {
+      if (!accChip.classList.contains('on')) void switchAccount(accChip.dataset.accChip, accChip.dataset.accId);
+      return;
+    }
     const accSave = e.target.closest("[data-acc-capture]");
     if (accSave) { captureAccount(accSave.dataset.accCapture); return; }
     const oauth = e.target.closest("[data-auth-oauth]");
@@ -227,36 +231,41 @@ export function createAuthModal({
   }
 
   async function switchAccount(providerId, accountId) {
-    if (authRows.find(p => p.id === providerId)?.currentId === accountId) return;
+    if (switching.has(providerId)) return false;
+    switching.add(providerId);
     const strip = $(`[data-acc-strip="${CSS.escape(providerId)}"]`);
-    if (strip?.classList.contains("busy")) return;
     strip?.classList.add("busy");
+    // Discard outstanding account lookups as well as composer quota requests.
+    listVersion++;
     if (S.state?.model?.provider === providerId) {
       quotaRefresh.invalidate();
       S.quota = { provider: providerId, data: null };
       renderQuotaChip();
     }
     try {
-      const r = await api.authAccountSwitch(providerId, accountId);
-      if (r?.ok) {
-        toast(`已切换账户：${r.data.label}`, "ok");
-        if (S.state?.model?.provider === providerId) {
-          S.quota = { provider: providerId, data: r.data.quota || { kind: 'context' } };
-          renderQuotaChip();
-        }
-      } else {
-        toast(`切换失败：${r?.error || "未知错误"}`, "err");
-        loadQuota(providerId, true);
+      const r = await api.authAccountSwitch(providerId, accountId).catch(() => null);
+      if (!r?.ok) {
+        toast(`切换失败：${r?.error || "请稍后重试"}`, "err");
+        if (S.state?.model?.provider === providerId) void loadQuota(providerId, true);
+        return false;
       }
-    } catch (e) {
-      toast(`切换失败：${e?.message || e}`, "err");
-      loadQuota(providerId, true);
+      toast(`已切换账户：${r.data.label}`, "ok");
+      if (S.state?.model?.provider === providerId) {
+        quotaRefresh.invalidate();
+        S.quota = { provider: providerId, data: r.data.quota || { kind: 'context' } };
+        renderQuotaChip();
+      }
+      // Credential selection already succeeded even if the model list is temporarily offline.
+      try { await loadModels(); await ensureModelAvailable(); }
+      catch { toast('已切换账户，模型列表刷新失败', 'warn'); }
+      return true;
+    } finally {
+      switching.delete(providerId);
+      strip?.classList.remove("busy");
+      if (!$("#authModal").hidden) void renderAuthList();
+      onAccountChange();
+      void updateAuthSummary();
     }
-    strip?.classList.remove("busy");
-    await renderAuthList();
-    updateAuthSummary();
-    await loadModels();
-    await ensureModelAvailable();
   }
 
   async function captureAccount(providerId) {
@@ -425,7 +434,7 @@ export function createAuthModal({
   }
 
   return {
-    setAuthFilter, openAuthModal, renderAuthList, renderAuthRows,
+    setAuthFilter, openAuthModal, renderAuthList, renderAuthRows, switchAccount,
     onAuthListClick, saveApiKey, beginAccountRename, onAuthEvent, updateAuthSummary, ensureModelAvailable,
   };
 }

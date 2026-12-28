@@ -9,7 +9,8 @@ export function rendererEvent(payload, focusedId) {
     // growing answer. Re-cloning them every token costs quadratic IPC traffic.
     const part = event.assistantMessageEvent;
     if (background || !['text_delta', 'thinking_delta', 'toolcall_delta'].includes(part?.type)) return null;
-    return { ...payload, event: { type, assistantMessageEvent: { type: part.type, delta: part.delta } } };
+    return { ...payload, event: { type, ...(event.stepAt && { stepAt: event.stepAt }),
+      assistantMessageEvent: { type: part.type, delta: part.delta } } };
   }
   if (background && type === 'tool_execution_update') return null;
   if (type === 'agent_end') return { ...payload, event: { type, willRetry: event.willRetry } };

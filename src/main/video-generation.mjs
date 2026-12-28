@@ -128,10 +128,16 @@ export class VideoGeneration {
       ...(Number.isFinite(job.submittedAt || job.startedAt) ? { startedAt: job.submittedAt || job.startedAt } : {}),
       ...(job.file ? { file: job.file } : {}),
       ...(job.sha256 ? { sha256: job.sha256 } : {}) });
-    if (args.action === 'list') return { tasks: this.jobs().filter(job => sameCwd(job.cwd, cwd)).slice(-20).map(publicJob) };
+    if (args.action === 'list') {
+      // A single local lookup can recover an older script without polling or re-submitting it.
+      const matches = this.jobs().filter(job => sameCwd(job.cwd, cwd) && (!args.provider || job.provider === args.provider)
+        && (!args.task_id || job.id === args.task_id));
+      if (args.task_id && matches.length > 1) throw Error('任务 ID 对应多个平台，请同时指定 provider');
+      return { tasks: matches.slice(-20).map(publicJob) };
+    }
     if (args.action === 'models') {
       const state = this.settings.publicState();
-      return { enabled: state.enabled, default_provider: state.provider, default_model: state.model, default_config: state.configs[state.provider], confirmation_flow: '需要生成视频时，直接调用 video_generate(action="generate", ...)；该调用会先在对话内弹出视频参数确认区并挂起等待用户点击确认，用户确认前不会提交平台或产生费用。切勿只回复文字让用户确认而不调用 generate。', providers: state.providers.filter(spec => state.configs[spec.id].hasApiKey)
+      return { enabled: state.enabled, default_provider: state.provider, default_model: state.model, default_config: state.configs[state.provider], confirmation_flow: 'action="generate" 弹出视频参数确认区，用户确认后才提交。', providers: state.providers.filter(spec => state.configs[spec.id].hasApiKey)
         .map(spec => ({ id: spec.id, name: spec.name, models: spec.models, modelOptions: spec.modelOptions, selected: state.configs[spec.id] })) };
     }
     if (!['generate', 'status'].includes(args.action)) throw Error('无效的视频操作');
@@ -182,7 +188,7 @@ export class VideoGeneration {
           firstFrame = `data:${mime};base64,${(await fs.readFile(file)).toString('base64')}`;
         }
         const key = this.settings.credential(config.provider);
-        if (!this.confirmGeneration) throw Error('视频生成需要用户确认，当前没有确认入口。请使用 Three.js、Canvas 或 CSS 等方式实现动画，不要绕过确认调用视频 API。');
+        if (!this.confirmGeneration) throw Error('视频生成需要用户确认，当前没有确认入口。请停止，不要绕过确认。');
         let modelPrices = null;
         if (this.pricing) {
           const [quoted, listed] = await Promise.race([
@@ -208,7 +214,7 @@ export class VideoGeneration {
           update('等待确认视频参数');
         });
         signal?.throwIfAborted();
-        if (approved !== true && approved?.approved !== true) return { status: 'cancelled', message: '用户未确认视频生成，未提交平台、未产生生成费用。请改用 Three.js、Canvas 或 CSS 动画，不要重复请求或绕过确认调用视频 API。' };
+        if (approved !== true && approved?.approved !== true) return { status: 'cancelled', message: '用户未确认，未提交生成或扣费。停止该任务，不重试或改用其他方式。' };
         if (approved?.options) {
           options = validateVideoOptions(config.provider, approved.options);
           const selectedRules = spec.modelOptions[options.model];
@@ -268,7 +274,7 @@ export class VideoGeneration {
           job.completedAt = completedAt;
           recordBilling();
           Object.assign(job, output); this.saveJob(job);
-          return { ...publicJob(job), bytes: output.bytes, message: '视频已下载并完成 MP4 基本校验，界面会在回复底部统一显示可播放的视频交付卡片。正文只简短说明实际厂家/模型与消耗，不要重复输出视频链接或裸路径（若重命名或移动再提供一次最终路径链接）；用户未要求时无需额外截图、解码检查或外发。' };
+          return { ...publicJob(job), bytes: output.bytes, message: '已下载并通过 MP4 基本校验。' };
         }
         if (['failed', 'cancelled'].includes(job.status)) return { ...publicJob(job), error: result.error || '视频任务未完成' };
         if (Date.now() >= deadline) break;
@@ -284,23 +290,55 @@ export class VideoGeneration {
   }
 }
 
+function videoModelSummary(result, args) {
+  const { enabled, default_config, providers } = result;
+  const id = args.provider || default_config.provider;
+  const provider = providers.find(item => item.id === id);
+  const summary = { enabled, default_config, configured_providers: providers.map(item => item.id) };
+  if (!provider) return { ...summary, provider: id, error: '该平台未配置，请先设置 API Key' };
+  const model = args.model || provider.selected.model;
+  if (!provider.models.includes(model)) return { ...summary, provider: id, error: '此平台不支持指定模型', models: provider.models };
+  // Mirror run(): an explicitly different model starts with its own defaults.
+  const effective = model === provider.selected.model ? provider.selected : { provider: id, ...videoModelDefaults(id, model) };
+  return { ...summary, provider_name: provider.name,
+    ...(id !== default_config.provider || model !== default_config.model ? { effective_config: effective } : {}),
+    modelOptions: { [model]: provider.modelOptions[model] } };
+}
+
+function videoToolContent(result, args) {
+  if (args.action === 'models') return args.full === true ? result : videoModelSummary(result, args);
+  if (args.action === 'list') {
+    if (args.task_id) return result;
+    return { tasks: result.tasks.map(({ task_id, provider, model, status, startedAt, progress, usage, file, prompt }) => {
+      const chars = [...(prompt || '').replace(/\s+/g, ' ').trim()];
+      const preview = chars.slice(0, 24).join('') + (chars.length > 24 ? '…' : '');
+      return { task_id, provider, model, status, startedAt, progress, usage, file, ...(preview && { prompt_preview: preview }) };
+    }) };
+  }
+  // Saved artifact cards read text even when details are absent. Preserve the file,
+  // fingerprint, timing, billing, status and recovery information in this projection.
+  const { prompt: _prompt, ...summary } = result;
+  return summary;
+}
+
 export function videoTool(cwd, getService) {
   return {
     name: 'video_generate', label: '视频生成',
-    description: '“动起来”“做动画”等请求优先使用 Three.js、Canvas、CSS 等本地动画方式，不要自行理解为调用视频模型。本工具内置强制确认闸门：调用 action="generate" 时，系统会先在对话内弹出「视频参数确认区」并暂停等待用户点击确认或取消，用户点击确认前不会调用收费平台 API、也不会产生费用。因此只要用户明确要求生成视频，先用 models 查看同一套 default_config 和参数要求后，必须直接调用 action="generate" 来唤起对话内的视频参数确认区；严禁在未调用 generate 时用纯文本让用户“请在视频参数确认区确认”或口头二次追问（不调用 generate 界面不会弹出确认区）。若用户在确认区拒绝或未确认，改用其他实现方式，禁止通过脚本或其他工具绕过确认直接调用视频 API。用户未指定厂家、模型、分辨率、时长或比例时，generate 省略对应参数，使用保存的默认配置，不从历史模型沿用参数。用户明确指定时才覆盖相应参数。参数校验失败时按错误说明修正，不更换模型。generate 在用户确认后提交并等待视频，可指定本地首帧 first_frame；status 用原 provider/task_id 继续查询或下载；list 查当前项目最近任务。成功取得 file 后界面会在回复底部统一显示视频交付卡片，正文只需简短说明实际 provider_name、model 和 usage.amount/usage.unit（usage 为 null 时说明平台未返回实际消耗，不以预估代替），不要重复输出播放链接或裸路径（仅重命名/移动后给出一次最终路径链接）。文件已下载并完成 MP4 基本校验，界面可播放；用户未要求画面验收时，不再搜索 ffmpeg、运行抽帧/解码脚本或调用 preview_inspect，不以额外检查拖延交付；用户未明确要求时不发送到微信等外部渠道。失败/超时不要重新 generate，先 status，避免重复计费。',
+    description: 'models 查默认或指定 provider/model 的参数与首帧能力。仅明确要求生成视频才用 generate，网页动效用代码。仅覆盖用户指定项，冲突先澄清，勿擅换模型。generate 弹出视频参数确认区，确认后才提交，取消即停，禁止绕过。status 用原 provider/task_id 继续查询或下载。list 查本项目近期任务，加 task_id 取单条本地原稿和明细。交付说明实际 provider_name、model、usage.amount/unit，缺失时说明未返回，不以预估代替。未要求不抽帧或外发。',
     parameters: { type: 'object', properties: {
       action: { type: 'string', enum: ['generate', 'status', 'list', 'models'] },
-      prompt: { type: 'string', description: '完整视频场景文本。用户已有完整可执行场景、连续动作脚本、分镜或多项具体视觉约束时，默认原文保留措辞、分段、时序与细节，不润色、概括或压缩；后续只说生成也沿用该脚本。仅在明确要求优化或场景信息不足时按已启用的提示词技能补全，用户禁止改写时始终用原文。' },
+      prompt: { type: 'string', description: 'generate 必填，完整场景或原稿，1–7000 字符' },
+      full: { type: 'boolean', description: 'models 查全部已配置平台及模型能力时设为 true' },
       task_id: { type: 'string' },
       provider: { type: 'string', enum: Object.keys(VIDEO_PROVIDERS) }, model: { type: 'string' },
-      first_frame: { type: 'string', description: '可选，用户指定的首帧图片本地路径' },
+      first_frame: { type: 'string', description: '用户指定的本地首帧 PNG/JPEG/WebP，最多 30 MiB，平台可更低' },
       duration: { type: 'integer', minimum: 1, maximum: 30 }, resolution: { type: 'string' }, ratio: { type: 'string' },
     }, required: ['action'] },
     execute: async (id, args, signal, onUpdate) => {
       const service = getService();
       if (!service) throw Error('视频服务尚未就绪');
       const result = await service.run(id, args, cwd, signal, onUpdate);
-      return { content: [{ type: 'text', text: JSON.stringify(result) }], details: result };
+      return { content: [{ type: 'text', text: JSON.stringify(videoToolContent(result, args)) }], details: result };
     },
   };
 }

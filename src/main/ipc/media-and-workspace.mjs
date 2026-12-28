@@ -112,8 +112,15 @@ export function registerWorkspaceIpc({
     return { deleted: abs };
   });
 
-  handle('halo:attachment-preview', ({ file, page }) => previewAttachment(file, page, bridge.snapshotMessages()));
-  handle('halo:attachment-files', files => attachmentFileMetadata(files, bridge.snapshotMessages()));
+  // Resolve references afresh for each read. Withdrawing a task or switching
+  // sessions removes queue-only access without changing project permissions.
+  const attachmentMessages = () => {
+    const active = bridge.session;
+    const queued = [...(active?.getSteeringMessages?.() || []), ...(active?.getFollowUpMessages?.() || [])];
+    return [...bridge.snapshotMessages(), ...queued.map(content => ({ role: 'user', content }))];
+  };
+  handle('halo:attachment-preview', ({ file, page }) => previewAttachment(file, page, attachmentMessages()));
+  handle('halo:attachment-files', files => attachmentFileMetadata(files, attachmentMessages()));
 
   handle("halo:document-preview", async ({ file, page }) => {
     const abs = path.resolve(bridge.cwd || ".", file);

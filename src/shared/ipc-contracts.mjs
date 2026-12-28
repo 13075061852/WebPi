@@ -64,6 +64,11 @@ const imageRef = value => record(value) && index(value.message) && index(value.p
   (value.toolCallId === undefined ? optional(index)(value.inline) : name(value.toolCallId) && value.inline === undefined);
 const submission = [text, optional(shape({ images: optional(array(image)), names: optional(array(text)), preview: nullable(record) })), optional(name)];
 const queue = { sessionId: name, index, queue: array(text), revision: index };
+const child = { sessionId: name, toolCallId: name, jobId: name };
+const childControls = [
+  exactShape({ ...child, action: oneOf('stop', 'retry') }),
+  exactShape({ ...child, action: oneOf('instruct'), text: name }),
+];
 const recording = shape({ enabled: bool });
 const file = shape({ path: name, content: text, revision: value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) });
 const state = shape({ ready: bool, sessionId: nullable(name), cwd: nullable(name) });
@@ -82,12 +87,16 @@ const requests = {
   'halo:live-choice': [value => liveChoices.some(check => check(value))],
   'halo:live-stop': [liveCallId],
   'halo:prompt': submission,
+  'halo:next-prompt': [exactShape({ sessionId: name, seq: index, cancel: optional(bool) })],
   'halo:followUp': submission,
   'halo:steer': submission,
   'halo:abort': [optional(name)],
   'halo:compact': [optional(text), optional(name)],
   'halo:queue-promote': [shape(queue)],
+  'halo:queue-reorder': [exactShape({ ...queue, kind: oneOf('steering','followUp'), toIndex: index })],
+  'halo:subagent-control': [value => childControls.some(check => check(value))],
   'halo:queue-remove': [shape({ ...queue, kind: oneOf('steering','followUp'), edit: optional(bool) })],
+  'halo:queue-image': [exactShape({ sessionId: name, kind: oneOf('steering','followUp'), index, revision: index, imageIndex: index, thumbnail: optional(bool) })],
   'halo:get-state': [],
   'halo:snapshot-view': [optional(bool)],
   'halo:history-page': [shape({ sessionId: name, before: index })],
@@ -142,6 +151,7 @@ const requests = {
 // non-idempotent write could trigger a second send, deletion or charge.
 /** @type {Readonly<Record<string, Check>>} */
 const replies = {
+  'halo:next-prompt': value => typeof value === 'string' && value.length <= 100 && !/[\r\n]/.test(value),
   // Never forward an accidental credentials object or private field to the renderer.
   'halo:live-settings': liveSettings,
   'halo:live-settings-save': liveSettings,
@@ -159,6 +169,7 @@ const replies = {
   'halo:history-index': array(shape({ offset: index, question: text, answer: text, timestamp: optional(index) })),
   'halo:history-images': Array.isArray,
   'halo:history-image': text,
+  'halo:queue-image': value => typeof value === 'string' && (!value || /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,[a-z0-9+/]+={0,2}$/i.test(value)),
   'halo:list-sessions': array(shape({ file: name, name: text, running: bool })),
   'halo:pty-history-status': recording,
   'halo:pty-list': shape({ terminals: Array.isArray, history: recording }),

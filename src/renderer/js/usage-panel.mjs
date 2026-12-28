@@ -1,6 +1,5 @@
 /// <reference path="./panel-bridge.d.ts" />
-import { quotaPercent, openGeminiLimits } from './quota-ui.mjs';
-import { usageLink } from './provider-portals.mjs';
+import { createUsageAccounts } from './usage-accounts.mjs';
 /* ============================================================
    Pi Halo — 用量统计面板与明细弹窗
    ============================================================ */
@@ -18,7 +17,8 @@ export function fmtUsageCost(usage) {
   return usage.cost > 0 ? `${priced} · 部分未定价` : '价格未提供';
 }
 
-export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory, api = window.halo }) {
+export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initVideoHistory,
+  switchAccount, manageAccounts, loadQuota, api = window.halo }) {
   let videoUsage = null;
   let usageDetailRequest = 0;
   let usageRequest = 0;
@@ -32,66 +32,121 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
     videoUsage?.close();
   }
 
-  async function openUsageDetails() {
-    openModal("usageDetailModal");
-    const seq = ++usageDetailRequest;
-    const body = $("#usageDetailBody");
-    body.innerHTML = '<div class="model-empty">正在统计本地会话…</div>';
+  let accounts, summary, range = 'all';
+
+  function renderSessions() {
+    if (!summary) return;
+    const list = $('#usageSessionRows'), today = range === 'today';
+    const query = $('#usageSearch').value.trim().toLocaleLowerCase();
+    const fragment = document.createDocumentFragment();
+    let cost = 0, unpriced = 0, count = 0;
+    for (const session of summary.sessionDetails || []) {
+      const usage = today ? session.today : session;
+      if (!usage?.calls && today) continue;
+      const project = session.cwd?.split(/[\\/]/).filter(Boolean).pop() || '未知项目';
+      const name = session.name || '未命名会话';
+      if (query && ![name, project].some(text => text.toLocaleLowerCase().includes(query))) continue;
+      cost += usage.cost || 0;
+      unpriced += usage.unpriced || 0;
+      count++;
+      const date = new Date(session.modified).toLocaleDateString('zh-CN');
+      const row = document.createElement('details');
+      row.className = 'usage-session-row';
+      row.innerHTML = `<summary tabindex="0">
+        <span class="usage-session-title"><b>${esc(name)}</b><small>${esc(project)} · ${esc(date)}</small></span>
+        <span>${esc(fmtTokens(usage.totalTokens || 0))}</span>
+        <span>${fmtUsageCost(usage)}</span>
+        <svg class="ic chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
+      </summary>`;
+      // Long titles and per-call details are available without hovering.
+      row.addEventListener('toggle', () => {
+        if (!row.open) return;
+        const detail = document.createElement('div');
+        detail.className = 'usage-breakdown';
+        const fields = [['输入', usage.input], ['输出', usage.output], ['缓存读取', usage.cacheRead],
+          ['缓存写入', usage.cacheWrite], ['调用次数', usage.calls]];
+        detail.innerHTML = `<p>${esc(name)}</p>` + fields.map(([label, value]) =>
+          `<span>${label} <b>${esc((value || 0).toLocaleString())}</b></span>`).join('');
+        row.append(detail);
+      }, { once: true });
+      fragment.append(row);
+    }
+    if (!count) {
+      const empty = document.createElement('div');
+      empty.className = 'usage-no-results';
+      empty.textContent = query ? '没有匹配的会话或项目' : today ? '今天暂无用量记录' : '暂无用量记录';
+      fragment.append(empty);
+    }
+    list.replaceChildren(fragment);
+    list.scrollTop = 0;
+    $('#usageCount').textContent = count;
+    const totals = query ? { cost, unpriced } : today ? summary.today : summary.totals;
+    $('#usageTotal').textContent = (query ? '筛选合计 ' : today ? '今日预估 ' : '累计预估 ') + fmtUsageCost(totals);
+    for (const button of document.querySelectorAll('[data-usage-range]')) {
+      button.setAttribute('aria-pressed', String(button.getAttribute('data-usage-range') === range));
+    }
+  }
+
+  async function readSummary(seq) {
+    const loading = $('#usageLoading');
+    $('#usageLocal').hidden = !summary;
+    loading.hidden = !!summary;
+    loading.textContent = '正在统计本机会话…';
     const result = await api.usageSummary(36500).catch(() => null);
     if (seq !== usageDetailRequest) return;
-    if (!result?.ok) { body.innerHTML = '<div class="model-empty">统计失败，请点击刷新重试</div>'; return; }
-    const d = result.data, today = d.today || {}, rows = d.sessionDetails || [];
-    body.innerHTML = '<div class="usage-summary-heading"><b>今日用量</b><span>' + esc(today.date || '') + '</span></div><div class="usage-cards">' +
-      '<div class="usage-card"><small>Token</small><b>' + fmtTokens(today.totalTokens || 0) + '</b></div>' +
-      '<div class="usage-card" title="按当前模型单价估算；订阅模型显示等效价格，并非实际扣款"><small>预估费用 · USD</small><b>' + fmtUsageCost(today) + '</b></div></div>' +
-      '<div class="usage-history-heading"><b>历史记录 <span>' + rows.length + '</span></b><span>累计预估 <strong>' + fmtUsageCost(d.totals) + '</strong></span></div><div id="usageSessionRows"></div>';
-    const list = $("#usageSessionRows");
-    const ultra = S.state?.model?.provider === 'google-ai-ultra' && S.quota?.provider === 'google-ai-ultra'
-      ? S.quota.data : null;
-    if (ultra?.windows?.length) {
-      const summary = document.createElement('section');
-      summary.className = 'ultra-usage';
-      const heading = document.createElement('b');
-      heading.textContent = 'Google AI Ultra · 月度剩余 ' + quotaPercent(ultra.windows[0].remaining);
-      summary.append(heading);
-      const reset = ultra.windows[0].resetAt;
-      if (reset) {
-        const date = document.createElement('span');
-        date.textContent = new Date(reset * 1000).toLocaleDateString() + ' 重置';
-        summary.append(date);
+    if (!result?.ok) {
+      if (summary) toast('统计刷新失败，已保留上次结果', 'err');
+      else loading.textContent = '本机用量统计失败，请点击刷新重试';
+      return;
+    }
+    summary = result.data;
+    const t = summary.today || {};
+    $('#usageDate').textContent = t.date || '';
+    $('#usageMetrics').innerHTML = `
+      <div><span>Token</span><b>${esc(fmtTokens(t.totalTokens || 0))}</b></div>
+      <div><span>模型调用</span><b>${esc((t.calls || 0).toLocaleString())}<small> 次</small></b></div>
+      <div><span>预估费用 · USD</span><b>${t.unpriced && !t.cost ? '价格未提供' : fmtCost(t.cost)}</b>${t.cost && t.unpriced ? '<small>部分未定价</small>' : ''}</div>`;
+    loading.hidden = true;
+    $('#usageLocal').hidden = false;
+    renderSessions();
+  }
+
+  async function refreshUsageDetails(force = true) {
+    const refresh = $('#refreshUsageDetail');
+    if (force && refresh.disabled) return;
+    const seq = ++usageDetailRequest;
+    refresh.disabled = force;
+    refresh.setAttribute('aria-busy', 'true');
+    try { await Promise.all([accounts.open(force), readSummary(seq)]); }
+    finally {
+      if (seq === usageDetailRequest) {
+        refresh.disabled = false;
+        refresh.removeAttribute('aria-busy');
       }
-      if (ultra.modelUsages?.length) {
-        const shares = document.createElement('div');
-        shares.textContent = '已用额度构成 · ' + ultra.modelUsages.map(item =>
-          item.modelId + ' ' + item.usedPercentage + '%').join('　');
-        summary.append(shares);
+    }
+  }
+
+  function openUsageDetails() {
+    if (!accounts) {
+      accounts = createUsageAccounts({ $, S, api, esc, toast, switchAccount, manageAccounts, loadQuota });
+      $('#usageSearch').addEventListener('input', renderSessions);
+      for (const button of document.querySelectorAll('[data-usage-range]')) {
+        button.addEventListener('click', () => {
+          range = button.getAttribute('data-usage-range');
+          renderSessions();
+        });
       }
-      body.prepend(summary);
     }
-    const provider = S.state?.model?.provider;
-    const portal = usageLink(provider);
-    if (provider === 'google' || portal) {
-      const limits = document.createElement('button');
-      limits.className = 'mini-btn';
-      limits.textContent = portal ? '官网查看用量 ↗' : 'AI Studio 查看项目限额 ↗';
-      limits.addEventListener('click', async () => {
-        if (!portal) return openGeminiLimits(api, toast);
-        const result = await api.openExternal(portal).catch(() => null);
-        if (!result?.ok) toast('无法打开官网，请检查默认浏览器', 'err');
-      });
-      body.querySelector('.usage-summary-heading').append(limits);
-    }
-    if (!rows.length) list.textContent = "暂无用量记录";
-    for (const r of rows) {
-      const row = document.createElement("div");
-      row.className = "usage-session-row";
-      row.innerHTML = '<div><b></b><small></small></div><div class="usage-session-numbers"><strong>' + fmtUsageCost(r) + '</strong><small>' + fmtTokens(r.totalTokens || 0) + ' Token</small></div>';
-      $("b", row).textContent = r.name;
-      $("b", row).title = r.name;
-      $("small", row).textContent = (r.cwd.split(/[\\/]/).pop() || "未知项目") + " · " + new Date(r.modified).toLocaleDateString();
-      row.title = "输入 " + r.input + " · 输出 " + r.output + " · 缓存 " + (r.cacheRead + r.cacheWrite);
-      list.appendChild(row);
-    }
+    range = 'all';
+    $('#usageSearch').value = '';
+    openModal('usageDetailModal');
+    return refreshUsageDetails(false);
+  }
+
+  function closeUsageDetails() {
+    usageDetailRequest++;
+    accounts?.close();
+    summary = null;
   }
 
   function renderUsage(d) {
@@ -180,5 +235,6 @@ export function createUsagePanel({ $, S, esc, fmtTokens, toast, openModal, initV
     renderUsage(r.data);
   }
 
-  return { openVideoUsage, closeVideoUsage, openUsageDetails, loadUsage, renderUsage };
+  return { openVideoUsage, closeVideoUsage, openUsageDetails, closeUsageDetails, refreshUsageDetails,
+    syncUsageAccount: (recheck = false) => accounts?.sync(recheck), loadUsage, renderUsage };
 }

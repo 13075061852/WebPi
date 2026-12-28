@@ -53,7 +53,10 @@ try {
   service.confirmGeneration = undefined;
   await assert.rejects(service.run('missing-approval', { action: 'generate', prompt: 'animate' }, root), /用户确认/);
   service.confirmGeneration = async () => false;
-  assert.equal((await service.run('declined', { action: 'generate', prompt: 'animate' }, root)).status, 'cancelled');
+  const declined = await tool.execute('declined', { action: 'generate', prompt: 'animate' });
+  assert.equal(declined.details.status, 'cancelled');
+  assert.match(declined.content[0].text, /停止/);
+  assert.doesNotMatch(declined.content[0].text, /Three\.js|Canvas|CSS/);
   assert.equal(requests.length, beforeApproval, 'Unapproved generation must never contact provider');
   assert.equal(service.jobs().length, 0);
   service.confirmGeneration = async request => { assert.equal(request.model, 'MiniMax-H3'); return true; };
@@ -62,7 +65,13 @@ try {
   assert.deepEqual(fs.readFileSync(response.details.file), video);
   const videoHash = createHash('sha256').update(video).digest('hex');
   assert.equal(response.details.sha256, videoHash);
-  assert.equal(JSON.parse(response.content[0].text).sha256, videoHash, 'The fingerprint must survive saved conversation history');
+  const saved = JSON.parse(response.content[0].text);
+  assert.equal(saved.sha256, videoHash, 'The fingerprint must survive saved conversation history');
+  assert.equal(saved.prompt, undefined);
+  assert.equal(response.details.prompt, '测试视频');
+  for (const field of ['provider_name', 'provider', 'model', 'task_id', 'status', 'file', 'usage', 'billing', 'timing']) {
+    assert.deepEqual(saved[field], response.details[field], field + ' must survive history replay');
+  }
   assert.equal(service.jobs()[0].sha256, videoHash, 'The persisted job must retain video identity after the original is moved');
   assert.equal(progress.length, 5);
   assert.equal(progress[0].details.model, 'MiniMax-H3'); assert.equal(progress[0].details.status, 'awaiting_confirmation');
