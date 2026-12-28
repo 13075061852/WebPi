@@ -16,6 +16,11 @@ function windowRow(row) {
     typeof row.isMinimized === 'boolean' && typeof row.isForeground === 'boolean';
 }
 
+function taskbarRect(rect) {
+  return rect && ['x', 'y', 'width', 'height'].every(key => Number.isSafeInteger(rect[key])) &&
+    rect.width > 0 && rect.height > 0;
+}
+
 // One private pipe per active controller. No socket, shell or caller-supplied
 // executable. Only observations may fall back to the CLI, never inputs.
 export function createDesktopEngine({ launch = spawn, file = executable, idleMs = 30000,
@@ -105,6 +110,9 @@ export function createDesktopEngine({ launch = spawn, file = executable, idleMs 
   return {
     list: signal => request({ op: 'list' }, signal, rows => Array.isArray(rows) &&
       rows.length > 0 && rows.every(windowRow)),
+    taskbars: signal => request({ op: 'taskbars' }, signal, rows => Array.isArray(rows) &&
+      rows.length <= 64 && rows.every(bar => taskbarRect(bar) && Array.isArray(bar.occupied) &&
+        bar.occupied.length <= 4096 && bar.occupied.every(taskbarRect))),
     hasText: ({ hwnd, processId, className }, text, signal) =>
       request({ op: 'hasText', hwnd, processId, className, text }, signal, value => typeof value === 'boolean'),
     async focusedText({ hwnd, processId, className }, text, signal) {

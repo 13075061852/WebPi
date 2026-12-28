@@ -5,15 +5,16 @@ const overflowError = '语音播放队列已满，请重新连接';
 // The main process owns the authenticated connections. Audio stays PCM16LE.
 /**
  * @param {{onLevel?:(input:number,output:number)=>void, onAudio:(bytes:Uint8Array)=>void,
- *          onSpeechStart?:()=>void,
+ *          onSpeechStart?:()=>void, localRecognition?:boolean, onPlayback?:(playedBytes:number)=>void,
  *          onState:(state:'connecting'|'connected')=>void, onError:(message:string)=>void}} options
  */
-export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechStart }) {
+export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechStart, onPlayback, localRecognition = false }) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   let stream, microphone, context, source, node, fallback, watchdog;
   let preparing = false, started = false, muted = false, heardFrame = false;
   let partialSample;
+  let playbackEpoch = 0, lastPlayed = 0;
 
   function close() {
     if (signal.aborted) return;
@@ -39,11 +40,13 @@ export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechSt
   function clear() {
     if (!started || signal.aborted) return;
     partialSample = undefined;
+    playbackEpoch++;
+    lastPlayed = 0;
     if (fallback) fallback.clear();
     else node.port.postMessage({ type: 'clear' });
   }
 
-  function frame({ bytes, input, output, speechStart }) {
+  function frame({ bytes, input, output, speechStart, playbackEpoch: epoch, playedBytes }) {
     if (!started || signal.aborted) return;
     heardFrame = true;
     // A worklet message can still be in flight when the UI mute button is pressed.
@@ -52,6 +55,11 @@ export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechSt
       if (speechStart && !muted) onSpeechStart?.();
       if (!signal.aborted) onAudio(bytes);
     } catch { return fail('语音发送失败，请重新连接'); }
+    // Microphone frames posted before an interruption can arrive after clear().
+    if (!signal.aborted && epoch === playbackEpoch && playedBytes > lastPlayed) {
+      lastPlayed = playedBytes;
+      onPlayback?.(playedBytes);
+    }
     if (!signal.aborted) onLevel?.(muted ? 0 : input, output);
   }
 
@@ -62,6 +70,7 @@ export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechSt
         signal.throwIfAborted();
         node = new AudioWorkletNode(context, 'halo-live-pcm', {
           channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+          processorOptions: { localRecognition },
         });
         node.port.onmessage = event => event.data.overflow ? fail(overflowError) : frame(event.data);
         node.addEventListener('processorerror', () => fail('语音处理已中断，请重新连接'), { signal });
@@ -71,7 +80,7 @@ export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechSt
         signal.throwIfAborted();
       }
     }
-    fallback = createLiveProcessor(frame);
+    fallback = createLiveProcessor(frame, localRecognition);
     node = context.createScriptProcessor(512, 1, 1);
     node.onaudioprocess = event => {
       if (!signal.aborted && started) {
@@ -150,7 +159,17 @@ export function createLiveMedia({ onLevel, onAudio, onState, onError, onSpeechSt
   function play(bytes) {
     if (!started || signal.aborted || !bytes?.byteLength) return;
     if (bytes.byteLength > maxPlaybackBytes) {
-      if (bytes.some(b => b !== 0)) fail(overflowError);
+      if (bytes.some(b => b !== 0)) return fail(overflowError);
+      // Preserve the source offset without cloning a huge zero-filled packet.
+      if (partialSample !== undefined) {
+        play(bytes.subarray(0, 1));
+        if (signal.aborted) return;
+        bytes = bytes.subarray(1);
+      }
+      if (bytes.length % 2) partialSample = 0;
+      const size = bytes.length - bytes.length % 2;
+      if (fallback) fallback.skipSilence(size);
+      else node.port.postMessage({ type: 'skip', size });
       return;
     }
     // Transport chunks can end between the two bytes of a PCM16 sample.

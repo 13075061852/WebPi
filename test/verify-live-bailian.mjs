@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { recognitionSpec, synthesisSpec, voiceParameters } from '../src/main/live-bailian.mjs';
-import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
+import { liveDefaults, switchSynthesis, voicesFor } from '../src/shared/live-voices.mjs';
 
 const input = { format: 'pcm', sample_rate: 16000, heartbeat: true, max_sentence_silence: 450 };
 const output = { text_type: 'PlainText', format: 'pcm', sample_rate: 24000 };
@@ -20,6 +20,14 @@ for (const [tts, model] of [['cosy', 'cosyvoice-v3-flash'], ['qwen', 'qwen-audio
     task_group: 'audio', task: 'tts', function: 'SpeechSynthesizer', model, parameters: output,
   });
   const profile = switchSynthesis(liveDefaults, tts);
+  for (const { id, languages } of voicesFor(profile)) {
+    for (const language of languages) {
+      const values = { ...profile, language, voices: { ...profile.voices, [language]: id } };
+      assert.equal(voiceParameters(values).word_timestamp_enabled, undefined, 'Preview keeps the audio-only protocol');
+      const supported = !id.startsWith('loong');
+      assert.equal(voiceParameters(values, true).word_timestamp_enabled, supported ? true : undefined, id);
+    }
+  }
   for (const [language, hint] of [['zh'], ['en'], ['yue', 'zh-yue'], ['ja', 'ja'], ['ko', 'ko']]) {
     const values = Object.freeze({ ...profile, language, rate: .5, volume: 100 });
     const voice = values.voices[language];

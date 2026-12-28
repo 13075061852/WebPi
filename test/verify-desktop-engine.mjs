@@ -37,6 +37,14 @@ const success = ({ id, op }, proc) => {
 };
 response = success;
 assert.deepEqual(await engine.list(signal), [row]);
+const bars = [{ x: -1920, y: 1040, width: 1920, height: 40,
+  occupied: [{ x: -1080, y: 1040, width: 240, height: 40 }] }];
+response = ({ id, ...fields }, proc) => {
+  assert.deepEqual(fields, { op: 'taskbars' });
+  proc.stdout.write(JSON.stringify({ id, ok: true, data: bars }) + '\n');
+};
+assert.deepEqual(await engine.taskbars(signal), bars);
+response = success;
 assert.equal(await engine.hasText(row, '目标', signal), false);
 assert.equal(await engine.focusedText(row, '目标', signal), false);
 const exact = '  Hello 星环 🐱 ';
@@ -108,6 +116,20 @@ assert.deepEqual(fallback, []);
 console.log('PASS private pipe, UTF-8, missing response, invalid rows, cancellation, fallback, cooldown and idle shutdown');
 
 if (process.argv.includes('--native')) {
+  const native = createDesktopEngine({ timeoutMs: 3000 });
+  try {
+    const taskbars = await native.taskbars(signal);
+    assert.ok(Array.isArray(taskbars));
+    for (const rect of taskbars) {
+      assert.deepEqual(Object.keys(rect).sort(), ['height', 'occupied', 'width', 'x', 'y']);
+      for (const element of rect.occupied) {
+        assert.deepEqual(Object.keys(element).sort(), ['height', 'width', 'x', 'y']);
+        assert.ok(element.x >= rect.x && element.y >= rect.y &&
+          element.x + element.width <= rect.x + rect.width && element.y + element.height <= rect.y + rect.height);
+      }
+    }
+    console.log('PASS native taskbar geometry only, ' + taskbars.length + ' taskbar(s)');
+  } finally { native.dispose(); }
   const requests = [{ id: 1, op: 'list' }, { id: 2, op: 'type', text: 'forbidden' }, { id: 3, op: 'list' },
     { id: 4, op: 'focusedText', hwnd: 1, processId: process.pid, className: 'Missing', text: exact }];
   const output = execFileSync(path.resolve('build/generated/halo-desktop.exe'), [], {

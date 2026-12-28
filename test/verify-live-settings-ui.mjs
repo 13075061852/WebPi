@@ -10,6 +10,8 @@ const pane = html.match(/id="setPane-live"[^>]*>([\s\S]*?)<\/form>/)[1];
 assert.match(pane, /阿里云百炼.*北京/);
 assert.match(pane, /响应模式.*对话模型费用另计/s);
 assert.match(pane, /for="liveAsr">语音识别.*id="liveAsrCost">按时长计费.*id="liveAsr" aria-describedby="liveAsrCost"/s);
+assert.match(pane, /id="liveAsr".*for="liveModel">语言处理<\/label>\s*<select id="liveModel">.*id="liveTts"/s);
+assert.match(pane, /id="liveLocalLanguageRow" hidden>.*for="liveLocalLanguage">识别语言<\/label>\s*<select id="liveLocalLanguage">\s*<option value="zh">中文优先<\/option>\s*<option value="auto">自动识别<\/option>/s);
 assert.match(pane, /for="liveTts">语言输出.*id="liveTtsCost">按字符计费.*id="liveTts" aria-describedby="liveTtsCost"/s);
 assert.match(pane, /for="liveNetwork">网络模式<\/label>\s*<select id="liveNetwork">/);
 assert.doesNotMatch(pane, /Qwen-Audio-Live|按会话时长|合成|live-costs/);
@@ -50,7 +52,7 @@ const { liveSettingsForm: form, liveWorkspaceId: workspace, liveApiKey: key, liv
   liveServiceConfig: config, liveServiceNames: services, liveServiceStatus: routeStatus,
   liveSave: save, liveKeyStatus: status, liveSettingsError: error,
   livePreset: preset, liveAsr: asr, liveTts: tts, liveNetwork: network, liveKeyProvider: provider, liveMissingKey: missing,
-  liveLocalInstall: install, liveInstallError: installError,
+  liveLocalInstall: install, liveInstallError: installError, liveLocalLanguage: localLanguage, liveModel: model,
   liveLanguage: language, liveVoice: voice, liveRate: rate, liveVolume: volume, livePreview: preview } = fields;
 for (const [, id, min, max] of pane.matchAll(/class="live-range"><input id="(\w+)" type="range" min="([\d.]+)" max="([\d.]+)"/g)) {
   Object.assign(fields[id], { min, max, parentElement: { style: { setProperty(name, value) { this[name] = value; } } } });
@@ -71,8 +73,11 @@ let data = { workspaceId: '', configured: false, hasKey: false, fromEnv: false, 
   providers: { minimax: { hasKey: false, fromEnv: false }, doubao: { hasKey: false, fromEnv: false } }, senseVoiceReady: false };
 const installation = Promise.withResolvers();
 let installs = 0;
+const chatModels = ['first', 'second'].map(provider => ({ provider, id: 'vendor/chat', name: 'Chat', reasoning: true }));
+let available = [...chatModels, { error: 'ignored' }];
 const api = {
   onLiveEvent(fn) { emit = fn; },
+  listModels: async () => ({ ok: true, data: available }),
   async saveLivePreferences(preferences) {
     writes.push(preferences);
     if (pending) await pending;
@@ -120,7 +125,37 @@ assert.deepEqual(network.options.map(o => [o.value, o.textContent]), [
   ['smart', '智能分流'], ['direct', '强制直连'], ['global', '跟随全局'],
 ]);
 assert.equal(network.value, 'smart', 'Existing preferences use smart routing without a migration write');
+assert.equal(fields.liveLocalLanguageRow.hidden, true);
 assert.equal(writes.length, 0);
+assert.deepEqual(model.options.map(o => [o.value, o.textContent]), [
+  ['', '跟随文本模型'], ['first/vendor/chat', 'Chat · first'], ['second/vendor/chat', 'Chat · second'],
+]);
+assert.equal(model.value, '');
+const voiceModel = { provider: 'second', id: 'vendor/chat' };
+choose(model, 'second/vendor/chat');
+await nextTick();
+assert.deepEqual(data.preferences, { ...liveDefaults, model: voiceModel });
+await controller.refresh();
+assert.equal(model.value, 'second/vendor/chat');
+available = [chatModels[0]];
+await controller.refresh();
+assert.equal(model.value, 'second/vendor/chat', 'A missing login must not silently change the model');
+assert.match(model.options[1].textContent, /不可用/);
+assert.equal(model.options[1].disabled, true);
+assert.equal(writes.length, 1);
+choose(model, '');
+await nextTick();
+assert.deepEqual(data.preferences, liveDefaults, 'Resetting to follow removes the saved override');
+assert.equal(model.options.length, 2);
+available = [{ error: 'unavailable' }];
+await controller.refresh();
+assert.equal(model.value, '');
+assert.equal(model.options[1].disabled, true);
+assert.match(model.options[1].textContent, /加载失败/);
+available = chatModels;
+await controller.refresh();
+choose(model, 'second/vendor/chat');
+await nextTick();
 for (const value of ['direct', 'smart', 'global']) {
   const next = { ...data.preferences, network: value };
   choose(network, value);
@@ -299,6 +334,9 @@ assert.ok(contexts.every(c => c.closed));
 assert.deepEqual(playing, [true, false, true, false, true, false]);
 const { saveLivePreferences, previewLiveVoice } = api;
 api.saveLivePreferences = async () => ({ ok: false, error: '偏好保存失败' });
+choose(model, '');
+await nextTick();
+assert.equal(model.value, 'second/vendor/chat');
 choose(network, 'direct');
 await nextTick();
 assert.equal(network.value, 'global');
@@ -342,6 +380,7 @@ for (const [id, , recognition, synthesis] of routes) {
   assert.deepEqual([preset.value, asr.value, tts.value], [id, recognition, synthesis]);
   assert.deepEqual([prefs.asr, prefs.tts ?? 'cosy'], [recognition, synthesis]);
   assert.equal(prefs.network, 'global', 'A speech preset must not change the network mode');
+  assert.deepEqual(prefs.model, voiceModel, 'The language model remains independent of the speech preset');
   assert.deepEqual(selectedModes(), ['deep'], 'A speech preset must not change the reasoning mode');
   assert.deepEqual(voice.options.map(o => o.value), voicesFor(prefs).filter(v => v.languages.includes('zh')).map(v => v.id));
   assert.equal(voice.value, prefs.voices.zh);
@@ -356,10 +395,22 @@ for (const [id, , recognition, synthesis] of routes) {
   assert.equal(preview.disabled, external, 'A Bailian key must not enable another service');
   assert.equal(missing.hidden, !external);
   assert.equal(install.hidden, recognition !== 'sensevoice');
+  assert.equal(fields.liveLocalLanguageRow.hidden, recognition !== 'sensevoice');
 }
 assert.equal(changes.length, keyWrites, 'Selecting a preset must never submit credentials');
 assert.equal(fields.liveAsrCost.textContent, '本地运行');
+assert.equal(localLanguage.value, 'zh');
+await change(language, 'en');
+assert.equal(localLanguage.value, 'auto');
+assert.ok(!Object.hasOwn(data.preferences, 'localLanguage'), 'An implicit default follows the reply language without saving an override');
+await change(localLanguage, 'zh');
+assert.equal(data.preferences.localLanguage, 'zh');
+assert.equal(language.value, 'en');
+await change(language, 'zh');
+await change(localLanguage, 'auto');
+assert.equal(data.preferences.localLanguage, 'auto');
 await change(asr, 'paraformer');
+assert.equal(fields.liveLocalLanguageRow.hidden, true);
 assert.deepEqual([preset.value, tts.value, data.preferences.asr], ['custom', 'cosy', 'paraformer']);
 await change(tts, 'qwen');
 assert.deepEqual([preset.value, asr.value, data.preferences.tts], ['custom', 'paraformer', 'qwen']);
@@ -367,6 +418,10 @@ assert.equal(fields.liveTtsCost.textContent, '按 Token 计费');
 await change(asr, 'qwen');
 assert.equal(preset.value, 'smart', 'Recognize a preset selected with independent controls');
 await change(asr, 'sensevoice');
+await controller.refresh();
+assert.equal(fields.liveLocalLanguageRow.hidden, false);
+assert.equal(localLanguage.value, 'auto', 'Changing providers preserves the explicit local recognition setting');
+assert.equal(language.value, 'zh');
 const click = el => el.dispatchEvent(new Event('click'));
 assert.equal(install.hidden, false);
 click(install);

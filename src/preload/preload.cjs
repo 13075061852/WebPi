@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld("halo", {
     if (typeof muted === 'boolean') ipcRenderer.send('halo:live-audio', callId, bytes, muted);
   },
   liveInterrupt: callId => ipcRenderer.send('halo:live-interrupt', callId),
+  liveCaptions: (callId, rows) => ipcRenderer.send('halo:live-captions', callId, rows),
   liveStop: callId => ipcRenderer.invoke('halo:live-stop', callId),
   onLiveEvent: listen('halo:live-event'),
   videoSettings: () => ipcRenderer.invoke('halo:video-settings'),

@@ -82,7 +82,9 @@ await run(async f => {
   assert.equal(calls[0].model, f.model);
   assert.equal(calls[0].context.messages[0].content.at(-1).text.endsWith(greeting), true);
   assert.equal(spoken[0].text, '听得到，你好。');
-  assert.equal(events.at(-1).type, 'audio');
+  assert.deepEqual(events.slice(-3).map(e => e.type), ['output', 'audio', 'audio-end']);
+  assert.ok(events.at(-1).speechId);
+  assert.ok(events.slice(-3).every(e => e.speechId === events.at(-1).speechId));
   assert.equal(f.prompts.length, 0);
   live.interrupt('other');
   assert.ok(!spoken[0].signal.aborted);
@@ -257,6 +259,7 @@ await run(async f => {
   f.speech.onUnconfirmed('先等等');
   assert.equal(f.events.at(-1).text, '开始执行\n先等等');
   assert.equal(f.events.at(-1).type, 'warning');
+  assert.equal(f.events.at(-1).reason, 'unconfirmed');
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].options.signal.aborted, true);
   assert.equal(f.spoken.length, 0);

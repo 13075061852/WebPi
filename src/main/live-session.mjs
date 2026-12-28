@@ -2,8 +2,11 @@ import { createLiveTasks } from './live-tasks.mjs';
 import { createLiveLookups } from './live-lookups.mjs';
 import { createLivePicker } from './live-picker.mjs';
 import { decideVoiceTurn, speakable } from './live-turn.mjs';
+import { voiceLevels } from './live-reasoning.mjs';
 import { createLiveSpeech } from './live-speech.mjs';
 import { createLiveStream } from './live-stream.mjs';
+import { createCaptionTiming } from './live-caption-timing.mjs';
+import { captionCommand, captionReply } from './live-caption-command.mjs';
 import { createLiveVad } from './live-vad.mjs';
 import { createLiveInput } from './live-input.mjs';
 import { createInterruptionFilter } from './live-interruption.mjs';
@@ -15,10 +18,24 @@ function sameModel(a, b) {
   return !!a && !!b && a.id === b.id && a.provider === b.provider;
 }
 
+const unavailableModel = '语言处理模型不可用，请在实时语音设置中重新选择';
+
+// listModels uses the bridge catalog, while the session runtime owns inference.
+// Never accept transport settings or credentials from a saved model reference.
+function voiceModel(bridge, selected) {
+  if (!selected) return bridge.session?.model;
+  const catalog = bridge.modelRuntime ?? bridge.services?.modelRuntime;
+  const available = catalog?.getAvailableSnapshot?.();
+  const model = available ? available.find(item => sameModel(item, selected)) :
+    catalog?.getModel?.(selected.provider, selected.id);
+  return model && (!model.type || model.type === 'chat') ? model : undefined;
+}
+
 // Independent lifetimes: microphone, foreground response, lookups, project run.
 // Only an explicit model action may stop project work. Closing a call detaches
 // its observers without aborting a run or replaying its pending instructions.
 export function createLiveSession({ bridge, settings, createSocket, notify, revokeDesktop, modelDir = undefined,
+  adjustCaptions = undefined, captionsVisible = () => false, searchWeb = undefined,
   createSpeech = createLiveSpeech, createVad = createLiveVad, decide = decideVoiceTurn,
   idleMs = 300000, handshakeMs = 30000, turnDelayMs = 250, modelTimeoutMs = 45000, onsetGraceMs = 1200 }) {
   let active;
@@ -36,7 +53,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
     clearTimeout(call.handshake);
     clearTimeout(call.idle);
     clearTimeout(call.resume);
-    call.request?.abort();
+    call.request?.controller.abort();
     call.speaker?.abort();
     call.picker?.close();
     call.lookups?.close();
@@ -77,8 +94,10 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
   function start({ callId, sessionId }) {
     bridge.assertCurrentSession(sessionId);
     if (active) throw Error('已有语音通话正在进行');
-    if (!bridge.session?.model) throw Error('请先选择对话模型');
     const initialPreferences = settings.preferences?.() ?? liveDefaults;
+    if (!voiceModel(bridge, initialPreferences.model)) {
+      throw Error(initialPreferences.model ? unavailableModel : '请先选择对话模型');
+    }
     return new Promise((resolve, reject) => {
       const call = active = { id: callId, sessionId, ready: false, reject, tasks: null, lookups: null, picker: null, microphone: null,
         speech: null, request: null, speaker: null, idle: null, resume: null,
@@ -99,6 +118,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
           return preferences;
         },
       });
+      const getModel = () => voiceModel(bridge, choices.get().model);
       call.updatePreferences = preferences => {
         if (!valid(call)) return;
         // A provider change requires a fresh connection and an explicit start
@@ -111,10 +131,23 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
           return stop(call.id, '语音网络已切换，请重新连接');
         }
         const changedLanguage = preferences.language !== choices.get().language;
+        const changedModel = !sameModel(preferences.model ?? bridge.session.model, choices.get().model ?? bridge.session.model);
         choices.replace(preferences);
         call.picker.sync();
         emit('active-preferences', { preferences });
-        if (call.speaker && (!preferences.volume || changedLanguage)) silence(!changedLanguage);
+        if (changedModel) {
+          // Never replay a pending instruction on a different provider. Work
+          // already handed to Pi remains owned by the project session.
+          const pending = call.request?.text;
+          cancelResponse();
+          call.lookups.close();
+          silence();
+          if (pending) {
+            input = '';
+            emit('warning', { text: pending, error: '语言处理模型已切换，请核对后重发' });
+          }
+          flushReceipts();
+        } else if (call.speaker && (!preferences.volume || changedLanguage)) silence(!changedLanguage);
       };
       let input = '', speaking = false, provisional = false, playback = Promise.resolve(), resumeDecision, heardAtOnset;
       function remember(role, text) {
@@ -131,35 +164,43 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
         playback = Promise.resolve();
         emit('clear', { keepCaption });
       }
-      function audioSink(voice, signal, model = undefined, onFrame = undefined) {
+      let nextSpeechId = 0, captionUntil = 0;
+      function speechOutput(voice, signal, speechId, model = undefined, onFrame = undefined) {
         const record = interruption.playback(voice);
-        return (bytes, sentence) => {
+        const timing = speechId && createCaptionTiming(voice, timings => {
+          if (!signal.aborted && valid(call)) emit('alignment', { speechId, timings });
+        });
+        function onAudio(bytes, sentence) {
           if (signal.aborted || !valid(call)) return;
-          if (model && !sameModel(model, bridge.session.model)) return silence();
+          if (model && !sameModel(model, getModel())) return silence();
           onFrame?.(bytes);
           record(bytes, sentence);
-          emit('audio', { bytes });
-        };
+          emit('audio', timing ? { bytes, speechId, ...timing.packet(sentence) } : { bytes });
+        }
+        return { onAudio, onAlignment: timing?.alignment };
       }
-      function say(text, stream = undefined, captionOnly = false) {
+      function say(text, stream = undefined, captionOnly = false, speechId = ++nextSpeechId, localControl = false) {
         if (!text || !valid(call)) return;
         const caption = text.trim().slice(0, 2000);
-        remember('assistant', caption);
-        emit('output', { text: caption });
-        if (captionOnly) return;
+        if (!localControl) remember('assistant', caption);
         const preferences = choices.get();
         const voice = speakable(caption, preferences.language).slice(0, 500);
-        if (!voice || !preferences.volume || (stream?.started && !call.speaker)) return;
+        if (captionOnly || !voice || !preferences.volume || (stream?.started && !call.speaker)) {
+          return emit('output', { text: caption, speechId });
+        }
+        emit('output', { text: caption, speechId, spokenText: voice, rate: preferences.rate });
         const owner = call.speaker ??= new AbortController();
         const { signal } = owner;
         // Queue spoken task results behind the final packet of this response.
         const complete = stream?.started ? stream.finish(voice) : playback.then(async () => {
           if (signal.aborted || !valid(call)) return;
-          await call.speech.speak(voice, { signal, preferences, onAudio: audioSink(voice, signal) });
+          await call.speech.speak(voice, { signal, preferences, ...speechOutput(voice, signal, speechId) });
         });
-        playback = complete.catch(() => {
+        playback = complete.then(() => {
+          if (!signal.aborted && valid(call)) emit('audio-end', { speechId });
+        }, () => {
           if (!signal.aborted && valid(call)) {
-            emit('warning', { error: '语言输出失败，请检查 ' + synthesisModels[preferences.tts ?? 'cosy'] + ' 权限和网络' });
+            emit('warning', { speechId, error: '语言输出失败，请检查 ' + synthesisModels[preferences.tts ?? 'cosy'] + ' 权限和网络' });
           }
         });
       }
@@ -179,7 +220,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
       }
       const getLanguage = () => choices.get().language;
       call.tasks = createLiveTasks({ bridge, sessionId, revokeDesktop, getLanguage, report });
-      call.lookups = createLiveLookups({ bridge, sessionId, getLanguage, report });
+      call.lookups = createLiveLookups({ bridge, sessionId, getLanguage, getModel, report, searchWeb });
       call.picker = createLivePicker({
         choices, emit, silence, valid: () => valid(call), confirm: say, resume: flushReceipts,
         play(run) {
@@ -188,7 +229,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
           playback = run(owner.signal);
         },
         speak({ text, preferences }, signal, onFrame) {
-          return call.speech.speak(text, { signal, preferences, onAudio: audioSink(text, signal, undefined, onFrame) });
+          return call.speech.speak(text, { signal, preferences, ...speechOutput(text, signal, undefined, undefined, onFrame) });
         },
       });
 
@@ -201,30 +242,40 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
       async function respond() {
         if (speaking || !input || call.request || !valid(call)) return;
         const text = input;
-        const model = bridge.session.model;
+        const menuId = choices.menu()?.id;
+        const command = adjustCaptions && captionCommand(text, !menuId && captionsVisible(),
+          !menuId && performance.now() < captionUntil);
+        const model = command ? undefined : getModel();
+        if (!command && !model) {
+          input = '';
+          return emit('warning', { text, error: unavailableModel });
+        }
         const thinkingLevel = bridge.session.thinkingLevel;
         const preferences = choices.get();
-        const menuId = choices.menu()?.id;
         const voiceContext = { ...choices.context(), auditioning: menuId ? heardAtOnset : undefined };
         const status = { ...call.tasks.status(), lookups: call.lookups.status() };
-        const request = call.request = new AbortController();
-        const { signal } = request;
+        const request = call.request = { controller: new AbortController(), text };
+        const { signal } = request.controller;
         let timeout, mergeTimer, committed = false, tool = false;
         const previous = history.slice();
         const current = () => call.request === request && !signal.aborted && valid(call);
+        const speechId = ++nextSpeechId;
         const stream = createLiveStream({
           language: preferences.language,
-          caption: text => emit('output-partial', { text }),
+          caption: text => {
+            const { volume, rate } = choices.get();
+            emit('output-partial', { text, speechId, ...(volume ? { spokenText: text.slice(0, 500), rate } : {}) });
+          },
           open(voice) {
             const prefs = choices.get();
             if (!prefs.volume || !call.speech.openStream) return;
             const owner = call.speaker ??= new AbortController();
             return call.speech.openStream({ signal: owner.signal, preferences: prefs,
-              onAudio: audioSink(voice, owner.signal, model) });
+              ...speechOutput(voice, owner.signal, speechId, model) });
           },
         });
         function publish() {
-          if (committed && !speaking && !tool && current() && sameModel(model, bridge.session.model) &&
+          if (committed && !speaking && !tool && current() && sameModel(model, getModel()) &&
               preferences.language === choices.get().language) stream.publish();
         }
         function onTool() {
@@ -238,6 +289,8 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
           if (!current() || speaking || committed) return;
           committed = true;
           input = '';
+          if (command) return;
+          captionUntil = 0;
           remember('user', text);
           publish();
         }
@@ -256,8 +309,8 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
         });
         emit('thinking');
         try {
-          if (preferences.volume) call.speech.warmup?.({ signal, preferences });
-          const decision = await Promise.race([
+          if (!command && preferences.volume) call.speech.warmup?.({ signal, preferences });
+          const decision = command ? { action: 'caption' } : await Promise.race([
             decide({ runtime: bridge.services?.modelRuntime || bridge.modelRuntime, model, text, status,
               preferences: voiceContext,
               mode: preferences.mode ?? liveDefaults.mode,
@@ -268,8 +321,8 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
               },
               onTool,
               thinkingLevel,
-              availableLevels: bridge.session.getAvailableThinkingLevels?.(),
-              isCurrent: () => current() && sameModel(model, bridge.session.model) &&
+              availableLevels: voiceLevels(model, bridge.session),
+              isCurrent: () => current() && sameModel(model, getModel()) &&
                 thinkingLevel === bridge.session.thinkingLevel && preferences.language === choices.get().language &&
                 preferences.mode === choices.get().mode,
               project: bridge.workspaceDisplayName?.(bridge.cwd, bridge.serverTargets?.get(sessionId)),
@@ -277,7 +330,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
             new Promise((_, rejectTurn) => {
               timeout = setTimeout(() => {
                 rejectTurn(Error('timeout'));
-                request.abort();
+                request.controller.abort();
               }, modelTimeoutMs);
               signal.addEventListener('abort', () => rejectTurn(Error('cancelled')), { once: true });
             }),
@@ -291,17 +344,29 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
           if (speaking && !signal.aborted) await waitForTurn(signal);
           if (!current()) return;
           commit();
-          if (!sameModel(model, bridge.session.model)) {
+          // Local controls share the normal correction and interruption
+          // guards. They never enter the model context or the project queue.
+          if (command) {
+            if (command.action === 'cancel') return emit('answered', { speechId });
+            let ok = false;
+            try { ok = await adjustCaptions(command) === true; } catch { /* Keep the call alive. */ }
+            if (!current()) return;
+            captionUntil = ok ? performance.now() + 30000 : 0;
+            emit('answered');
+            return say(captionReply(command.action, ok, getLanguage()), undefined, false, speechId, true);
+          }
+          if (!sameModel(model, getModel())) {
             if (stream.started) silence();
-            return emit('warning', { error: '对话模型已切换，请核对后重发', text });
+            return emit('warning', { error: preferences.model ? unavailableModel : '对话模型已切换，请核对后重发', text });
           }
           const isSetting = choiceActions.includes(decision.action);
           if (preferences.language !== choices.get().language || (isSetting && preferences !== choices.get())) {
             return emit('warning', { error: '语音设置已更改，请核对后重发', text });
           }
+          request.text = '';
           let reply;
           if (isSetting) {
-            if (menuId !== choices.menu()?.id) return emit('answered');
+            if (menuId !== choices.menu()?.id) return emit('answered', { speechId });
             try { reply = choices.apply(decision); }
             catch { return emit('warning', { error: '语音设置保存失败', text }); }
           } else {
@@ -311,17 +376,17 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
               call.picker.sync();
             }
             if (decision.action === 'lookup' || decision.action === 'cancel_lookup') {
-              reply = call.lookups.apply(decision, text, status.lookups);
+              reply = call.lookups.apply(decision, text, status.lookups, previous);
             } else reply = await call.tasks.apply(decision, text, status);
           }
           if (speaking && !signal.aborted) await waitForTurn(signal);
           if (call.request !== request || signal.aborted || !valid(call)) return;
-          emit('answered');
+          emit('answered', reply ? {} : { speechId });
           if (decision.action === 'quiet') {
             for (const receipt of receipts.splice(0)) receipt.lookup?.take();
           }
           const menu = isSetting && choices.menu();
-          if (!speaking) say(reply, decision.action === 'reply' ? stream : undefined, !!menu && menu.id !== menuId);
+          if (!speaking) say(reply, decision.action === 'reply' ? stream : undefined, !!menu && menu.id !== menuId, speechId);
           if (isSetting) call.picker.sync();
         } catch (error) {
           if (call.request !== request || !valid(call)) return;
@@ -343,7 +408,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
         const request = call.request;
         call.request = null;
         resumeDecision = undefined;
-        request?.abort();
+        request?.controller.abort();
       }
       function release() {
         clearTimeout(call.resume);
@@ -399,7 +464,7 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
         const draft = input ? input + '\n' + text : text;
         input = '';
         flushReceipts();
-        emit('warning', { text: draft, error: '识别未确认，请核对后发送' });
+        emit('warning', { text: draft, error: '识别未确认，请核对后发送', reason: 'unconfirmed' });
       }
       function final(text) {
         if (!call.ready || !valid(call) || !text?.trim()) return;
@@ -430,10 +495,10 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
         const synthesisCredentials = provider === 'bailian' && credentials ? credentials : await settings.credentials(provider);
         if (!valid(call)) return;
         call.speech = createSpeech({ credentials, synthesisCredentials, createSocket, modelDir,
-          preferences: initialPreferences, isPlaying: interruption.playing,
+          preferences: initialPreferences, getPreferences: choices.get, isPlaying: interruption.playing,
           onCaughtUp() { if (speaking && !provisional && valid(call)) armRelease(); },
           onPartial: partial, onFinal: final, onUnconfirmed: unconfirmed, onSpeechStart: call.interrupt, onError: fail });
-        call.microphone = createLiveInput({ speech: call.speech, createVad,
+        call.microphone = createLiveInput({ speech: call.speech, createVad, localRecognition: local,
           onSpeechStart: call.interrupt, onSpeechConfirmed: sustainedSpeech,
           onStandby: local => emit('standby', { local }) });
         await call.speech.start();
@@ -445,5 +510,6 @@ export function createLiveSession({ bridge, settings, createSocket, notify, revo
       })().catch(() => fail(local ? '无法启动语音，请检查本地模型及输出服务配置' : '无法启动语音，请检查识别与输出服务的密钥及权限'));
     });
   }
-  return { start, stop, observe, audio, interrupt, choose, savePreferences };
+  const isActive = callId => !!active?.ready && active.id === callId && valid(active);
+  return { start, stop, observe, audio, interrupt, choose, savePreferences, isActive };
 }

@@ -46,7 +46,8 @@ export const liveVoices = [
 /** @typedef {'fun'|'qwen'|'paraformer'|'sensevoice'} Recognition */
 /** @typedef {'cosy'|'qwen'|'minimax'|'doubao'|'doubao3'} Synthesis */
 /** @typedef {{mode: 'fast'|'smart'|'deep', language: string, voices: Record<string, string>, rate: number, volume: number,
- *   network?: keyof typeof liveNetworks, asr?: Recognition, tts?: Synthesis,
+ *   model?: {provider: string, id: string},
+ *   network?: keyof typeof liveNetworks, asr?: Recognition, tts?: Synthesis, localLanguage?: 'zh'|'auto',
  *   voiceSets?: Partial<Record<Synthesis, Record<string, string>>>}} LivePreferences */
 
 export const liveNetworks = { smart: '智能分流', direct: '强制直连', global: '跟随全局' };
@@ -115,6 +116,11 @@ export function languagesFor(preferences) {
   return liveLanguages.filter(l => voicesFor(preferences).some(v => v.languages.includes(l.id)));
 }
 
+/** @param {Pick<LivePreferences, 'language'|'localLanguage'>} preferences @returns {'zh'|'auto'} */
+export function localRecognitionLanguage(preferences) {
+  return preferences.localLanguage ?? (preferences.language === 'zh' ? 'zh' : 'auto');
+}
+
 /** @param {Pick<LivePreferences, 'tts'>} preferences */
 export function synthesisProvider(preferences) {
   if (preferences.tts === 'doubao3') return 'doubao';
@@ -172,10 +178,14 @@ function validVoices(values, tts) {
 
 /** @param {any} value @returns {value is LivePreferences} */
 export function isLivePreferences(value) {
-  const optional = ['network', 'asr', 'tts', 'voiceSets'].filter(key => value && Object.hasOwn(value, key));
+  const optional = ['model', 'network', 'asr', 'tts', 'voiceSets', 'localLanguage'].filter(key => value && Object.hasOwn(value, key));
   if (!exact(value, ['mode', 'language', 'voices', 'rate', 'volume', ...optional])) return false;
+  if (optional.includes('model') && (!exact(value.model, ['provider', 'id']) ||
+      ![value.model.provider, value.model.id].every(key => typeof key === 'string' && key.length > 0 &&
+        key.length <= 512 && key === key.trim() && !/\p{Cc}/u.test(key)))) return false;
   if (optional.includes('network') && (typeof value.network !== 'string' || !Object.hasOwn(liveNetworks, value.network))) return false;
   if (optional.includes('asr') && (typeof value.asr !== 'string' || !Object.hasOwn(recognitionModels, value.asr))) return false;
+  if (optional.includes('localLanguage') && !['zh', 'auto'].includes(value.localLanguage)) return false;
   if (optional.includes('tts') && (typeof value.tts !== 'string' || !Object.hasOwn(catalogs, value.tts))) return false;
   const tts = value.tts ?? 'cosy';
   const sets = value.voiceSets;

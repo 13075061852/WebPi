@@ -4,12 +4,14 @@ const noiseFloor = 10 ** (-58 / 20);
 const onsetPeak = 10 ** (-48 / 20);
 export const maxPlaybackBytes = 24_000 * 2 * 120; // Two minutes of mono PCM16LE.
 
-export function createLiveProcessor(emit) {
+export function createLiveProcessor(emit, localRecognition = false) {
   // CosyVoice can synthesize many seconds ahead of the playhead. Store the
   // original PCM bytes and copy each packet at most twice, even on wraparound.
   const ring = new Uint8Array(maxPlaybackBytes);
   const pcm = new DataView(ring.buffer);
   let head = 0, queued = 0, bufferDelay = 0, second = false;
+  let playbackEpoch = 0, written = 0, skipped = 0;
+  const pendingSkips = [];
   let frame = new DataView(new ArrayBuffer(640)), offset = 0, sum = 0, count = 0;
   let inputEnergy = 0, outputEnergy = 0, muted = false, voiceFrames = 0, duck = false, gain = 1;
   let inputPeak = 0, quietFrames = 0;
@@ -32,8 +34,22 @@ export function createLiveProcessor(emit) {
   function clear() {
     // Do not reset the microphone clock or the current utterance.
     head = queued = bufferDelay = outputEnergy = 0;
+    playbackEpoch++;
+    written = skipped = pendingSkips.length = 0;
     second = duck = false;
     gain = 1;
+  }
+
+  function skipSilence(size) {
+    // Subtitle positions refer to the original stream. Overflowing silence
+    // belongs after the audio already in the ring, even if more PCM arrives.
+    if (!queued) {
+      skipped += size;
+      return;
+    }
+    const last = pendingSkips.at(-1);
+    if (last?.after === written) last.size += size;
+    else pendingSkips.push({ after: written, size });
   }
 
   function play(bytes) {
@@ -41,7 +57,10 @@ export function createLiveProcessor(emit) {
     if (size % 2) return false;
     // Preserve pauses within speech. Idle silence cannot delay the first word,
     // and overflowing silence can never evict samples waiting to be heard.
-    if ((!queued || queued + size > ring.length) && bytes.every(b => b === 0)) return true;
+    if ((!queued || queued + size > ring.length) && bytes.every(b => b === 0)) {
+      skipSilence(size);
+      return true;
+    }
     if (queued + size > ring.length) return false;
     if (!queued) bufferDelay = 48 * 40;
     const tail = (head + queued) % ring.length;
@@ -49,6 +68,7 @@ export function createLiveProcessor(emit) {
     ring.set(bytes.subarray(0, first), tail);
     if (first < size) ring.set(bytes.subarray(first));
     queued += size;
+    written += size;
     return true;
   }
 
@@ -112,9 +132,9 @@ export function createLiveProcessor(emit) {
 
       let rms = Math.sqrt(inputEnergy / 320);
       const bytes = new Uint8Array(frame.buffer);
-      // Suppress only sustained, very low room noise. A brief onset reopens
-      // this very frame even if the 20 ms average is still below -58 dBFS.
-      quietFrames = rms < noiseFloor && inputPeak < onsetPeak ? quietFrames + 1 : 0;
+      // Only gate cloud uploads. The local detector needs the original
+      // samples, including sustained speech below the upload noise floor.
+      quietFrames = !localRecognition && rms < noiseFloor && inputPeak < onsetPeak ? quietFrames + 1 : 0;
       if (quietFrames >= 13) { // 260 ms at 20 ms per frame
         bytes.fill(0);
         rms = 0;
@@ -124,22 +144,29 @@ export function createLiveProcessor(emit) {
       const speechStart = detectStart(rms, speaker);
       frame = new DataView(new ArrayBuffer(640));
       offset = inputEnergy = inputPeak = outputEnergy = crossings = 0;
-      emit({ bytes, input: Math.min(1, rms * 5), output: Math.min(1, speaker * 5), speechStart });
+      // A sample leaves the queue only after both 48 kHz output samples.
+      // The jitter buffer and underruns never advance this 24 kHz clock.
+      const consumed = written - queued;
+      while (pendingSkips.length && pendingSkips[0].after <= consumed) skipped += pendingSkips.shift().size;
+      emit({ bytes, input: Math.min(1, rms * 5), output: Math.min(1, speaker * 5), speechStart,
+        playbackEpoch, playedBytes: consumed + skipped });
     }
   }
-  return { process, play, mute, clear };
+  return { process, play, skipSilence, mute, clear };
 }
 
 // The renderer also imports this module for the fallback. Only the worklet has this API.
 if (typeof globalThis.registerProcessor === 'function') {
   class LiveProcessor extends globalThis.AudioWorkletProcessor {
-    constructor() {
+    constructor(options) {
       super();
-      this.engine = createLiveProcessor(data => this.port.postMessage(data, [data.bytes.buffer]));
+      this.engine = createLiveProcessor(data => this.port.postMessage(data, [data.bytes.buffer]),
+        options?.processorOptions?.localRecognition);
       this.port.onmessage = ({ data }) => {
         if (data.type === 'play' && !this.engine.play(data.bytes)) {
           this.port.postMessage({ overflow: true });
         }
+        if (data.type === 'skip') this.engine.skipSilence(data.size);
         if (data.type === 'clear') this.engine.clear();
         if (data.type === 'mute') this.engine.mute(data.value);
         if (data.type === 'start') this.active = true;

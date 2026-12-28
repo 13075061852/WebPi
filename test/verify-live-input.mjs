@@ -13,7 +13,7 @@ const sample = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteL
 const quiet = frame();
 const repeat = (count, send) => { for (let i = 0; i < count; i++) send(); };
 
-function fixture(unavailable = false) {
+function fixture(unavailable = false, localRecognition = false) {
   const f = { uploads: [], local: [], starts: 0, confirmed: 0, sleeps: 0, closed: 0, detected: [] };
   f.speech = {
     pending: false,
@@ -22,6 +22,7 @@ function fixture(unavailable = false) {
   };
   f.input = createLiveInput({
     speech: f.speech,
+    localRecognition,
     createVad(callbacks) {
       if (unavailable) throw Error('No local detector');
       f.vad = callbacks;
@@ -32,6 +33,33 @@ function fixture(unavailable = false) {
     onStandby(local) { f.local.push(local); },
   });
   return f;
+}
+
+{
+  const f = fixture(false, true);
+  // Quiet, nonzero audio after a long pause must reach the local detector
+  // even if neither the adaptive level check nor interruption VAD wakes.
+  repeat(3000, () => {
+    f.vad.onProbability(.01);
+    f.input.audio(frame(13));
+  });
+  assert.deepEqual(f.uploads, new Array(3000).fill(13));
+  f.input.audio(frame(14));
+  f.input.onset();
+  f.vad.onGap();
+  f.vad.onProbability(.9);
+  f.input.audio(frame(15));
+  assert.deepEqual(f.uploads.slice(3000), [14, 15], 'No pre-roll replay on overlapping wake signals');
+  assert.equal(f.sleeps, 0);
+  assert.deepEqual(f.local, [], 'Local ASR does not enter cloud standby');
+  assert.equal(f.starts, 1, 'Barge-in detection remains active');
+  repeat(60, () => f.input.audio(frame(18000), true));
+  assert.equal(f.sleeps, 1, 'Drain and suspend the local engine on mute');
+  assert.deepEqual(f.uploads.slice(3002), new Array(50).fill(0));
+  assert.ok(f.detected.slice(3002).every(value => value === 0));
+  f.input.audio(frame(-7));
+  assert.equal(f.uploads.at(-1), -7, 'Resume immediately on unmute');
+  f.input.close();
 }
 
 {

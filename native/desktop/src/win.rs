@@ -18,9 +18,10 @@ use windows::Win32::{
 };
 
 mod automation;
+mod taskbars;
 
 pub struct Desktop {
-    // Only initialized for a text predicate. Never retain an element,
+    // Only initialized on a UIA request. Never retain an element,
     // handle, process path or window name between requests.
     automation: Option<automation::Reader>,
 }
@@ -37,6 +38,7 @@ impl Desktop {
     pub fn run(&mut self, request: Request) -> Reply {
         match request {
             Request::List => list(),
+            Request::Taskbars => taskbars::read(self.reader()?),
             Request::State(target) => {
                 Ok(snapshot(HWND(target.hwnd as _), Some(&target)).unwrap_or(Value::Null))
             }
@@ -51,6 +53,13 @@ impl Desktop {
         }
     }
 
+    fn reader(&mut self) -> Result<&automation::Reader, &'static str> {
+        if self.automation.is_none() {
+            self.automation = Some(automation::Reader::new().map_err(|_| "uia_unavailable")?);
+        }
+        self.automation.as_ref().ok_or("uia_unavailable")
+    }
+
     fn read_text(
         &mut self,
         target: &Target,
@@ -58,10 +67,10 @@ impl Desktop {
     ) -> Reply {
         if self.automation.is_none() {
             foreground(target)?;
-            self.automation = Some(automation::Reader::new().map_err(|_| "uia_unavailable")?);
         }
+        let reader = self.reader()?;
         let hwnd = foreground(target)?;
-        let found = check(self.automation.as_ref().ok_or("uia_unavailable")?, hwnd);
+        let found = check(reader, hwnd);
         foreground(target)?;
         found.map(Value::Bool)
     }

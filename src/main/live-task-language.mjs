@@ -1,6 +1,7 @@
 // Fixed spoken receipts. Project instructions and tool results are never translated.
 const replies = {
   zh: {
+    web: '我联网查一下。', webFailed: '这次联网没查到可用资料，请稍后再试。',
     lookup: '我查一下。', checking: '我还在查这件事。', busy: '已有两项查询在进行，等一项查完再试。',
     lookupFailed: '这次没能核实。', cancelledLookup: '已取消这项查询。', missingLookup: '没找到这项查询。',
     start: '我来处理。', steer: '已补充要求。', queue: '已加入任务队列。', revised: '已更新排队任务。',
@@ -14,6 +15,7 @@ const replies = {
     notice: '本轮已结束，详情见星环对话。', details: '完整内容请看项目对话。', pending: '本轮已结束，请在星环对话中核对排队任务。',
   },
   en: {
+    web: 'Let me check online.', webFailed: 'I couldn’t get usable web results. Please try again later.',
     lookup: 'Let me check.', checking: 'I’m already checking that.', busy: 'Two checks are running. Try again when one finishes.',
     lookupFailed: 'I couldn’t verify that.', cancelledLookup: 'I cancelled that check.', missingLookup: 'I couldn’t find that check.',
     start: 'I’ll get started.', steer: 'I’ve added that.', queue: 'I’ve queued it.', revised: 'I’ve updated the queued task.',
@@ -27,6 +29,7 @@ const replies = {
     notice: 'The task has ended. See the chat for details.', details: 'See the chat for the full answer.', pending: 'This run has ended. Please check the queue in the chat.',
   },
   yue: {
+    web: '我上網查吓。', webFailed: '今次上網未查到可用資料，遲啲再試。',
     lookup: '等我查吓。', checking: '我仲查緊呢樣嘢。', busy: '已經有兩項查詢，等一項查完再試。',
     lookupFailed: '今次未查到。', cancelledLookup: '已經取消咗呢項查詢。', missingLookup: '搵唔到呢項查詢。',
     start: '我而家就做。', steer: '加咗你嘅要求。', queue: '排好隊喇。', revised: '排緊隊嗰個任務改好喇。',
@@ -40,6 +43,7 @@ const replies = {
     notice: '今次任務結束咗，詳情請睇返對話。', details: '完整內容請睇返對話。', pending: '今次任務結束咗，請睇返對話入面排緊隊嘅任務。',
   },
   ja: {
+    web: 'ネットで調べます。', webFailed: 'ネットで確認できませんでした。後でもう一度お試しください。',
     lookup: '確認します。', checking: 'すでに確認中です。', busy: '現在2件を確認中です。1件終わってからお試しください。',
     lookupFailed: '確認できませんでした。', cancelledLookup: 'この確認を中止しました。', missingLookup: 'その確認は見つかりません。',
     start: 'では、始めます。', steer: 'ご要望を追加しました。', queue: '順番待ちに追加しました。', revised: '待機中のタスクを更新しました。',
@@ -53,6 +57,7 @@ const replies = {
     notice: 'タスクが終了しました。詳細はチャットをご確認ください。', details: '全文はチャットをご覧ください。', pending: '処理が終了しました。待機中のタスクをチャットでご確認ください。',
   },
   ko: {
+    web: '인터넷에서 확인할게요.', webFailed: '검색 결과를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
     lookup: '확인해 볼게요.', checking: '이미 확인 중이에요.', busy: '두 건을 확인 중이에요. 한 건이 끝나면 다시 시도해 주세요.',
     lookupFailed: '확인하지 못했어요.', cancelledLookup: '이 조회를 취소했어요.', missingLookup: '해당 조회를 찾지 못했어요.',
     start: '바로 시작할게요.', steer: '요청 사항을 추가했어요.', queue: '대기열에 추가했어요.', revised: '대기 중인 작업을 수정했어요.',

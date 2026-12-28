@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'" />
+  <title>星环字幕</title>
+  <link rel="stylesheet" href="css/live-captions.css" />
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true">
+    <defs>
+      <g id="microphone">
+        <rect x="6" y="2" width="6" height="9" rx="3"/>
+        <path d="M3.5 8a5.5 5.5 0 0 0 11 0M9 13.5V16"/>
+      </g>
+      <path id="waveform" d="M2.5 7.5v3M5.75 5v8M9 2.5v13M12.25 6v6M15.5 7.5v3"/>
+    </defs>
+  </svg>
+  <main aria-label="实时字幕">
+    <header data-edge="move" title="拖动字幕">
+      <nav class="floating-tools" aria-label="字幕窗口">
+        <button type="button" data-action="smaller" title="缩小字幕" aria-label="缩小字幕">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5M6 8.5h5"/></svg>
+        </button>
+        <button type="button" data-action="larger" title="放大字幕" aria-label="放大字幕">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4.5 4.5M6 8.5h5M8.5 6v5"/></svg>
+        </button>
+        <button type="button" data-action="reset" title="恢复默认位置和大小" aria-label="恢复默认位置和大小">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3.4 7.8a7 7 0 1 1 .5 5.7"/></svg>
+        </button>
+        <button type="button" data-action="taskbar" title="固定到任务栏" aria-label="固定到任务栏">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 2 6 6M13 3 7 8l-2.5-.2L3 9.5l7.5 7.5 1.7-1.5L12 13l5-6M7 13l-5 5"/></svg>
+        </button>
+        <button type="button" data-action="minimize" title="最小化字幕" aria-label="最小化字幕">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 11h13"/></svg>
+        </button>
+      </nav>
+      <nav class="dock-tools" aria-label="任务栏字幕">
+        <button type="button" data-action="switch-side" title="切换任务栏左右侧" aria-label="切换任务栏左右侧">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14l-4-4M17 14H3l4 4"/></svg>
+        </button>
+        <button type="button" data-action="restore" title="恢复悬浮字幕" aria-label="恢复悬浮字幕">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2"/><path d="M2.5 8h15"/></svg>
+        </button>
+      </nav>
+    </header>
+    <div hidden>
+      <strong data-edge="move" title="拖动字幕"></strong>
+      <svg class="speaker" viewBox="0 0 18 18" aria-hidden="true"><use href="#microphone"/><use href="#waveform"/></svg>
+      <span dir="auto"></span>
+    </div>
+    <div hidden>
+      <strong data-edge="move" title="拖动字幕"></strong>
+      <svg class="speaker" viewBox="0 0 18 18" aria-hidden="true"><use href="#microphone"/><use href="#waveform"/></svg>
+      <span dir="auto"></span>
+    </div>
+    <i data-edge="n"></i><i data-edge="ne"></i><i data-edge="e"></i><i data-edge="se"></i>
+    <i data-edge="s"></i><i data-edge="sw"></i><i data-edge="w"></i><i data-edge="nw"></i>
+  </main>
+</body>
+</html>

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { isLivePreferences, liveDefaults, liveLanguages, synthesisProvider } from '../shared/live-voices.mjs';
+import { isLivePreferences, liveDefaults, liveLanguages, localRecognitionLanguage, synthesisProvider } from '../shared/live-voices.mjs';
 import { createLiveSocket } from './live-socket.mjs';
-import { recognitionSpec, synthesisSpec, voiceParameters } from './live-bailian.mjs';
+import { createBailianAlignment, recognitionSpec, synthesisSpec, voiceParameters } from './live-bailian.mjs';
 import { createMiniMax } from './live-minimax.mjs';
 import { createDoubao } from './live-doubao.mjs';
 import { createDoubao3 } from './live-doubao3.mjs';
@@ -151,9 +151,10 @@ function channel(connect, specification, label) {
   return { warmup, begin, close, write, finish, get socket() { return socket; }, get task() { return active; } };
 }
 
-function synthesisStream(tts, parameters, signal, onAudio) {
+function synthesisStream(tts, parameters, signal, onAudio, onAlignment) {
   const pending = [];
-  let received = false, finished = false, settled = false, length = 0, sentence;
+  const align = parameters.word_timestamp_enabled ? createBailianAlignment(onAlignment) : undefined;
+  let pcmBytes = 0, finished = false, settled = false, length = 0, sentence;
   const completion = new Promise((resolve, reject) => {
     tts.begin({
       signal,
@@ -169,10 +170,11 @@ function synthesisStream(tts, parameters, signal, onAudio) {
           sentence = typeof output.original_text === 'string' && output.original_text
             ? { text: output.original_text } : undefined;
         }
+        align?.(output, pcmBytes);
       },
       audio(bytes) {
         if (!bytes.length || bytes.length % 2) throw Error();
-        received = true;
+        pcmBytes += bytes.length;
         onAudio(new Uint8Array(bytes), sentence);
       },
       done(error) {
@@ -180,7 +182,7 @@ function synthesisStream(tts, parameters, signal, onAudio) {
         pending.length = 0;
         if (error) reject(error);
         else if (!finished) reject(Error('百炼语言输出提前结束'));
-        else if (length && !received) reject(Error('百炼输出结束，未收到音频'));
+        else if (length && !pcmBytes) reject(Error('百炼输出结束，未收到音频'));
         else resolve();
       },
     }, parameters);
@@ -221,9 +223,10 @@ function outputService(preferences, credentials, createSocket, createProviderSoc
   return {
     warmup: service.warmup, close: service.close,
     get active() { return !!service.task; },
-    openStream({ signal, onAudio, preferences }) {
+    openStream({ signal, onAudio, onAlignment = undefined, preferences }) {
       if (service.task) throw Error('语言输出尚未就绪');
-      return synthesisStream(service, voiceParameters(preferences), signal, onAudio);
+      const parameters = voiceParameters(preferences, typeof onAlignment === 'function');
+      return synthesisStream(service, parameters, signal, onAudio, onAlignment);
     },
   };
 }
@@ -425,6 +428,7 @@ function cloudRecognition({ credentials, createSocket, preferences, onPartial, o
 }
 
 export function createLiveSpeech({ credentials, synthesisCredentials = undefined, preferences: initial = liveDefaults,
+  getPreferences = () => initial,
   createSocket = createLiveSocket, createProviderSocket = undefined, localRecognizer = createSenseVoice,
   modelDir = undefined, onPartial, onFinal, onUnconfirmed = undefined, onSpeechStart, onError,
   isPlaying = () => false, onCaughtUp = () => {} }) {
@@ -435,7 +439,7 @@ export function createLiveSpeech({ credentials, synthesisCredentials = undefined
   const tts = outputService(initial, synthesisCredentials, createSocket, createProviderSocket);
   let ready = false, closed = false, opening;
   const asr = initial.asr === 'sensevoice'
-    ? localRecognizer({ ...callbacks, modelDir })
+    ? localRecognizer({ ...callbacks, modelDir, getLanguage: () => localRecognitionLanguage(getPreferences()) })
     : cloudRecognition({ ...callbacks, credentials, preferences: initial, createSocket,
       isPlaying: () => isPlaying() || tts.active });
   function start() {
@@ -451,7 +455,7 @@ export function createLiveSpeech({ credentials, synthesisCredentials = undefined
   function warmup({ signal = undefined, preferences = initial } = {}) {
     if (!closed && preferences.volume && !signal?.aborted) tts.warmup?.(signal, preferences);
   }
-  function openStream({ signal = undefined, onAudio, preferences = initial }) {
+  function openStream({ signal = undefined, onAudio, onAlignment = undefined, preferences = initial }) {
     if (closed || signal?.aborted) throw cancelled();
     if (!ready || tts.active) throw Error('语言输出尚未就绪');
     if (!isLivePreferences(preferences)) throw Error('语音设置无效');
@@ -466,7 +470,7 @@ export function createLiveSpeech({ credentials, synthesisCredentials = undefined
       return { write() {}, finish: () => complete };
     }
     asr.warmup?.();
-    return tts.openStream({ preferences, signal, onAudio });
+    return tts.openStream({ preferences, signal, onAudio, onAlignment });
   }
   async function speak(text, options) {
     if (!text.trim()) return;

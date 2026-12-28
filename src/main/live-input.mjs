@@ -1,5 +1,5 @@
-// The microphone clock never stops, even during playback. Only the path to
-// Fun-ASR sleeps. A wake hint is not evidence for cancelling a reply.
+// The microphone clock never stops, even during playback. Only cloud uploads
+// need a wake gate. A wake hint is not evidence for cancelling a reply.
 const HISTORY = 32; // 640 ms, including the VAD worker's 320 ms backlog.
 const TAIL = 50; // 1 s, comfortably beyond the 450 ms server endpoint.
 const silence = new Uint8Array(640);
@@ -11,7 +11,7 @@ function level(bytes) {
   return Math.sqrt(energy / 320) / 32768;
 }
 
-export function createLiveInput({ speech, createVad, onSpeechStart, onSpeechConfirmed, onStandby }) {
+export function createLiveInput({ speech, createVad, onSpeechStart, onSpeechConfirmed, onStandby, localRecognition = false }) {
   const history = [];
   let tail = 0, noise = .001, above = 0, sinceScore = Infinity;
   let local = false, muted = false, closed = false, detector;
@@ -23,7 +23,7 @@ export function createLiveInput({ speech, createVad, onSpeechStart, onSpeechConf
     onStandby(value);
   }
   function wake() {
-    if (muted || closed) return;
+    if (muted || closed || localRecognition) return;
     tail = TAIL;
     standby(false);
     // Trim only bit-exact leading silence, keeping 120 ms of context before
@@ -63,6 +63,19 @@ export function createLiveInput({ speech, createVad, onSpeechStart, onSpeechConf
   function audio(bytes, isMuted = false) {
     if (closed) return;
     muted = isMuted;
+    if (localRecognition) {
+      // SenseVoice does its own continuous detection. A low score or a pause
+      // in the interruption detector must never cut its input or replay PCM.
+      if (!muted) {
+        tail = TAIL;
+        speech.audio(bytes);
+      } else if (tail) {
+        speech.audio(silence);
+        if (!--tail) speech.standby();
+      }
+      detector?.audio(muted ? silence : bytes);
+      return;
+    }
     if (muted) {
       history.length = above = 0;
       bytes = silence;

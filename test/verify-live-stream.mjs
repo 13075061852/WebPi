@@ -4,6 +4,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { Socket } from './helpers/live-socket.mjs';
 import { createLiveSession } from '../src/main/live-session.mjs';
+import { voiceLevels } from '../src/main/live-reasoning.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 const actions = ws => ws.sent.map(frame => frame.header.action);
@@ -17,7 +18,7 @@ const action = (args, stopReason = 'toolUse') => ({ type: 'done', message: { sto
 // Real session, turn validation, interruption filter and socket protocol. Hold
 // back the provider's final event until the first audio is observable.
 async function run(test, options = {}) {
-  const sockets = [], events = [], requests = [], prompts = [];
+  const sockets = [], events = [], requests = [], prompts = [], catalog = [];
   const session = {
     sessionId: 's', thinkingLevel: 'max',
     model: { provider: 'local', id: 'chosen', reasoning: true, thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } },
@@ -25,7 +26,7 @@ async function run(test, options = {}) {
   };
   const bridge = {
     session, assertCurrentSession(id) { assert.equal(id, 's'); },
-    modelRuntime: { streamSimple(model, context, { signal, reasoning }) {
+    modelRuntime: { getAvailableSnapshot: () => catalog, streamSimple(model, context, { signal, reasoning }) {
       return new ReadableStream({ start(controller) {
         requests.push({ signal, model, reasoning, context, push: event => controller.enqueue(event) });
       } });
@@ -53,7 +54,7 @@ async function run(test, options = {}) {
       asr.sentence({ text, sentence_id: id, sentence_end: final });
       if (final) id++;
     }
-    await test({ live, session, sockets, events, requests, prompts, vad, hear,
+    await test({ live, session, sockets, events, requests, prompts, vad, hear, catalog,
       of: type => events.filter(event => event.type === type) });
   } finally {
     live.stop();
@@ -62,6 +63,47 @@ async function run(test, options = {}) {
     mock.timers.reset();
   }
 }
+
+await run(async ({ live, session, hear, catalog, requests, sockets, prompts, of }) => {
+  const selected = { provider: 'other', id: session.model.id };
+  const voice = { ...selected, name: 'Voice', reasoning: true, thinkingLevelMap: { minimal: null, high: null } };
+  catalog.push(session.model, voice);
+  for (const model of [voice, { ...voice, reasoning: false }, { ...voice, thinkingLevelMap: { xhigh: 'xhigh' } }]) {
+    assert.deepEqual(voiceLevels(model, session), getSupportedThinkingLevels(model).filter(level => level !== 'off'));
+  }
+  live.savePreferences({ ...liveDefaults, mode: 'deep', model: selected });
+  hear('换个模型说话');
+  const turn = requests[0], tts = sockets[1];
+  assert.equal(turn.model, voice);
+  assert.equal(turn.reasoning, 'medium', 'Use voice model capabilities and the project reasoning ceiling');
+  session.model = { ...session.model, id: 'new-text' };
+  tts.open();
+  turn.push(delta('独立回答。'));
+  await flush();
+  tts.event('task-started');
+  tts.pcm([1, 2]);
+  assert.equal(of('audio').length, 1, 'Changing text model must not mute the chosen voice model');
+  turn.push(done('独立回答。'));
+  await flush();
+  tts.event('task-finished');
+  assert.equal(of('output').at(-1).text, '独立回答。');
+  hear('旧模型的任务');
+  live.savePreferences(liveDefaults);
+  assert.equal(requests[1].signal.aborted, true);
+  assert.equal(of('warning').at(-1).text, '旧模型的任务');
+  requests[1].push(action({ action: 'start' }));
+  hear('现在用哪个模型');
+  assert.equal(requests[2].model, session.model);
+  requests[2].push(done('文本模型。'));
+  await flush();
+  assert.deepEqual(prompts, []);
+  live.savePreferences({ ...liveDefaults, model: selected });
+  catalog.pop();
+  hear('账号已登出');
+  await flush();
+  assert.equal(requests.length, 3, 'Never silently send an unavailable model’s turn to a different provider');
+  assert.match(of('warning').at(-1).error, /模型不可用/);
+});
 
 await run(async ({ live, session, hear, requests, sockets, of }) => {
   session.isStreaming = true;

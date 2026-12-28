@@ -122,6 +122,7 @@ for (const language of ['zh', 'en', 'ja', 'ko']) {
   const socket = sockets.at(-1);
   const params = start(socket);
   assert.deepEqual(JSON.parse(params.additions), { explicit_language: language === 'zh' ? 'zh-cn' : language });
+  assert.ok(!Object.hasOwn(params.audio_params, 'enable_subtitle'), 'Previews need no alignment');
   assert.equal(params.audio_params.speech_rate, -50);
   assert.equal(params.audio_params.loudness_rate, -50);
   assert.deepEqual(requests(socket).map(f => f.event), [1, 100, 200, 102]);
@@ -130,6 +131,37 @@ for (const language of ['zh', 'en', 'ja', 'ko']) {
   reply(socket, 152);
   await done;
   assert.deepEqual(audio.pop(), { bytes: new Uint8Array([40, 0, 216, 255]), sentence: { text: 'test' } });
+}
+
+// Subtitle packets are independent of sentence audio and can arrive after
+// sentence end. Their word offsets use the full session clock in seconds.
+for (const language of ['zh', 'en', 'ja', 'ko', 'yue']) {
+  const aligned = [], enabled = ['zh', 'en'].includes(language);
+  const stream = service.openStream({
+    preferences: { ...preferences, language },
+    onAudio: (bytes, sentence) => audio.push({ bytes, sentence }),
+    onAlignment: words => aligned.push(words),
+  });
+  const socket = sockets.at(-1);
+  const text = language === 'en' ? 'Hello' : '你好';
+  stream.write(text);
+  const done = stream.finish();
+  const params = start(socket);
+  assert.equal(params.audio_params.enable_subtitle, enabled || undefined);
+  assert.deepEqual(requests(socket)[2].body.req_params, { ...params, text });
+  reply(socket, 350, { text });
+  reply(socket, 352, Buffer.alloc(48000));
+  reply(socket, 364, Buffer.from('{malformed'));
+  reply(socket, 364, { words: [null, { word: 'bad', startTime: -1, endTime: 0 }, { word: 'bad', startTime: 1, endTime: .2 }] });
+  reply(socket, 352, Buffer.alloc(48000));
+  reply(socket, 351);
+  const cue = { word: text, startTime: 1.1, endTime: 1.9 };
+  reply(socket, 364, { words: [{ ...cue, confidence: .95 }], text });
+  reply(socket, 152);
+  await done;
+  reply(socket, 364, { words: [cue] });
+  assert.deepEqual(aligned, enabled ? [[cue]] : []);
+  assert.deepEqual(audio.splice(0).map(frame => frame.sentence), [{ text }, { text }]);
 }
 
 // Abort before connect, during speech and while waiting for the final audio.

@@ -9,10 +9,10 @@ const languages = { zh: 'zh-cn', en: 'en', yue: 'zh-cn', ja: 'ja', ko: 'ko' };
 const events = {
   startConnection: 1, finishConnection: 2, connected: 50,
   startSession: 100, cancelSession: 101, finishSession: 102,
-  started: 150, finished: 152, text: 200, sentenceStart: 350, sentenceEnd: 351, audio: 352,
+  started: 150, finished: 152, text: 200, sentenceStart: 350, sentenceEnd: 351, audio: 352, subtitle: 364,
 };
 
-function parameters({ language, voices, rate, volume }) {
+function parameters({ language, voices, rate, volume }, subtitles) {
   const speaker = voices?.[language];
   if (!Object.hasOwn(languages, language) || typeof speaker !== 'string' || !speaker.trim() ||
      !Number.isFinite(rate) || rate < .5 || rate > 2 || !Number.isInteger(volume) || volume < 0 || volume > 100) {
@@ -23,6 +23,7 @@ function parameters({ language, voices, rate, volume }) {
     audio_params: {
       format: 'pcm', sample_rate: 24000, speech_rate: Math.round((rate - 1) * 100),
       loudness_rate: Math.max(-50, 2 * volume - 100),
+      ...(subtitles && { enable_subtitle: true }),
     },
     additions: JSON.stringify({
       explicit_language: languages[language], ...(language === 'yue' && { explicit_dialect: 'yue' }),
@@ -52,10 +53,28 @@ function response(data, id) {
   // ConnectionStarted carries the server's connection ID, not the session ID.
   if (event !== events.connected && !data.subarray(12, offset).equals(id)) throw Error();
   const payload = data.subarray(offset + 4);
-  if (event === events.audio) return { event, payload };
+  if (event === events.audio || event === events.subtitle) return { event, payload };
   const body = payload.length ? JSON.parse(payload.toString()) : {};
   if (body.status_code != null && Number(body.status_code) !== 20000000) throw Error();
   return { event, payload: body };
+}
+
+// TTSSubtitle can arrive several audio packets late. Its times are already
+// relative to the session start, independent of the current sentence.
+function subtitle(payload, onAlignment) {
+  if (payload.length > 1024 * 1024) return;
+  try {
+    const { words } = JSON.parse(payload.toString());
+    if (!Array.isArray(words) || words.length > 1000) return;
+    const cues = [];
+    for (const item of words) {
+      const { word, startTime, endTime } = item ?? {};
+      if (typeof word !== 'string' || !word || word.length > 128 || !Number.isFinite(startTime) ||
+          !Number.isFinite(endTime) || startTime < 0 || endTime < startTime) continue;
+      cues.push({ word, startTime, endTime });
+    }
+    if (cues.length) onAlignment(cues);
+  } catch { /* Bad optional metadata must never interrupt playback. */ }
 }
 
 function failure(message = '') {
@@ -86,10 +105,11 @@ export function createDoubao({ apiKey, createSocket = undefined }) {
     'X-Api-Key': key, 'X-Api-Resource-Id': 'seed-tts-2.0', 'X-Api-Connect-Id': randomUUID(),
   }), createSocket);
   let active, closed = false;
-  function openStream({ signal = undefined, preferences, onAudio }) {
+  function openStream({ signal = undefined, preferences, onAudio, onAlignment = undefined }) {
     if (closed || signal?.aborted) throw cancelled();
     if (active) throw Error('豆包语言输出尚未结束');
-    const params = parameters(preferences);
+    const subtitles = typeof onAlignment === 'function' && ['zh', 'en'].includes(preferences.language);
+    const params = parameters(preferences, subtitles);
     const { volume } = preferences;
     if (!volume) {
       const done = Promise.resolve();
@@ -176,6 +196,8 @@ export function createDoubao({ apiKey, createSocket = undefined }) {
           sentence = typeof payload.text === 'string' && payload.text ? { text: payload.text } : undefined;
         } else if (event === events.sentenceEnd) {
           sentence = undefined;
+        } else if (event === events.subtitle) {
+          if (subtitles) subtitle(payload, onAlignment);
         } else if (event === events.audio) {
           if (!payload.length || payload.length % 2) throw Error();
           deadline();

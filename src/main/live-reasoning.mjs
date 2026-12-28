@@ -1,6 +1,22 @@
 // Local hints only choose how much reasoning to request. They never select a
 // tool, authorize an operation or change the project's AgentSession.
 const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+// Pi enables xhigh and max only when the model explicitly maps them.
+// The project's session getter only describes its own text model.
+export function voiceLevels(model, session) {
+  if (model === session.model) return session.getAvailableThinkingLevels?.();
+  if (!model.reasoning) return [];
+  return levels.filter(level => model.thinkingLevelMap?.[level] !== null &&
+    (!['xhigh', 'max'].includes(level) || model.thinkingLevelMap?.[level] !== undefined));
+}
+
+export function lookupReasoning(model, session) {
+  if (model === session.model) return session.thinkingLevel;
+  const supported = voiceLevels(model, session);
+  return levels.slice(0, levels.indexOf(session.thinkingLevel) + 1).findLast(level => supported.includes(level));
+}
+
 const quick = { budget: 2048, rows: 4, turns: 6, rowLength: 300, turnLength: 300 };
 const normal = { budget: 4096, rows: 6, turns: 8, rowLength: 480, turnLength: 480 };
 const full = { budget: 8192, rows: 8, turns: 12, rowLength: 650, turnLength: 800 };

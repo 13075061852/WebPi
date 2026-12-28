@@ -24,8 +24,10 @@ type LiveChoiceRequest = { callId: string } & (
 );
 type LiveEvent = {
   callId: string; type: string; text?: string; error?: string; bytes?: Uint8Array; seconds?: number;
+  speechId?: number; spokenText?: string; spokenLength?: number; sentenceStart?: number; sentenceEnd?: number; rate?: number;
+  timings?: { from: number; until: number; start: number; end: number }[];
   preferences?: LivePreferences; keepCaption?: boolean; local?: boolean; percent?: number;
-  menu?: LiveChoiceMenu | null; menuId?: number; index?: number;
+  menu?: LiveChoiceMenu | null; menuId?: number; index?: number; reason?: 'unconfirmed';
 };
 type DigitalProfile = { photoId: string | null; photoIds: string[]; voiceId: string | null };
 type DigitalDraft = { script: string; action: string; scene: string; resolution: string; ratio: string };
@@ -76,6 +78,7 @@ interface MediaApi {
   liveChoice(input: LiveChoiceRequest): PanelReply<boolean>;
   liveAudio(callId: string, bytes: Uint8Array, muted?: boolean): void;
   liveInterrupt(callId: string): void;
+  liveCaptions(callId: string, rows: { speaker: 'user' | 'assistant'; text: string }[]): void;
   liveStop(callId: string): PanelReply<void>;
   onLiveEvent(callback: (event: LiveEvent) => void): () => void;
   openExternal(url: string): PanelReply<boolean>;

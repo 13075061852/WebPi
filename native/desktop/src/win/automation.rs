@@ -1,16 +1,17 @@
-//! Return only a predicate. No observed field values or selectors cross the
-//! pipe, and the cache contains just one observation.
+//! Only text predicates and taskbar geometry cross the pipe. Cache requests
+//! are reusable, but no observed elements or field values are retained.
 use crate::trim;
 use windows::core::Result;
 use windows::Win32::{
-    Foundation::{E_ABORT, HWND, S_OK},
+    Foundation::{E_ABORT, HWND, RECT, S_OK},
     System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     },
     UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
-        IUIAutomationValuePattern, TreeScope_Subtree, UIA_ClassNamePropertyId,
+        AutomationElementMode_None, CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest,
+        IUIAutomationElement, IUIAutomationValuePattern, TreeScope_Descendants, TreeScope_Subtree,
+        UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
         UIA_NativeWindowHandlePropertyId, UIA_ValuePatternId,
     },
@@ -62,6 +63,43 @@ impl Reader {
                 request,
                 _apartment: apartment,
             })
+        }
+    }
+
+    // Read the shell in one batch. Never request button names, titles, values
+    // or UIA patterns here, even if a text predicate used this client earlier.
+    pub fn taskbar_children(&self, hwnd: HWND) -> Result<Vec<RECT>> {
+        unsafe {
+            let request = self.client.CreateCacheRequest()?;
+            request.SetAutomationElementMode(AutomationElementMode_None)?;
+            request.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            request.AddProperty(UIA_ClassNamePropertyId)?;
+            request.AddProperty(UIA_IsOffscreenPropertyId)?;
+            let root = self.client.ElementFromHandle(hwnd)?;
+            let children = root.FindAllBuildCache(
+                TreeScope_Descendants,
+                &self.client.ControlViewCondition()?,
+                &request,
+            )?;
+            let count = children.Length()?;
+            if count > 1024 {
+                return Err(E_ABORT.into());
+            }
+            let mut occupied = Vec::new();
+            for i in 0..count {
+                let item = children.GetElement(i)?;
+                if item.CachedIsOffscreen()?.as_bool() {
+                    continue;
+                }
+                // This host can report a logical width inside a physical
+                // coordinate system (e.g. 2048 on a 2560px taskbar).
+                match item.CachedClassName()?.to_string().as_str() {
+                    "Windows.UI.Input.InputSite.WindowClass"
+                    | "Taskbar.TaskbarFrameAutomationPeer" => continue,
+                    _ => occupied.push(item.CachedBoundingRectangle()?),
+                }
+            }
+            Ok(occupied)
         }
     }
 

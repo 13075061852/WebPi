@@ -32,7 +32,7 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
     ({ voices, language }) => endpoint + encodeURIComponent(voices[language]) + '/streaming-input',
     () => ({ 'X-Api-Key': key, 'X-Request-Id': randomUUID() }), createSocket);
   let active, closed = false;
-  function openStream({ signal = undefined, preferences, onAudio }) {
+  function openStream({ signal = undefined, preferences, onAudio, onAlignment = undefined }) {
     if (closed || signal?.aborted) throw cancelled();
     if (active) throw Error('豆包语音 3.0 输出尚未结束');
     const { language, voices, rate, volume } = preferences;
@@ -44,7 +44,11 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
       const done = Promise.resolve();
       return { write() {}, finish: () => done };
     }
-    const pending = [];
+    const pending = [], batches = [];
+    // All five supported language codes accept enable_subtitle. Leave it
+    // unset for previews, which only need PCM.
+    const subtitles = typeof onAlignment === 'function';
+    let playing = 0, pcmBytes = 0, aligning = 0;
     let socket, timeout, complete, response, tail;
     let phase = 'connecting', finishing = false, received = false, length = 0;
     const done = new Promise((resolve, reject) => {
@@ -59,6 +63,7 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
       clearTimeout(timeout);
       signal?.removeEventListener('abort', abort);
       pending.length = 0;
+      batches.length = 0;
       complete(error);
       response?.destroy();
       if (socket?.readyState === 1) {
@@ -99,6 +104,40 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
         socket.send(JSON.stringify({ event, ...fields }));
       } catch { settle(failure()); }
     }
+    function batch(text) {
+      const start = playing === batches.length ? pcmBytes / 48000 : undefined;
+      batches.push({ sentence: { text }, consumed: 0, start });
+    }
+    function align(text, words) {
+      // A FLUSHED marker ends the audio batch, but its alignment may arrive
+      // after the next batch starts. Match against the original submitted
+      // text, independently of the audio cursor.
+      if (!subtitles || !Array.isArray(words) || !words.length || words.length > 2000) return;
+      let previous = 0;
+      for (const item of words) {
+        if (typeof item?.word !== 'string' || !item.word || item.word.length > 500 ||
+            !Number.isFinite(item.startTime) || !Number.isFinite(item.endTime) ||
+            item.startTime < previous || item.endTime < item.startTime) return;
+        previous = item.startTime;
+      }
+      const phrase = typeof text === 'string' && text.trim() ? text.trim() : words.map(w => w.word).join('');
+      let offset = 0;
+      for (let i = aligning; i < batches.length; i++) {
+        const part = batches[i];
+        const index = part.sentence.text.indexOf(phrase, part.consumed);
+        if (index < 0) continue;
+        aligning = i;
+        part.consumed = index + phrase.length;
+        // Keep stream-relative timestamps intact. If this batch restarted
+        // its clock, use the actual amount of PCM in the preceding batches.
+        part.offset ??= words[0].startTime + .005 < part.start ? part.start : 0;
+        offset = part.offset;
+        break;
+      }
+      onAlignment(words.map(({ word, startTime, endTime }) => ({
+        word, startTime: startTime + offset, endTime: endTime + offset,
+      })));
+    }
     function play(audio) {
       if (!length || typeof audio !== 'string' || !audio) throw Error();
       let pcm = Buffer.from(audio, 'base64');
@@ -115,29 +154,37 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
         }
       }
       received = true;
-      onAudio(new Uint8Array(pcm));
+      pcmBytes += pcm.length;
+      onAudio(new Uint8Array(pcm), batches[playing]?.sentence);
     }
     function receive(raw, binary) {
       if (active !== settle) return;
       try {
         if (binary) throw Error();
-        const { event, audio, error, reason, is_final } = JSON.parse(raw.toString());
+        const { event, audio, error, reason, is_final, text, words } = JSON.parse(raw.toString());
         if (event === 'error') return settle(failure([error?.type, error?.code].join(' ')));
         deadline();
         if (event === 'ready' && phase === 'starting') {
           phase = 'ready';
+          if (pending.length) batch(pending.join(''));
           for (const content of pending) send('text', { content });
           if (finishing) send('close');
           else if (pending.length) send('flush');
           pending.length = 0;
         } else if (phase !== 'ready') throw Error();
         else if (event === 'audio') play(audio);
-        else if (event === 'final' && is_final === true) {
-          if (reason === 'TTS_STREAM_FINAL_REASON_FLUSHED') return;
+        else if (event === 'alignment') {
+          try { align(text, words); } catch { /* Optional captions must not stop audio. */ }
+        } else if (event === 'final' && is_final === true) {
+          if (reason === 'TTS_STREAM_FINAL_REASON_FLUSHED') {
+            if (playing < batches.length) playing++;
+            if (batches[playing]) batches[playing].start = pcmBytes / 48000;
+            return;
+          }
           if (!finishing || reason !== 'TTS_STREAM_FINAL_REASON_CLOSED' || tail) throw Error();
           if (length && !received) return settle(Error('豆包语音 3.0 输出结束，未收到音频'));
           settle();
-        } else if (event !== 'alignment') throw Error();
+        } else throw Error();
       } catch { settle(failure()); }
     }
 
@@ -156,6 +203,7 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
           model_id: 'doubao-seed-tts-3.0', language_code: language,
           output_format: { format: 'pcm', sample_rate: 24000 },
           voice_settings: { speed: rate, volume: Math.max(.5, volume / 50) },
+          ...(subtitles ? { enable_subtitle: true } : {}),
           enable_inline_tag: false,
         });
       });
@@ -173,6 +221,7 @@ export function createDoubao3({ apiKey, createSocket = undefined }) {
       }
       // live-stream hands off stable phrases. Commit them immediately, while
       // the foreground model continues generating the rest of its answer.
+      batch(content);
       send('text', { content });
       send('flush');
     }

@@ -21,6 +21,7 @@ struct Target<'a> {
 #[derive(Debug, PartialEq)]
 enum Request<'a> {
     List,
+    Taskbars,
     State(Target<'a>),
     HasText(Target<'a>, &'a str),
     FocusedText(Target<'a>, &'a str),
@@ -39,8 +40,10 @@ fn trim(s: &str) -> &str {
 fn parse(input: &Value) -> Option<Request<'_>> {
     let fields = input.as_object()?.len();
     let op = input["op"].as_str()?;
-    if op == "list" && fields == 2 {
-        return Some(Request::List);
+    match (op, fields) {
+        ("list", 2) => return Some(Request::List),
+        ("taskbars", 2) => return Some(Request::Taskbars),
+        _ => {}
     }
     let target = Target {
         hwnd: positive(&input["hwnd"])?.try_into().ok()?,
@@ -126,6 +129,14 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbars_has_no_caller_supplied_target_or_selector() {
+        let mut message = json!({"id":1, "op":"taskbars"});
+        assert_eq!(parse(&message), Some(Request::Taskbars));
+        message["hwnd"] = json!(9);
+        assert!(parse(&message).is_none());
+    }
 
     #[test]
     fn pipe_is_ordered_and_does_not_echo_bad_input() {

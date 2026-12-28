@@ -34,6 +34,8 @@ class Element extends EventTarget {
   scrollHeight = 0;
   scrollTop = 0;
   clientHeight = 0;
+  hasAttribute(key) { return this.attributes.has(key); }
+  getAttribute(key) { return this.attributes.get(key) ?? null; }
   setAttribute(key, value) { this.attributes.set(key, value); }
   removeAttribute(key) { this.attributes.delete(key); }
   toggleAttribute(key, enabled) { if (enabled) this.setAttribute(key, ''); else this.removeAttribute(key); }
@@ -73,8 +75,10 @@ let preferences = liveDefaults, providers = {}, senseVoiceReady = false;
 let choiceReply;
 const choiceRequests = [];
 const media = [], errors = [], starts = [], stops = [], sent = [];
+const mirrored = [];
 const api = {
   onLiveEvent(cb) { receive = cb; },
+  liveCaptions(id, lines) { mirrored.push({ id, lines }); },
   liveSettings: async () => ({ ok: true, data: { configured, providers, senseVoiceReady, preferences } }),
   liveStart: async request => {
     starts.push(request);
@@ -218,6 +222,9 @@ receive({ callId, type: 'output', text: '<b>正在处理</b>' });
 assert.deepEqual(liveTranscript.children.map(row => row.lastChild.textContent), ['项目进度', '<b>正在处理</b>']);
 assert.equal(liveTranscript.firstElementChild.attributes.has('data-streaming'), false);
 assert.equal(liveTranscript.lastElementChild.attributes.get('data-speaker'), 'assistant');
+assert.deepEqual(mirrored.at(-1), { id: callId, lines: [
+  { speaker: 'user', text: '项目进度' }, { speaker: 'assistant', text: '<b>正在处理</b>' },
+] });
 const caption = (type, text) => receive({ callId, type, text });
 const rows = () => liveTranscript.children.map(row => [row.firstElementChild.textContent, row.lastChild.textContent]);
 caption('input', '其他任务呢？');
@@ -267,17 +274,46 @@ assert.deepEqual(rows().slice(-5), [
 ], 'Input, clear and warnings preserve the interrupted text and end its stream');
 liveCaptions.click();
 assert.equal(liveTranscript.hidden, true);
+assert.deepEqual(mirrored.at(-1).lines, []);
+const hiddenCount = mirrored.length;
 assert.ok(liveExpand.hidden);
 liveTranscript.scrollTop = 0;
 caption('output-partial', '后台');
 caption('output-partial', '后台任务');
+assert.equal(mirrored.length, hiddenCount, 'No live text sent to the overlay when hidden');
 assert.equal(liveTranscript.scrollTop, 0);
 liveCaptions.click();
 assert.equal(liveTranscript.hidden, false);
 assert.equal(liveExpand.hidden, false);
 assert.equal(liveTranscript.scrollTop, 240);
 assert.deepEqual(rows().at(-1), ['星环', '后台任务']);
+assert.equal(mirrored.at(-1).lines.at(-1).text, '后台任务');
 caption('output', '后台任务完成。');
+caption('clear');
+caption('input', '开始测试');
+const timed = (type, extra = {}) => receive({ type, callId, speechId: 9, ...extra });
+const reply = { text: '你好，世界。', spokenText: '你好，世界。', rate: 1 };
+timed('output-partial', reply);
+timed('output', reply);
+timed('audio', { bytes: new Uint8Array(48000), spokenLength: reply.text.length });
+timed('alignment', { timings: [{ from: 0, until: 3, start: 2400, end: 18000 }, { from: 3, until: 6, start: 28000, end: 46000 }] });
+timed('audio-end');
+assert.deepEqual(rows().at(-1), ['我', '开始测试'], 'Synthesis alone cannot advance captions');
+media[0].onPlayback(12000);
+assert.deepEqual(rows().at(-1), ['星环', '你好，']);
+assert.deepEqual(mirrored.at(-1).lines, [
+  { speaker: 'user', text: '开始测试' }, { speaker: 'assistant', text: '你好，' },
+]);
+const inProgress = liveTranscript.lastElementChild;
+assert.ok(inProgress.hasAttribute('data-streaming'));
+media[0].onPlayback(22000);
+assert.equal(inProgress.lastChild.textContent, '你好，', 'A pause between words holds the current caption');
+media[0].onPlayback(30000);
+assert.equal(inProgress.lastChild.textContent, reply.text);
+media[0].onPlayback(48000);
+assert.equal(inProgress, liveTranscript.lastElementChild);
+assert.ok(!inProgress.hasAttribute('data-streaming'));
+assert.equal(mirrored.at(-1).lines.at(-1).text, reply.text);
 for (let i = 0; i < 85; i++) caption('output', '记录' + i);
 assert.equal(liveTranscript.childElementCount, 80);
 assert.equal(rows()[0][1], '记录5');
@@ -435,6 +471,7 @@ assert.equal(media[0].closed, true);
 assert.ok(!liveAvatar.attributes.has('data-live-avatar'));
 assert.equal(liveAvatar.style.backgroundImage, '');
 assert.deepEqual(stops, [callId]);
+assert.deepEqual(mirrored.at(-1), { id: callId, lines: [] });
 assert.equal(liveTranscript.children.length, 0);
 
 handshake = Promise.withResolvers();
@@ -512,6 +549,67 @@ assert.equal(liveStatus.title, '');
 assert.equal(liveStatus.textContent, '正在聆听');
 assert.deepEqual(errors, []);
 assert.equal(media[2].closed, false);
+const tentative = (text, id = activeId) => receive({ callId: id, type: 'partial', text });
+const review = (text, id = activeId) => receive({
+  callId: id, type: 'warning', reason: 'unconfirmed', text, error: '识别未确认，请核对后发送',
+});
+const reviewButton = elements.liveToDraft;
+const original = input.value;
+tentative('第一句');
+review('第一句');
+const pendingRow = liveTranscript.lastElementChild;
+assert.equal(pendingRow.hasAttribute('data-streaming'), false);
+assert.ok(pendingRow.hasAttribute('data-review'));
+assert.deepEqual(rows().at(-1), ['待核对', '第一句']);
+assert.ok(liveTranscript.hidden);
+assert.equal(reviewButton.hidden, false);
+assert.match(reviewButton.textContent, /待核对.*转为草稿/, 'The review action remains visible with captions off');
+assert.equal(liveStatus.hasAttribute('data-warning'), false);
+assert.equal(liveStatus.title, '');
+assert.equal(livePanel.attributes.get('data-state'), 'listening');
+standby(true, activeId);
+assert.equal(liveStatus.textContent, '本地聆听');
+liveMute.click();
+assert.equal(liveStatus.textContent, '已静音');
+liveMute.click();
+standby(false, activeId);
+media[2].onLevel(.8, 0);
+assert.equal(liveStatus.textContent, '正在聆听');
+tentative('继续');
+receive({ callId: activeId, type: 'input', text: '继续吧' });
+receive({ callId: activeId, type: 'thinking' });
+receive({ callId: activeId, type: 'output', text: '好的。' });
+assert.equal(reviewButton.hidden, false, 'A successful new turn must not discard an earlier draft');
+tentative('第二句');
+review('未提交的前文\n第二句');
+assert.equal(rows().at(-1)[1], '第二句', 'Merged context belongs in the draft without duplicating earlier captions');
+assert.match(reviewButton.textContent, /2 条/);
+review('其他通话', callId);
+assert.equal(input.value, original);
+session = 'elsewhere';
+reviewButton.click();
+assert.equal(input.value, original, 'A stale control cannot write into a different conversation');
+session = 'two';
+reviewButton.click();
+reviewButton.click();
+assert.equal(input.value, original + '\n第一句\n未提交的前文\n第二句');
+assert.equal(edits, 2);
+assert.equal(reviewButton.hidden, true);
+assert.equal(pendingRow.hasAttribute('data-review'), false);
+assert.equal(pendingRow.firstElementChild.textContent, '草稿');
+assert.equal(liveStatus.textContent, '正在聆听');
+tentative('第三句');
+review('第三句');
+for (let i = 0; i < 82; i++) receive({ callId: activeId, type: 'output', text: String(i) });
+receive({ callId: activeId, type: 'input', text: '检查进度' });
+receive({ callId: activeId, type: 'warning', text: '检查进度', error: '当前模型回复超时' });
+assert.equal(liveStatus.textContent, '当前模型回复超时');
+assert.match(reviewButton.textContent, /2 条/);
+reviewButton.click();
+assert.ok(input.value.endsWith('\n第三句\n检查进度'), 'Caption eviction and unrelated errors cannot erase pending turns');
+assert.equal(edits, 3);
+tentative('通话结束');
+review('通话结束');
 receive({ callId: starts[2].callId, type: 'closed', error: '网络断开' });
 assert.equal(media[2].closed, true);
 assert.equal(livePanel.hidden, true);
@@ -530,6 +628,13 @@ providers = { minimax: { hasKey: true } };
 btnLive.click();
 await flush();
 assert.equal(starts.length, 4, 'Local ASR and a configured alternate provider work without Bailian');
+assert.equal(media[3].localRecognition, true);
+assert.equal(media[0].localRecognition, false);
+review('迟到的草稿');
+assert.equal(reviewButton.hidden, true);
+assert.equal(reviewButton.hasAttribute('data-review'), false);
+reviewButton.click();
+assert.equal(edits, 3, 'Unsent recognition drafts belong only to their original call');
 assert.equal(elements.liveVoiceName.textContent, '温暖闺蜜');
 sheets.get('voices-3.jpg').resolve();
 await flush();

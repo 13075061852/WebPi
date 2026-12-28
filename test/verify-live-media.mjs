@@ -184,7 +184,7 @@ delete globalThis.AudioWorkletProcessor;
   assert.ok(output.at(-1) > .249, 'Unconfirmed sustained input cannot keep TTS quiet indefinitely');
 }
 
-function fixture({ script = false, grant, resume } = {}) {
+function fixture({ script = false, grant, resume, localRecognition = false } = {}) {
   const track = Object.assign(new EventTarget(), { enabled: true, stops: 0, stop() { this.stops++; } });
   const mediaDevices = { async getUserMedia(options) {
     assert.equal(options.video, false);
@@ -220,11 +220,11 @@ function fixture({ script = false, grant, resume } = {}) {
     constructor(options) { assert.equal(options.sampleRate, 48000); return context; }
   };
   globalThis.AudioWorkletNode = class extends Node {
-    constructor(ctx, name) {
+    constructor(ctx, name, options) {
       super();
       assert.equal(ctx, context);
       assert.equal(name, 'halo-live-pcm');
-      const processor = new Worklet();
+      const processor = new Worklet(options);
       this.port = { postMessage: data => processor.port.onmessage({ data }), close() { this.closed = true; } };
       processor.send = data => this.port.onmessage({ data });
       this.process = (input, out) => processor.process([[input]], [[out]]);
@@ -236,17 +236,77 @@ function fixture({ script = false, grant, resume } = {}) {
     node.process(new Float32Array(count).fill(value), out);
     return out;
   }
-  const states = [], errors = [], levels = [], frames = [], starts = [];
+  const states = [], errors = [], levels = [], frames = [], starts = [], playback = [];
   const call = createLiveMedia({
+    localRecognition,
     onLevel: (...args) => levels.push(args), onState: state => states.push(state),
+    onPlayback: bytes => playback.push(bytes),
     onSpeechStart: () => starts.push(frames.length),
     onError: error => errors.push(error), onAudio: bytes => frames.push(bytes),
   });
-  return { call, source, context, track, states, errors, levels, frames, starts, audio, get node() { return node; } };
+  return { call, source, context, track, states, errors, levels, frames, starts, playback, audio, get node() { return node; } };
 }
 
 mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 try {
+  for (const script of [false, true]) {
+    const f = fixture({ script });
+    const { call, playback, audio } = f;
+    await call.prepare();
+    call.start();
+    const start = pcm(500);
+    call.play(start.subarray(0, 23));
+    call.play(start.subarray(23));
+    call.play(pcm(0));
+    call.play(pcm(-500, 3));
+    audio(0, 1920);
+    assert.deepEqual(playback, [], 'Buffering alone does not move captions');
+    call.mute(true);
+    audio(0, 960 * 8);
+    assert.deepEqual(playback, [960, 1920, 1926], 'Include pauses and the short tail, then freeze on underrun');
+    call.play(pcm(0));
+    audio(0);
+    assert.equal(playback.at(-1), 2886, 'Skipped leading silence advances the original PCM offset');
+
+    let delayed;
+    if (!script) {
+      const receive = f.node.port.onmessage;
+      f.node.port.onmessage = event => { delayed = () => receive(event); };
+      call.play(pcm(3000));
+      audio(0, 2880);
+      f.node.port.onmessage = receive;
+    }
+    call.clear();
+    playback.length = 0;
+    delayed?.();
+    assert.deepEqual(playback, [], 'Ignore worklet progress posted before clear');
+    call.play(pcm(1000, 960));
+    const gap = maxPlaybackBytes + 2;
+    call.play(new Uint8Array(gap));
+    call.play(pcm(900));
+    audio(0, 960 * 5);
+    assert.deepEqual(playback, [960, 1920 + gap, 2880 + gap], 'Skipped silence cannot jump ahead of buffered speech');
+    call.clear();
+    call.play(pcm(600));
+    call.play(new Uint8Array(maxPlaybackBytes));
+    call.clear();
+    call.play(pcm(300, 1));
+    audio(0, 2880);
+    assert.equal(playback.at(-1), 2, 'Clear drops deferred skips and resets the playhead');
+    call.close();
+  }
+  for (const script of [false, true]) {
+    const f = fixture({ script, localRecognition: true });
+    await f.call.prepare();
+    f.call.start();
+    f.audio(.0005, 960 * 40);
+    assert.equal(f.frames.length, 40);
+    assert.ok(f.frames.every(bytes => !silence(bytes)), 'Keep very quiet local PCM for the recognizer');
+    f.call.mute(true);
+    f.audio(.4);
+    assert.ok(silence(f.frames.at(-1)));
+    f.call.close();
+  }
   for (const script of [false, true]) {
     const f = fixture({ script });
     const { call, track, states, levels, frames, errors, source, context, audio } = f;

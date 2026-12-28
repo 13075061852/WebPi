@@ -56,6 +56,7 @@ for (const asr of Object.keys(recognitionModels)) {
       for (let i = 0; i < 5; i++) speech.audio(new Uint8Array(640));
       if (local) {
         assert.equal(frames.length, 5);
+        assert.equal(localInput.getLanguage(), 'auto', 'Cantonese replies default to multilingual recognition');
         localInput.onFinal('测试');
       } else {
         assert.equal(cloud[0].sent[1].length, 3200);
@@ -103,7 +104,7 @@ for (const asr of Object.keys(recognitionModels)) {
     // The model can keep working while the user changes the voice pipeline.
     const requested = [], events = [];
     const session = Object.freeze({ sessionId: 'project', model: { id: 'fixture' }, thinkingLevel: 'high', isStreaming: true });
-    let closed = false;
+    let closed = false, currentPreferences;
     const live = createLiveSession({
       bridge: { session, assertCurrentSession(id) { assert.equal(id, session.sessionId); }, abort: assert.fail, prompt: assert.fail },
       settings: {
@@ -114,6 +115,7 @@ for (const asr of Object.keys(recognitionModels)) {
         },
       },
       createSpeech(options) {
+        currentPreferences = options.getPreferences;
         assert.deepEqual(options.credentials, local ? undefined : bailian);
         assert.deepEqual(options.synthesisCredentials, synthesisCredentials);
         return { async start() {}, close() { closed = true; } };
@@ -124,6 +126,12 @@ for (const asr of Object.keys(recognitionModels)) {
       await live.start({ callId: 'voice', sessionId: session.sessionId });
       assert.deepEqual(requested, local ? [provider] : external ? ['bailian', provider] : ['bailian']);
       live.savePreferences({ ...preferences, rate: 1.2 });
+      if (local) {
+        live.savePreferences({ ...preferences, localLanguage: 'zh' });
+        assert.equal(currentPreferences().localLanguage, 'zh');
+        live.savePreferences({ ...preferences, localLanguage: 'auto' });
+        assert.equal(currentPreferences().localLanguage, 'auto');
+      }
       assert.equal(closed, false);
       const changed = tts === 'doubao3' ? 'doubao' : external ? 'cosy' : 'minimax';
       live.savePreferences(local ? { ...preferences, asr: 'fun' } : switchSynthesis(preferences, changed));

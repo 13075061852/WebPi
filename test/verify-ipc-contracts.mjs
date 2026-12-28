@@ -126,12 +126,17 @@ assert.equal(api.liveAudio(callId, frame, true), undefined);
 assert.equal(api.liveAudio(callId, frame, false), undefined);
 for (const invalid of [null, 0, 1, 'false', 'true', {}]) api.liveAudio(callId, frame, invalid);
 assert.equal(api.liveInterrupt(callId), undefined);
+const captions = [{speaker:'assistant',text:'收到。'}];
+assert.equal(api.liveCaptions(callId, captions), undefined);
+assert.equal(api.liveCaptions(callId, []), undefined);
 frame.fill(0);
 assert.deepEqual(sent, [
   ['halo:live-audio',callId,bytes,false],
   ['halo:live-audio',callId,bytes,true],
   ['halo:live-audio',callId,bytes,false],
   ['halo:live-interrupt',callId],
+  ['halo:live-captions',callId,captions],
+  ['halo:live-captions',callId,[]],
 ]);
 assert.throws(() => api.liveStop('invalid'), /请求参数无效/);
 api.saveLiveSettings({workspaceId:'demo'});

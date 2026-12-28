@@ -9,7 +9,7 @@ import path from 'node:path';
 import { WebSocketServer } from 'ws';
 import { createLiveSettings } from '../src/main/live-settings.mjs';
 import { createLiveSocket } from '../src/main/live-socket.mjs';
-import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
+import { liveDefaults, localRecognitionLanguage, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-live-settings-'));
 const file = path.join(folder, 'live.json');
@@ -35,6 +35,7 @@ try {
   assert.deepEqual(await settings.get(), empty);
   const defaults = settings.preferences();
   assert.deepEqual(defaults, liveDefaults);
+  assert.equal(localRecognitionLanguage(defaults), 'zh');
   assert.equal(defaults.mode, 'smart');
   assert.equal(defaults.volume, 50);
   defaults.voices.zh = 'changed-by-caller';
@@ -92,6 +93,7 @@ try {
   fs.writeFileSync(file, beforeModes, 'utf8');
   const upgraded = {...legacyPreferences, mode: 'smart'};
   assert.deepEqual(config().preferences(), upgraded);
+  assert.equal(localRecognitionLanguage(upgraded), 'auto');
   assert.deepEqual(await config().get(), {...saved, preferences: upgraded});
   assert.equal(fs.readFileSync(file, 'utf8'), beforeModes, 'Reading older preferences must not rewrite the file');
   const preferred = {...legacyPreferences, mode: 'deep'};
@@ -108,7 +110,12 @@ try {
   assert.deepEqual(JSON.parse(migrated), {version: 1, workspaceId, encryptedApiKey, preferences: preferred});
   assert.ok(!JSON.stringify(await settings.get()).includes(encryptedApiKey));
   for (const invalid of [undefined, null, [], {}, legacyPreferences, {...preferred, mode: 'invalid'},
+    ...[undefined, null, '', {}, ['fixture', 'voice'], {provider: 'demo', id: ''}, {provider: '', id: 'voice'},
+      {provider: 'demo', id: 'voice\nother'}, {provider: 'demo', id: 'x'.repeat(513)},
+      {provider: 'demo', id: 'voice', apiKey}].map(model => ({...preferred, model})),
     {...preferred, network: 'proxy'}, {...preferred, network: null}, {...preferred, network: ['direct']},
+    {...preferred, localLanguage: 'en'}, {...preferred, localLanguage: null}, {...preferred, localLanguage: ['zh']},
+    {...preferred, localLanguage: undefined}, {...preferred, localLanguage: 'constructor'},
     {...preferred, mode: null}, {...preferred, language: 'unknown'},
     {...preferred, voices: {}}, {...preferred, voices: {...preferred.voices, en: 'unknown-voice'}},
     {...preferred, voices: {...preferred.voices, yue: preferred.voices.ja}},
@@ -148,7 +155,15 @@ try {
   assert.deepEqual(sealed, {minimax: Buffer.from(keys.get(minimax)).toString('base64'),
     doubao: Buffer.from(keys.get(doubao)).toString('base64')});
   assert.deepEqual(await multiple().save({workspaceId, apiKey}), {...saved, providers: {minimax: present, doubao: present}});
-  let selection = {...preferred, asr: 'sensevoice'};
+  let selection = {...preferred, asr: 'sensevoice', model: {provider: 'demo', id: 'vendor/voice'}};
+  for (const localLanguage of ['auto', 'zh']) {
+    selection = {...selection, localLanguage};
+    assert.deepEqual(multiple(null).savePreferences(selection), selection);
+    assert.deepEqual(multiple().preferences(), selection);
+    assert.equal(localRecognitionLanguage(multiple().preferences()), localLanguage);
+    assert.deepEqual(readProviders().encryptedProviderKeys, sealed);
+    assert.equal(readProviders().encryptedApiKey, encryptedApiKey);
+  }
   for (const network of ['smart', 'direct', 'global']) {
     selection = {...selection, network};
     assert.deepEqual(multiple(null).savePreferences(selection), selection);

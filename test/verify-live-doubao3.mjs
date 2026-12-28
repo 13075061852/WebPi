@@ -75,6 +75,64 @@ const noCloud = () => assert.fail('Unexpected recognition connection');
   speech.close();
 }
 
+// The first two writes share a flush. Two more batches can be in flight
+// before the first audio packet, and alignment need not precede FLUSHED.
+for (const { id } of liveLanguages) {
+  const sentences = [], aligned = [];
+  const speech = createLiveSpeech({
+    preferences: { ...preferences, asr: 'sensevoice', language: id },
+    synthesisCredentials: { apiKey }, createProviderSocket: connect, createSocket: noCloud,
+    localRecognizer: () => ({ async start() {}, close() {} }),
+  });
+  await speech.start();
+  const stream = speech.openStream({
+    onAudio: (_, sentence) => sentences.push(sentence),
+    onAlignment: words => aligned.push(words),
+  });
+  stream.write('你好。');
+  stream.write('早安。');
+  socket.open();
+  assert.equal(socket.sent[0].enable_subtitle, true);
+  ready();
+  stream.write('谢谢。');
+  stream.write('再见。');
+  const done = stream.finish();
+  assert.equal(socket.sent.filter(m => m.event === 'flush').length, 3);
+  const align = (word, startTime, endTime) => reply({
+    event: 'alignment', text: word, words: [{ word, startTime, endTime, extra: apiKey }],
+  });
+  play(Buffer.alloc(24000));
+  play(Buffer.alloc(24000));
+  final('FLUSHED');
+  play(Buffer.alloc(48000));
+  assert.deepEqual(sentences[0], { text: '你好。早安。' });
+  assert.equal(sentences[0], sentences[1]);
+  assert.deepEqual(sentences[2], { text: '谢谢。' });
+  assert.notEqual(sentences[1], sentences[2]);
+  align('你好。', .05, .4);
+  align('早安。', .5, .9);
+  for (const invalid of [undefined, {}, [], [null], [{ word: '谢谢。', startTime: -1, endTime: 1 }],
+    [{ word: '谢谢。', startTime: 1, endTime: 0 }], [{ word: '谢谢。', startTime: 0, endTime: '1' }]]) {
+    reply({ event: 'alignment', text: '谢谢。', words: invalid });
+  }
+  final('FLUSHED');
+  play(Buffer.alloc(48000));
+  final('FLUSHED');
+  align('谢谢。', .1, .8);
+  align('再见。', 2.1, 2.9);
+  final();
+  await done;
+  align('上一次回复。', 3, 4);
+  assert.deepEqual(sentences[3], { text: '再见。' });
+  assert.deepEqual(aligned, [
+    [{ word: '你好。', startTime: .05, endTime: .4 }],
+    [{ word: '早安。', startTime: .5, endTime: .9 }],
+    [{ word: '谢谢。', startTime: 1.1, endTime: 1.8 }],
+    [{ word: '再见。', startTime: 2.1, endTime: 2.9 }],
+  ]);
+  speech.close();
+}
+
 // Settings preview submits all text before ready and preserves quiet volume.
 for (const { id, sample } of liveLanguages) {
   const done = previewLiveVoice({
@@ -85,6 +143,7 @@ for (const { id, sample } of liveLanguages) {
   ready();
   assert.ok(socket.url.endsWith('/' + preferences.voices[id] + '/streaming-input'));
   assert.equal(socket.sent[0].language_code, id);
+  assert.equal(socket.sent[0].enable_subtitle, undefined);
   assert.deepEqual(socket.sent[0].voice_settings, { speed: .5, volume: .5 });
   assert.deepEqual(socket.sent.slice(1), [{ event: 'text', content: sample }, { event: 'close' }]);
   play([100, 0, 156, 255]);
@@ -184,4 +243,4 @@ assert.throws(() => open(), /尚未结束/);
 service.close();
 await assert.rejects(last.finish(), abortError);
 assert.throws(() => open(), abortError);
-console.log('Doubao TTS 3.0 offline streaming, preview, interruption and authentication passed');
+console.log('Doubao TTS 3.0 offline streaming, alignment, preview, interruption and authentication passed');

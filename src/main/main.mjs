@@ -22,7 +22,7 @@ import { windowsAppUserModelId } from './app-identity.mjs';
  * splash (launch animation) -> main window (three-panel celestial console)
  */
 
-import { app, BrowserWindow, Notification, screen, session, ipcMain, dialog, shell, protocol, safeStorage, clipboard, nativeImage, ClipboardItem } from "electron";
+import { app, BrowserWindow, Notification, screen, session, ipcMain, dialog, shell, protocol, safeStorage, clipboard, nativeImage, nativeTheme, ClipboardItem } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { X509Certificate } from "node:crypto";
@@ -50,6 +50,7 @@ import { videoResponse } from "./video-preview.mjs";
 import { VideoHistory } from "./video-history.mjs";
 import { DigitalHuman } from "./digital-human.mjs";
 import { createLiveSession } from './live-session.mjs';
+import { createLiveCaptionWindow } from './live-caption-window.mjs';
 import { createLiveSocket } from './live-socket.mjs';
 import { previewLiveVoice } from './live-speech.mjs';
 import { createLiveSettings } from './live-settings.mjs';
@@ -214,9 +215,15 @@ function bootstrap() {
   app.once('before-quit', desktop.revoke);
   const liveSettings = createLiveSettings({ file: path.join(app.getPath('userData'), 'halo-live.json'), safeStorage });
   const modelDir = path.join(app.getPath('userData'), 'models', 'sensevoice-small-int8-2024-07-17');
+  let liveCaptions;
   const live = createLiveSession({
     bridge, settings: liveSettings, modelDir, createSocket: createLiveSocket, revokeDesktop: desktop.revoke,
-    notify: event => emit('halo:live-event', event),
+    adjustCaptions: command => liveCaptions?.adjust(command) ?? false,
+    captionsVisible: () => liveCaptions?.visible() ?? false,
+    notify(event) {
+      if (event.type === 'closed') liveCaptions?.clear();
+      emit('halo:live-event', event);
+    },
   });
   let voicePreview;
   function cancelVoicePreview() {
@@ -407,6 +414,8 @@ function bootstrap() {
       },
     });
 
+    liveCaptions = createLiveCaptionWindow({ BrowserWindow, screen, mainWindow: mainWin, store, nativeTheme, icon: ICON,
+      appId: process.platform === 'win32' ? (windowsAppId || 'com.pihalo.dev') + '.captions' : undefined });
     const mainUIURL = pathToFileURL(path.join(DIST, 'src', 'renderer', 'index.html')).href;
     const trustedMediaFrame = (contents, details) => contents === mainWin?.webContents && details?.isMainFrame === true
       && isTrustedUIURL(details.requestingUrl, mainUIURL) && isTrustedUIURL(contents.getURL(), mainUIURL);
@@ -722,6 +731,11 @@ function bootstrap() {
   handle('halo:live-stop', callId => live.stop(callId));
   ipcMain.on('halo:live-interrupt', (event, callId) => {
     if (rendererReady && !quitting && trustedSender(event)) live.interrupt(callId);
+  });
+  ipcMain.on('halo:live-captions', (event, callId, rows) => {
+    if (rendererReady && !quitting && !switchingDesktop && trustedSender(event) && live.isActive(callId)) {
+      liveCaptions.update(rows);
+    }
   });
   ipcMain.on('halo:live-audio', (event, callId, bytes, muted = false) => {
     if (rendererReady && !quitting && !switchingDesktop && trustedSender(event) && typeof muted === 'boolean') {

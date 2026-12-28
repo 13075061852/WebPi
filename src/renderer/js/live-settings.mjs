@@ -1,6 +1,6 @@
 /// <reference path="./panel-bridge.d.ts" />
 import { liveDefaults, languagesFor, voicesFor, livePresets, liveNetworks, recognitionModels, synthesisModels,
-  synthesisProvider, synthesisReady, switchSynthesis } from '../../shared/live-voices.mjs';
+  localRecognitionLanguage, synthesisProvider, synthesisReady, switchSynthesis } from '../../shared/live-voices.mjs';
 import { showLiveAvatar } from './live-avatar.mjs';
 
 const services = {
@@ -132,7 +132,7 @@ export function initLiveSettings({ openSettings, onPreviewChange = () => {}, roo
   function refresh() {
     // Re-selecting the active tab must not erase a pending replacement key.
     if (saved && dirty()) return;
-    return run();
+    return Promise.all([run(), preferences.refreshModels()]);
   }
   for (const field of [workspace, key]) {
     field.addEventListener('input', () => { feedback(); controls(); });
@@ -200,12 +200,14 @@ export function initLiveSettings({ openSettings, onPreviewChange = () => {}, roo
   return { open: () => openSettings('live'), refresh, close };
 }
 
-/** @param {Document} root @param {MediaApi} api @param {(playing: boolean) => void} onPreviewChange
+/** @param {Document} root @param {Window['halo']} api @param {(playing: boolean) => void} onPreviewChange
  * @param {(next:LivePreferences, previous:LivePreferences) => void} onRoute */
 function initPreferences(root, api, onPreviewChange, onRoute) {
   const panel = /** @type {HTMLFieldSetElement} */ (root.getElementById('livePreferences'));
   const preset = /** @type {HTMLSelectElement} */ (root.getElementById('livePreset'));
   const asr = /** @type {HTMLSelectElement} */ (root.getElementById('liveAsr'));
+  const localLanguage = /** @type {HTMLSelectElement} */ (root.getElementById('liveLocalLanguage'));
+  const model = /** @type {HTMLSelectElement} */ (root.getElementById('liveModel'));
   const tts = /** @type {HTMLSelectElement} */ (root.getElementById('liveTts'));
   const network = /** @type {HTMLSelectElement} */ (root.getElementById('liveNetwork'));
   const modes = /** @type {NodeListOf<HTMLInputElement>} */ (root.querySelectorAll('#liveMode input'));
@@ -231,6 +233,43 @@ function initPreferences(root, api, onPreviewChange, onRoute) {
     el.textContent = text;
     return el;
   }
+  /** @type {Map<string, PanelModel>} */
+  const models = new Map();
+  const modelKey = item => item ? item.provider + '/' + item.id : '';
+  let catalogVersion = 0, catalogStatus = '正在加载';
+  function renderModel(selected) {
+    const key = modelKey(selected);
+    const options = [option('', '跟随文本模型')];
+    // An expired login must not silently reroute a saved voice selection.
+    if (key && !models.has(key)) {
+      const missing = option(key, (catalogStatus || '不可用') + ' · ' + key);
+      missing.disabled = true;
+      options.push(missing);
+    } else if (!models.size) {
+      const empty = option('unavailable', catalogStatus || '暂无可用模型');
+      empty.disabled = true;
+      options.push(empty);
+    }
+    for (const [id, item] of models) {
+      const row = option(id, (item.name || item.id) + ' · ' + item.provider);
+      row.title = id;
+      options.push(row);
+    }
+    model.replaceChildren(...options);
+    model.value = key;
+    model.title = key || '跟随文本模型';
+  }
+  async function refreshModels() {
+    const version = ++catalogVersion;
+    const reply = await api.listModels().catch(() => null);
+    if (version !== catalogVersion) return;
+    models.clear();
+    for (const item of reply?.data ?? []) {
+      if ('provider' in item) models.set(modelKey(item), item);
+    }
+    catalogStatus = !reply?.ok || (!models.size && reply.data.some(item => 'error' in item)) ? '模型列表加载失败' : '';
+    renderModel(current.model);
+  }
   function updatePreview() {
     preview.disabled = !configured || Number(volume.value) === 0;
     preview.textContent = playback ? '停止' : '试听';
@@ -255,6 +294,9 @@ function initPreferences(root, api, onPreviewChange, onRoute) {
     const previous = current;
     for (const mode of modes) mode.checked = mode.value === value.mode;
     asr.value = value.asr ?? 'fun';
+    root.getElementById('liveLocalLanguageRow').hidden = asr.value !== 'sensevoice';
+    localLanguage.value = localRecognitionLanguage(value);
+    if (!model.options.length || value.model !== current.model) renderModel(value.model);
     tts.value = value.tts ?? 'cosy';
     network.value = value.network ?? 'smart';
     preset.value = Object.keys(livePresets).find(key =>
@@ -318,6 +360,15 @@ function initPreferences(root, api, onPreviewChange, onRoute) {
     if (route) void commit({ ...switchSynthesis(current, route.tts), asr: route.asr });
   });
   asr.addEventListener('change', () => void commit({ ...current, asr: asr.value }));
+  localLanguage.addEventListener('change', () => void commit({ ...current, localLanguage: localLanguage.value }));
+  model.addEventListener('change', () => {
+    const next = { ...current };
+    const selected = models.get(model.value);
+    if (selected) next.model = { provider: selected.provider, id: selected.id };
+    else if (!model.value) delete next.model;
+    else return;
+    void commit(next);
+  });
   tts.addEventListener('change', () => void commit(switchSynthesis(current, /** @type {NonNullable<LivePreferences['tts']>} */ (tts.value))));
   network.addEventListener('change', () => void commit({ ...current, network: network.value }));
   language.addEventListener('change', () => void commit({ ...current, language: language.value }));
@@ -397,6 +448,7 @@ function initPreferences(root, api, onPreviewChange, onRoute) {
   return {
     get: () => current,
     snapshot: () => writing ? null : current,
+    refreshModels,
     sync,
     enable(loaded, canPreview) {
       panel.disabled = !loaded;

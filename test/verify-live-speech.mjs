@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { Socket } from './helpers/live-socket.mjs';
 import { mock } from 'node:test';
 import { createLiveSpeech, previewLiveVoice } from '../src/main/live-speech.mjs';
-import { liveDefaults, liveLanguages } from '../src/shared/live-voices.mjs';
+import { liveDefaults, liveLanguages, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 const credentials = { workspaceId: 'llm-offline', apiKey: 'sk-fixture-secret' };
-function fixture() {
+function fixture(preferences = liveDefaults) {
   const sockets = [], log = [], errors = [];
   const speech = createLiveSpeech({
-    credentials,
+    credentials, preferences,
     createSocket(input) {
       assert.deepEqual(input, credentials);
       const socket = new Socket();
@@ -135,6 +135,50 @@ function preview(preferences = liveDefaults, signal = undefined) {
   asr.sentence({sentence_id:3,text:'late',sentence_end:true});
   assert.equal(log.length,8);
   assert.deepEqual(errors, []);
+}
+
+for (const model of ['cosy', 'qwen']) {
+  const { speech, ready, asr, sockets } = fixture(switchSynthesis(liveDefaults, model));
+  asr.event('task-started');
+  await ready;
+  const timings = [], sentences = [];
+  const stream = speech.openStream({
+    onAudio: (bytes, sentence) => sentences.push([bytes.length, sentence.text]),
+    onAlignment: words => timings.push(words),
+  });
+  stream.write('你好。再见。明天。');
+  const done = stream.finish(), tts = sockets[1];
+  tts.open();
+  assert.equal(tts.sent[0].payload.parameters.word_timestamp_enabled, true);
+  tts.event('task-started');
+  const word = (text, begin_index, begin_time, end_time) => ({ text, begin_index, begin_time, end_time });
+  const report = (type, index, words, original_text = undefined) =>
+    tts.event('result-generated', { output: { type, original_text, sentence: { index, words } } });
+  const first = word('你', 0, 0, 200);
+  report('sentence-begin', 0, [first], '你好。');
+  assert.deepEqual(timings, [[{ word: '你', startTime: 0, endTime: .2 }]]);
+  report('sentence-synthesis', 0, [first]);
+  tts.pcm(Buffer.alloc(24000));
+  report('sentence-end', 0, [first, word('好', 1, 250, 440)]);
+  report('sentence-begin', 1, [], '再见。');
+  tts.pcm(Buffer.alloc(24000));
+  report('sentence-end', 1, [null, word('再', 0, 40, 200), word('见', 1, 210, 500)]);
+  report('sentence-begin', 2, [word('明', 0, 1050, 1200)], '明天。');
+  report('sentence-end', 1, [word('过期', 2, 240, 300)]);
+  report('sentence-synthesis', 2, 'invalid');
+  report('sentence-synthesis', 2, [word('明', 0, 1050, 1200), word('天', 1, 1210, 1400),
+    word('无效', 2, 100, 10), word('无效', 3, '1500', 1690)]);
+  tts.pcm(Buffer.alloc(24000));
+  tts.event('task-finished');
+  await done;
+  assert.deepEqual(sentences, [[24000, '你好。'], [24000, '再见。'], [24000, '明天。']]);
+  assert.deepEqual(timings.slice(1), [
+    [{ word: '好', startTime: .25, endTime: .44 }],
+    [{ word: '再', startTime: .54, endTime: .7 }, { word: '见', startTime: .71, endTime: 1 }],
+    [{ word: '明', startTime: 1.05, endTime: 1.2 }],
+    [{ word: '天', startTime: 1.21, endTime: 1.4 }],
+  ]);
+  speech.close();
 }
 
 {

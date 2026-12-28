@@ -1,4 +1,5 @@
 import { createLiveMedia } from './live-media.mjs';
+import { createCaptionPlayback } from './live-caption-playback.mjs';
 import { createLiveChoiceDialog } from './live-choice-dialog.mjs';
 import { showLiveAvatar } from './live-avatar.mjs';
 import { languagesFor, voicesFor, liveReady } from '../../shared/live-voices.mjs';
@@ -89,6 +90,14 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
     captions.setAttribute('aria-expanded', String(!log.hidden));
     label(captions, log.hidden ? '显示字幕' : '隐藏字幕');
   }
+  function draftControl(call) {
+    const pending = call?.review.length ?? 0;
+    const count = pending + (call?.unanswered ? 1 : 0);
+    toDraft.hidden = !count;
+    toDraft.toggleAttribute('data-review', !!pending);
+    toDraft.textContent = !pending ? '转为草稿' :
+      count === 1 ? '待核对 · 转为草稿' : `待核对 ${count} 条 · 转为草稿`;
+  }
   function connection(connected) {
     voicePick.disabled = languagePick.disabled = mute.disabled = !connected;
     if (!connected) {
@@ -107,7 +116,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
     captionControls();
     profile.hidden = true;
     showLiveAvatar(avatar, null);
-    toDraft.hidden = true;
+    draftControl(active);
     status.removeAttribute('data-warning');
     status.title = '';
     duration.textContent = '';
@@ -117,6 +126,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
   }
   function end(call, message = '') {
     if (!call || active !== call) return;
+    if (call.started) api.liveCaptions(call.id, []);
     active = null;
     clearInterval(call.timer);
     choices?.reset();
@@ -138,7 +148,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
       call.state = state;
       panel.setAttribute('data-state', state);
     }
-    const text = call.warning || (state === 'waiting' && call.outputPartial ? '正在回复' :
+    const text = call.warning || (state === 'waiting' && (call.outputPartial || call.cues.pending()) ? '正在回复' :
       state === 'listening' && call.localListening ? '本地聆听' : states[state]);
     if (status.textContent !== text) status.textContent = text;
   }
@@ -156,6 +166,20 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
   }
 
   const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 12;
+  function mirror(call) {
+    if (!call?.started || call !== active) return;
+    /** @type {Parameters<MediaApi['liveCaptions']>[1]} */
+    const rows = [];
+    if (!log.hidden) {
+      for (let i = Math.max(0, log.childElementCount - 2); i < log.childElementCount; i++) {
+        const row = log.children[i];
+        const text = row.lastChild.textContent.slice(-2000);
+        const speaker = row.getAttribute('data-speaker');
+        if (text.trim() && (speaker === 'user' || speaker === 'assistant')) rows.push({ speaker, text });
+      }
+    }
+    api.liveCaptions(call.id, rows);
+  }
   function transcript(call, type, text) {
     const follow = !log.hidden && atBottom();
     // ASR and reply snapshots can overlap. Each side updates its own row
@@ -180,6 +204,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
     if (input) call.partial = type === 'partial' ? row : null;
     else call.outputPartial = type === 'output-partial' ? row : null;
     if (follow && !log.hidden) log.scrollTop = log.scrollHeight;
+    if (!log.hidden) mirror(call);
   }
 
   api.onLiveEvent(event => {
@@ -195,11 +220,13 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
       choices ??= createLiveChoiceDialog(root, api);
       return choices.update(event);
     }
-    if (event.type === 'input' || event.type === 'warning' || (event.type === 'clear' && !event.keepCaption)) {
+    if (event.type === 'warning' || event.type === 'answered') call.cues.accept(event);
+    if (event.type === 'input' || (event.type === 'warning' && !event.speechId) || (event.type === 'clear' && !event.keepCaption)) {
       call.outputPartial?.removeAttribute('data-streaming');
       call.outputPartial = null;
     }
     if (event.type === 'clear') {
+      call.cues.clear(event.keepCaption);
       call.media.clear();
       call.outputUntil = 0;
       wave.clear();
@@ -207,21 +234,42 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
       return;
     }
     if (event.type === 'audio') {
+      call.cues.accept(event);
       call.media.play(event.bytes);
       return;
     }
+    if (event.type === 'alignment' || event.type === 'audio-end') {
+      call.cues.accept(event);
+      if (!call.cues.pending()) call.waiting = false;
+      return;
+    }
     if (event.type !== 'output-partial') call.waiting = event.type === 'input' || event.type === 'thinking';
+    const review = event.type === 'warning' && event.reason === 'unconfirmed' && !!event.text;
     if (event.type === 'warning' && event.text) {
+      if (review) {
+        // A failed transcription belongs to its caption. Keep the microphone
+        // status live and preserve all unsent turns, even when captions are off.
+        if (call.partial?.parentNode !== log) transcript(call, 'partial', event.text);
+        call.partial.setAttribute('data-review', '');
+        call.partial.firstElementChild.textContent = '待核对';
+        if (event.error) call.partial.setAttribute('title', event.error);
+        call.review.push(event.text);
+      } else call.unanswered = event.text;
       call.partial?.removeAttribute('data-streaming');
       call.partial = null;
+      draftControl(call);
+    } else if (call.unanswered && (event.type === 'input' || event.type === 'partial')) {
+      call.unanswered = '';
+      draftControl(call);
     }
-    call.warning = event.type === 'warning' ? event.error : '';
-    if (event.type === 'warning' && event.text) call.unanswered = event.text;
-    else if (event.type === 'input' || event.type === 'partial') call.unanswered = '';
+    call.warning = event.type === 'warning' && !review ? event.error : '';
     status.toggleAttribute('data-warning', !!call.warning);
     status.title = call.warning || '';
-    toDraft.hidden = !call.unanswered;
-    if (['partial', 'input', 'output-partial', 'output'].includes(event.type)) transcript(call, event.type, event.text);
+    if (event.type === 'partial' || event.type === 'input') transcript(call, event.type, event.text);
+    if (event.type === 'output-partial' || event.type === 'output') {
+      call.cues.accept(event);
+      if (call.cues.pending()) call.waiting = true;
+    }
     render(call);
   });
 
@@ -229,8 +277,9 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
     const sessionId = getSessionId();
     if (!sessionId) return showError('请等待对话就绪');
     const call = active = { id: crypto.randomUUID(), sessionId, state: 'connecting', muted: false, localListening: false,
-      inputUntil: 0, outputUntil: 0, waiting: false, warning: '', unanswered: '', partial: null, outputPartial: null,
-      started: false, connected: false, media: null, since: performance.now(), timer: null };
+      inputUntil: 0, outputUntil: 0, waiting: false, warning: '', unanswered: '', review: [], partial: null, outputPartial: null,
+      started: false, connected: false, media: null, since: performance.now(), timer: null,
+      cues: createCaptionPlayback((type, text) => transcript(call, type, text)) };
     toggle(true);
     try {
       const settings = await api.liveSettings();
@@ -243,6 +292,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
       }
       showProfile(settings.data.preferences);
       call.media = makeMedia({
+        localRecognition: settings.data.preferences.asr === 'sensevoice',
         onSpeechStart() {
           if (active !== call || !call.connected || call.muted || previewing) return;
           api.liveInterrupt(call.id);
@@ -251,6 +301,11 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
           if (active === call && call.connected) api.liveAudio(call.id, bytes, call.muted || previewing);
         },
         onLevel: (input, output) => levels(call, input, output),
+        onPlayback(bytes) {
+          if (active !== call) return;
+          if (call.cues.pending()) call.waiting = false;
+          call.cues.playback(bytes);
+        },
         onError: message => end(call, message),
         onState(state) {
           if (active !== call) return;
@@ -284,13 +339,23 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
   voicePick.addEventListener('click', () => void openPicker('voice'));
   languagePick.addEventListener('click', () => void openPicker('language'));
   toDraft.addEventListener('click', () => {
-    if (!active?.unanswered || active.sessionId !== getSessionId()) return;
+    if (!active || active.sessionId !== getSessionId() || (!active.review.length && !active.unanswered)) return;
     const input = /** @type {HTMLTextAreaElement} */ (byId('input'));
     const end = input.value.length;
     const separator = end && !input.value.endsWith('\n') ? '\n' : '';
-    input.setRangeText(separator + active.unanswered, end, end, 'end');
+    const draft = [...active.review, active.unanswered].filter(Boolean).join('\n');
+    input.setRangeText(separator + draft, end, end, 'end');
+    if (active.review.length) {
+      for (const row of log.children) {
+        if (!row.hasAttribute('data-review')) continue;
+        row.removeAttribute('data-review');
+        row.firstElementChild.textContent = '草稿';
+        row.removeAttribute('title');
+      }
+      active.review.length = 0;
+    }
     active.unanswered = '';
-    toDraft.hidden = true;
+    draftControl(active);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.focus();
   });
@@ -313,6 +378,7 @@ export function initLiveCall({ getSessionId, configure, showError, api = window.
     log.hidden = !log.hidden;
     captionControls();
     if (!log.hidden) log.scrollTop = log.scrollHeight;
+    mirror(active);
   });
   root.addEventListener('projectstatechange', () => {
     if (active && active.sessionId !== getSessionId()) end(active);

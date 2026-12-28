@@ -68,7 +68,8 @@ try {
   fs.writeFileSync(path.join(project, 'note.txt'), '星河七号', 'utf8');
   fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify({ providers: {
     fixture: { baseUrl: 'http://127.0.0.1:1/v1', api: 'openai-completions', apiKey: 'offline',
-      models: [{ id: 'local', name: 'Local', reasoning: true, contextWindow: 32000, maxTokens: 1024 }] },
+      models: [{ id: 'local', name: 'Local', reasoning: true, contextWindow: 32000, maxTokens: 1024 },
+        { id: 'voice', name: 'Voice', reasoning: false, contextWindow: 32000, maxTokens: 1024 }] },
   } }), 'utf8');
   const { PiBridge, HaloStore } = await import('../src/main/pi-bridge.mjs');
   const { desktopControlTool } = await import('../src/main/desktop-control.mjs');
@@ -275,7 +276,15 @@ try {
   assert.deepEqual(settled, [false, false, true]);
 
   // Editing a queued voice request must leave the active job running.
+  const beforeOverride = prefs;
+  live.savePreferences({ ...prefs, model: { provider: 'fixture', id: 'voice' } });
   const first = await startTask('核对项目进度');
+  assert.equal(decisions.at(-1).model.id, 'voice');
+  assert.equal(decisions.at(-1).model.name, 'Voice', 'Resolve a model definition, not the saved reference');
+  assert.equal(session.model, selectedModel);
+  assert.deepEqual(projectRequests.at(-1), { provider: 'fixture', id: 'local', reasoning: 'medium' });
+  live.savePreferences(beforeOverride);
+  assert.equal(first.signal.aborted, false);
   const queued = '生成发布说明';
   say(queued, { action: 'start', instruction: queued, reply: '已排队。' });
   await until(() => session.getFollowUpMessages().includes(queued), 'queued task');
@@ -310,9 +319,15 @@ try {
   const typed = bridge.prompt('核对内部样本清单', {}, session.sessionId);
   const existing = await until(() => inferences[before], 'typed task');
   const rejoined = randomUUID();
+  const beforeRejoin = prefs;
+  live.savePreferences({ ...prefs, model: { provider: 'fixture', id: 'offline-missing' } });
+  assert.throws(() => live.start({ callId: rejoined, sessionId: session.sessionId }), /模型不可用/);
+  live.savePreferences({ ...prefs, model: { provider: 'fixture', id: 'voice' } });
   await live.start({ callId: rejoined, sessionId: session.sessionId });
   say('当前任务正在执行吗', { action: 'reply', reply: '仍在运行。' });
   await expectSpoken('仍在运行');
+  assert.equal(decisions.at(-1).model.id, 'voice');
+  live.savePreferences(beforeRejoin);
   assert.equal(decisions.at(-1).status.running, true);
   assert.equal(existing.signal.aborted, false);
   existing.finish('内部样本有三条记录。');

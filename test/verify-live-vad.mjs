@@ -1,10 +1,14 @@
 // Real Silero inference, entirely offline. No user recordings or OS voices.
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { createLiveInput } from '../src/main/live-input.mjs';
+import { createLocalTranscriber, localVadOptions } from '../src/main/live-sensevoice-turn.mjs';
+import { createLiveProcessor } from '../src/renderer/js/live-processor.mjs';
 
 // A synthetic voiced sound with two moving formants. The changing pitch and
 // vocal tract resonances exercise the model instead of a volume threshold.
@@ -37,6 +41,51 @@ function staticNoise() {
     data.setInt16(i, (seed >>> 18) - 8192, true);
   }
   return new Uint8Array(data.buffer);
+}
+
+// Repeated quiet utterances during the same call, without resetting the
+// native detector between utterances. Use the shipping renderer and gate.
+// Only decoding is stubbed so CI does not need the large language weights.
+{
+  const require = createRequire(import.meta.url);
+  const { Vad } = require('sherpa-onnx-node');
+  const detector = new Vad({
+    sileroVad: { model: require.resolve('@ricky0123/vad-web/dist/silero_vad_v5.onnx'), ...localVadOptions },
+    sampleRate: 16000, numThreads: 1, provider: 'cpu',
+  }, 32);
+  const turns = [];
+  const speech = createLocalTranscriber({
+    detector, decode: () => ({ text: '测试。' }),
+    send(event) { if (event.type !== 'partial') turns.push(event.type); },
+  });
+  const input = createLiveInput({
+    speech, localRecognition: true,
+    createVad: callbacks => ({ audio() { callbacks.onProbability(.01); }, close() {} }),
+    onSpeechStart() {}, onSpeechConfirmed() {}, onStandby: assert.fail,
+  });
+  const processor = createLiveProcessor(({ bytes }) => input.audio(bytes), true);
+  const out = new Float32Array(960), samples = new Float32Array(960);
+  const sound = Array.from({ length: 35 }, (_, index) => Buffer.from(packet(index)));
+  let state = 8421;
+  function feed(count, gain, noise) {
+    for (let n = 0; n < count; n++) {
+      for (let i = 0; i < 320; i++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        const voice = gain ? gain * sound[n].readInt16LE(2 * i) / 32768 : 0;
+        samples.fill(voice + noise * (state / 2147483648 - 1), 3 * i, 3 * i + 3);
+      }
+      processor.process(samples, out);
+    }
+  }
+  feed(1500, 0, .0005);
+  assert.deepEqual(turns, [], 'A steady background must not start local recognition');
+  for (const gain of [.005, .005, .1, .005, .01, .005, .005, .01, .005, .005]) {
+    feed(sound.length, gain, .0005);
+    feed(115, 0, .0005);
+    assert.deepEqual(turns.splice(0), ['start', 'final'], 'One endpoint per quiet utterance, even after a louder one');
+  }
+  input.close();
+  console.log('PASS continuous local capture and native Silero on one minute of quiet speech and noise');
 }
 
 const fixture = await mkdtemp(path.join(tmpdir(), 'halo vad 离线-'));

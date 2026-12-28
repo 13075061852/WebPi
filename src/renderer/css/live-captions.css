@@ -1,0 +1,227 @@
+body {
+  margin: 0;
+  overflow: hidden;
+  user-select: none;
+  font: 500 clamp(12.5px, min(18.4vh, 4.5vw), 29px) "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #f7f8fa;
+}
+main {
+  --line: clamp(17px, min(25vh, 6vw), 40px);
+  --gap: 2px;
+  --top: 21px;
+  --bottom: 5px;
+  --available: calc(100vh - var(--top) - var(--bottom) - 2px);
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--gap);
+  height: 100vh;
+  padding: var(--top) 11px var(--bottom);
+  border-radius: 11px;
+  border: 1px solid #434750;
+  background: #191c23;
+  line-height: var(--line);
+  touch-action: none;
+}
+main:not(:has(div:not([hidden]))) { display: none; }
+div:not([hidden]) {
+  display: grid;
+  grid-template-columns: max(32px, 2.2em) minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+}
+strong {
+  margin-top: 1px;
+  border-radius: 5px;
+  text-align: center;
+  font-size: max(11px, .74em);
+  line-height: calc(var(--line) - 2px);
+  color: #92e5cf;
+  background: #203b37;
+}
+[data-speaker="assistant"] strong { color: #c4ccff; background: #30354e; }
+/* Show only whole lines. Leave the newest speaker all remaining space. */
+span {
+  --space: var(--available);
+  max-height: max(var(--line), round(down, var(--space), var(--line)));
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+div:not([hidden]) + div span { --space: calc(var(--available) - var(--line) - var(--gap)); }
+div:has(+ div:not([hidden])) span { max-height: var(--line); color: #c1c5ce; font-size: .94em; }
+/* When each speaker gets one line, roll the text horizontally so the
+   first character after a wrap does not replace an entire sentence. */
+@media (max-height: 96px) {
+  main:has(div:not([hidden]) + div:not([hidden])) span { white-space: nowrap; }
+}
+
+header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--top);
+  display: grid;
+  place-items: center;
+}
+header::before {
+  content: "";
+  width: 30px;
+  height: 3px;
+  background: #666b79;
+  border-radius: 2px;
+}
+[data-edge="move"] { cursor: grab; }
+header:hover::before, [data-dragging] header::before { background: #c4ccff; }
+[data-dragging] [data-edge="move"] { cursor: grabbing; }
+nav {
+  position: absolute;
+  top: 2px;
+  right: 7px;
+  display: flex;
+  gap: 1px;
+  visibility: hidden;
+}
+[data-hover] nav, [data-dragging] nav { visibility: visible; }
+body:not([data-can-dock]) [data-action="taskbar"], body:not([data-docked]) .dock-tools { display: none; }
+button {
+  width: 22px;
+  height: 19px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #c1c5ce;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+button:hover, button:focus-visible { background: #353b48; color: #fff; }
+button:active { background: #454d60; }
+svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+/* Transparent grips only intercept clicks at the edges, never over text. */
+i { position: absolute; }
+[data-edge="n"], [data-edge="s"] { inset-inline: 14px; height: 5px; cursor: ns-resize; }
+[data-edge="w"], [data-edge="e"] { inset-block: 14px; width: 6px; cursor: ew-resize; }
+[data-edge="nw"], [data-edge="se"] { width: 14px; height: 14px; cursor: nwse-resize; }
+[data-edge="ne"], [data-edge="sw"] { width: 14px; height: 14px; cursor: nesw-resize; }
+[data-edge^="n"] { top: 0; }
+[data-edge^="s"] { bottom: 0; }
+i[data-edge$="e"] { right: 0; }
+[data-edge$="w"] { left: 0; }
+[data-edge="se"]::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 8px;
+  width: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: #666b79;
+  transform: rotate(-45deg);
+}
+[data-edge="se"]:hover::after { background: #c4ccff; }
+@media (max-width: 300px) {
+  header::before { justify-self: start; margin-left: 12px; }
+}
+
+.symbols { position: absolute; width: 0; height: 0; }
+.speaker, [data-speaker="assistant"] use[href="#microphone"], [data-speaker="user"] use[href="#waveform"] {
+  display: none;
+}
+
+/* Keep the shell surface visible. The transparent window spans the bar,
+   while the two baselines stay one compact line-height apart. */
+[data-docked] {
+  --text: #f5f8fc;
+  --previous: #c3cdd7;
+  --mic: #70dfc9;
+  --wave: #8dc8ff;
+  --hover: rgb(255 255 255 / 8%);
+  --active: rgb(255 255 255 / 14%);
+}
+[data-docked][data-light] {
+  --text: #15212e;
+  --previous: #435264;
+  --mic: #00766b;
+  --wave: #125ca7;
+  --hover: rgb(0 0 0 / 6%);
+  --active: rgb(0 0 0 / 10%);
+}
+[data-docked] main {
+  --line: min(50vh, 16px);
+  --gap: 0px;
+  justify-content: center;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: 400 clamp(11px, 32vh, 12px)/var(--line) "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+}
+[data-docked] div:not([hidden]) {
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 6px;
+  height: var(--line);
+  align-items: center;
+}
+/* Preserve the speaker name for assistive technology. */
+[data-docked] strong {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+[data-docked] .speaker {
+  display: block;
+  width: 14px;
+  height: 14px;
+  color: var(--mic);
+  stroke-width: 1.7;
+}
+[data-docked] [data-speaker="assistant"] .speaker { color: var(--wave); stroke-width: 1.9; }
+[data-docked] div:not([hidden]) span {
+  font: inherit;
+  height: var(--line);
+  max-height: none;
+  white-space: nowrap;
+}
+[data-docked] div:has(+ div:not([hidden])) span { color: var(--previous); }
+[data-docked] i, [data-docked] header::before, [data-docked] .floating-tools { display: none; }
+[data-docked] header {
+  height: 100%;
+  pointer-events: none;
+}
+[data-docked][data-hover] main { padding-right: 53px; }
+[data-docked][data-hover] main::before {
+  content: "";
+  position: absolute;
+  inset: min(4px, max(0px, 50vh - 17px)) 0;
+  border-radius: 6px;
+  background: var(--hover);
+  pointer-events: none;
+}
+[data-docked] .dock-tools {
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  pointer-events: auto;
+}
+[data-docked] button { width: 21px; height: 24px; color: var(--text); }
+[data-docked] button:hover, [data-docked] button:focus-visible { background: var(--active); }
+@media (max-height: 29px), (max-width: 150px) {
+  [data-docked] main { --line: min(100vh, 20px); }
+  [data-docked] div:has(+ div:not([hidden])) { display: none; }
+}

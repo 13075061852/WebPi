@@ -4,6 +4,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import { createLiveSession } from '../src/main/live-session.mjs';
 import { createLiveLookups } from '../src/main/live-lookups.mjs';
 import { localClock } from '../src/main/live-turn.mjs';
+import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 const answer = text => ({ stopReason: 'stop', content: [{ type: 'text', text }] });
 const tool = (name, args) => ({ stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'test', name, arguments: args }] });
@@ -20,8 +21,8 @@ function fixture() {
   const bridge = { session, cwd: 'test-only', serverTargets: new Map(), previewContexts: new Map(),
     assertCurrentSession(id) { assert.equal(session.sessionId, id); },
     prompt: untouched, followUp: untouched, steer: untouched, abort: untouched, controlDesktop: untouched,
-    modelRuntime: { completeSimple(model, context, options) {
-      assert.equal(model, session.model);
+    modelRuntime: { getAvailableSnapshot: () => [session.model, f.voiceModel].filter(Boolean), completeSimple(model, context, options) {
+      assert.equal(model, f.voiceModel ?? session.model);
       if (context.tools?.[0]?.name === 'voice_action') {
         const [{ text }] = context.messages[0].content;
         const data = JSON.parse(text.slice(text.indexOf('\n')));
@@ -36,7 +37,8 @@ function fixture() {
   const f = { session, bridge, turns, queries, outputs, events, decide: () => lookup('device'),
     disableTools() { activeTools = []; } };
   f.live = createLiveSession({
-    bridge, settings: { credentials: () => ({}) }, turnDelayMs: 0, revokeDesktop: untouched,
+    searchWeb: () => assert.fail('Local or project queries must not send a public search'),
+    bridge, settings: { credentials: () => ({}), savePreferences: value => value }, turnDelayMs: 0, revokeDesktop: untouched,
     notify(e) { events.push(e); },
     createSpeech(options) {
       f.hear = text => options.onFinal(text);
@@ -87,6 +89,26 @@ try {
     assert.equal(f.queries.length, 0);
   });
 } finally { mock.timers.reset(); }
+
+await run(async f => {
+  const selected = { provider: 'fixture', id: 'spoken' };
+  f.voiceModel = { ...selected, reasoning: false };
+  f.live.savePreferences({ ...liveDefaults, model: selected });
+  f.hear('检查系统');
+  await flush();
+  assert.equal(f.queries[0].options.reasoning, undefined);
+  f.session.model = { ...f.session.model, id: 'alternate-text' };
+  f.queries[0].pending.resolve(answer('已独立核对。'));
+  await flush();
+  assert.equal(f.outputs.at(-1), '已独立核对。');
+  f.hear('检查处理器');
+  await flush();
+  f.live.savePreferences(liveDefaults);
+  assert.equal(f.queries[1].options.signal.aborted, true);
+  f.queries[1].pending.resolve(answer('过期回复。'));
+  await flush();
+  assert.doesNotMatch(f.outputs.join(), /过期/);
+});
 
 await run(async f => {
   f.hear('核实本机的内存');
@@ -181,7 +203,7 @@ await run(async f => {
   f.decide = () => lookup('project');
   f.hear('查项目文件');
   await flush();
-  assert.deepEqual(f.turns[0].当前任务.lookups.sources, ['device', 'preview']);
+  assert.deepEqual(f.turns[0].当前任务.lookups.sources, ['device', 'preview', 'web']);
   assert.equal(f.queries.length, 0, 'Server sessions cannot read the local scratch directory');
   f.decide = () => lookup('preview');
   f.hear('查当前服务预览');
