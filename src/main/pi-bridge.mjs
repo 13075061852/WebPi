@@ -138,7 +138,8 @@ function queueSnapshot(session, ctx) {
 export class PiBridge {
   serverTargets = new Map();
   previewContexts = new Map();
-  #conversations = new ConversationIndex();
+  #conversations;
+  #sessionEngine;
   #skillSnapshots = new WeakMap();
   #reloading = false;
 
@@ -177,6 +178,9 @@ export class PiBridge {
 
   constructor(store, crypto = {}, opts = {}) {
     this.store = store;
+    this.#sessionEngine = opts.sessionEngine;
+    this.#conversations = new ConversationIndex({ engine: this.#sessionEngine });
+    if (this.#sessionEngine) this.usageReader = new UsageSessionReader({ engine: this.#sessionEngine });
     this.serverTargets = new Map(Object.entries(store.data.serverTargets || {}));
     this.sessionDir = opts.sessionDir || null; // 会话目录覆盖（测试隔离用）
     this.runtime = null;      // 焦点会话的 AgentSessionRuntime（兼容旧引用）
@@ -511,6 +515,17 @@ async _doStart() {
       this.store.set('projects', [...(this.store.data.projects || []), { cwd: dir, lastSession: null }]);
     }
     return this.switchProject(dir);
+  }
+
+  async resolveProjectFolder(cwd) {
+    // The request identifies a saved project. Only its registered root can be opened.
+    const saved = typeof cwd === 'string' && path.isAbsolute(cwd) && this._findProject(cwd)?.cwd;
+    if (typeof saved !== 'string' || !path.isAbsolute(saved)) throw Error('项目未添加或已移除');
+    const root = path.resolve(saved);
+    const info = await fs.promises.stat(root).catch(() => null);
+    if (!info?.isDirectory()) throw Error('项目目录不存在或无法访问');
+    if (this._findProject(cwd)?.cwd !== saved) throw Error('项目列表已变化，请刷新后重试');
+    return root;
   }
 
   renameProject(cwd, name) {
@@ -2333,6 +2348,7 @@ async _doStart() {
   }
 
   async dispose() {
+    this.#sessionEngine?.dispose();
     this.store.flush();
     this.#disposed = true;
     clearTimeout(this.#modelRefreshTimer);

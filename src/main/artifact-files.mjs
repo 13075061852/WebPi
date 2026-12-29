@@ -42,7 +42,10 @@ export function createArtifactFileInspector({ statFile = file => fs.promises.sta
 
   return async (file, absolutePath, options) => {
     const stat = await statFile(absolutePath).catch(() => null);
-    if (!stat?.isFile()) { hashes.delete(absolutePath); return null; }
+    if (!stat?.isFile()) {
+      hashes.delete(absolutePath);
+      return options?.linkStatus ? { file, status: stat?.isDirectory() ? 'directory' : 'unavailable' } : null;
+    }
     const video = /\.(mp4|webm)$/i.test(absolutePath);
     const media = /\.(mp4|webm|mp3|wav|m4a|aac|ogg|flac)$/i.test(absolutePath);
     const result = options?.fileMetadata || (options?.mediaMetadata && media) || (options?.videoHashes && video)

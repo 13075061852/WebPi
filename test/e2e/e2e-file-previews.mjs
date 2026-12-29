@@ -78,6 +78,16 @@ export async function verifyFilePreviews(fixture) {
     await open('image.png',"document.querySelector('#pvBody img.pv-img')?.naturalWidth>0");
     await open('sample.svg',"document.querySelector('#pvBody img.pv-svg')?.naturalWidth>0");
     await open('audio.wav',"document.querySelector('#pvBody audio')?.duration===1");
+    await ui(`(async () => {
+      const { decorateArtifactCard } = await import('./js/artifacts.mjs');
+      const card = document.createElement('button');
+      card.id = 'audioCardFixture';
+      decorateArtifactCard(card, 'audio.wav', document.querySelector('#pvBody audio').currentSrc, { bytes: ${wave.length} });
+      document.body.append(card);
+    })()`);
+    await until("document.querySelector('#audioCardFixture .artifact-media-info')?.textContent === '7.9 KB · 0:01'",
+      'Audio card displays file size and decoded duration');
+    await ui("document.querySelector('#audioCardFixture').remove()");
     await open('movie.mp4',"document.querySelector('#pvBody video')?.videoWidth>0");
     await ui("window.addEventListener('message',e=>{if(e.data==='html-ready' && e.source===document.querySelector('#pvBody iframe')?.contentWindow) window.previewReady=true})");
     await open('page.html',"window.previewReady===true");

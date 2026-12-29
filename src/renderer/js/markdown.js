@@ -50,14 +50,18 @@ function hlFile(code, lang) {
 const mdEscAttr = (u) => String(u).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 const mdUrl = (u, mdPath, forImage = false) => {
   u = String(u || "").trim().replace(/^&lt;|&gt;$/g, "").replace(/&amp;/g, "&").trim();
+  if (!u || u.includes("\0")) return null;
   if (/^(https?:|mailto:|halo-preview:)/i.test(u)) return mdEscAttr(u);
   if (forImage && /^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(u)) return mdEscAttr(u);
+  // Local file URLs still go through the project-only preview protocol.
+  u = u.replace(/^file:\/\/(?=\/[^/])/i, "").replace(/^\/(?=[a-z]:[\\/])/i, "");
+  if (/^[\\/]{2}/.test(u)) return null;
   if (/^[a-z]:[\\/]/i.test(u) || u.startsWith("/")) return previewURL(u);
-  if (mdPath && !/^[a-z]+:/i.test(u)) {
+  if (mdPath && !/^[a-z][\w+.-]*:/i.test(u)) {
     const dir = mdPath.replace(/[\\/][^\\/]*$/, "");
     const parts = dir.split(/[\\/]/);
     for (const seg of u.replace(/^\.\//, "").split(/[\\/]/)) {
-      if (seg === "..") parts.pop();
+      if (seg === "..") { if (parts.length > 1) parts.pop(); }
       else if (seg !== "." && seg) parts.push(seg);
     }
     return previewURL(parts.join("/"));
@@ -67,12 +71,11 @@ const mdUrl = (u, mdPath, forImage = false) => {
 function mdInline(s, mdPath) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(`<code>${c}</code>`); return `\u0000C${codes.length - 1}\u0000`; });
-  s = s.replace(/!\[([^\]]*)\]\((?:&lt;((?:(?!&lt;|&gt;)[^\r\n])+)&gt;|([^)\s]+))\)/g, (_, alt, angleUrl, bareUrl) => {
-    const u = mdUrl(angleUrl ?? bareUrl, mdPath, true);
-    return u ? `<img src="${u}" alt="${alt.replace(/"/g, "&quot;")}" loading="lazy">` : _;
-  });
-  s = s.replace(/\[([^\]]+)\]\((?:&lt;((?:(?!&lt;|&gt;)[^\r\n])+)&gt;|([^)\s]+))\)/g, (_, text, angleUrl, bareUrl) => {
-    const u = mdUrl(angleUrl ?? bareUrl, mdPath, false);
+  // Accept legacy bare destinations with spaces and a balanced pair of
+  // parentheses. Angle brackets remain unambiguous for all filenames.
+  s = s.replace(/(!?)\[([^\]\n]*)\]\((?:&lt;((?:(?!&lt;|&gt;)[^\r\n])+)&gt;|((?:[^()\r\n]|\([^()\r\n]*\))+))\)/g, (_, image, text, angleUrl, bareUrl) => {
+    const u = mdUrl(angleUrl ?? bareUrl, mdPath, !!image);
+    if (image) return u ? `<img src="${u}" alt="${text.replace(/"/g, "&quot;")}" loading="lazy">` : _;
     return u ? `<a href="${u}" target="_blank" rel="noopener">${text}</a>` : text;
   });
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");

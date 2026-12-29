@@ -10,6 +10,9 @@ const run=promisify(execFile);
 export const releaseRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const shipped=['src','assets','build','native','package.json','package-lock.json'];
 const checked=[...shipped,'scripts','test','.github','eslint.config.mjs','tsconfig.json','tsconfig.strict.json','AGENTS.md','docs/RELEASING.md'];
+// The offline metadata check imports only built-ins and the bundled snapshot.
+const metadataFiles=['package.json','package-lock.json','src/renderer/js/release-history-data.mjs',
+  'scripts/check-release-metadata.mjs','scripts/release-preflight.mjs','scripts/release-inputs.mjs'];
 const dependencyCacheAge=24*60*60*1000;
 const metadata=stat=>[stat.dev,stat.ino,stat.mode,stat.size,stat.mtimeNs,stat.ctimeNs,stat.birthtimeNs].map(String).join(':');
 
@@ -83,10 +86,14 @@ export async function installedDependencyFingerprint({root=releaseRoot,
 }
 
 export async function releaseInputFingerprint({root=releaseRoot,kind='checks'}={}) {
-  if(!['checks','shipped'].includes(kind))throw Error('Unknown release fingerprint kind');
-  const {stdout}=await run('git',['ls-files','--cached','--others','--exclude-standard','-z','--',...(kind==='shipped'?shipped:checked)],{cwd:root,windowsHide:true,maxBuffer:4*1024*1024});
+  if(!['checks','shipped','metadata'].includes(kind))throw Error('Unknown release fingerprint kind');
   const hash=createHash('sha256');
   hash.update(JSON.stringify({schema:2,kind,platform:process.platform,arch:process.arch,node:process.version,os:os.release()}));
+  if(kind==='metadata'){
+    for(const name of metadataFiles)hash.update(name+'\0'+await fileSha256(path.join(root,name)));
+    return hash.digest('hex');
+  }
+  const {stdout}=await run('git',['ls-files','--cached','--others','--exclude-standard','-z','--',...(kind==='shipped'?shipped:checked)],{cwd:root,windowsHide:true,maxBuffer:4*1024*1024});
   const files=[...new Set(stdout.split('\0').filter(Boolean))].sort();
   for(const name of files){
     const file=path.join(root,name);
@@ -99,9 +106,4 @@ export async function releaseInputFingerprint({root=releaseRoot,kind='checks'}={
     hash.update(await fileSha256(process.env.HALO_DOCUMENT_FONT));
   }
   return hash.digest('hex');
-}
-export function reusablePreflight(report,fingerprint,now=Date.now()) {
-  const ended=Date.parse(report?.finishedAt);
-  return report?.passed===true && report.inputFingerprint===fingerprint && report.endInputFingerprint===fingerprint
-    && Number.isFinite(ended) && now>=ended && now-ended<24*60*60*1000;
 }

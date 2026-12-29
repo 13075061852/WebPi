@@ -256,7 +256,7 @@ try {
     assert.ok(desktop?.parameters.properties.action.enum.includes('open'));
     const message = toolResults.find(m => m.tool_call_id === 'tool-2');
     const windows = JSON.parse(typeof message?.content === 'string' ? message.content : message?.content[0]?.text);
-    assert.ok(Array.isArray(windows), 'WinApp CLI must enumerate windows with an isolated Windows user directory');
+    assert.ok(Array.isArray(windows), 'The desktop engine must enumerate windows with an isolated Windows user directory');
     if (fixture) {
       const properties = desktop.parameters.properties;
       assert.equal(properties.activity?.type, 'string');
@@ -334,7 +334,7 @@ try {
       await until(() => !fixture.border(hwnd, child.pid), 'desktop border removed by real agent_settled');
       console.log('PASS Pi desktop inspect, real drag with receipt and automatic border cleanup without revoke');
     }
-    console.log(`PASS ${mode} desktop control using the included WinApp CLI`);
+    console.log(`PASS ${mode} desktop control with bundled native engine`);
   }
   await sleep(300);
   assert.ok(await evaluate('document.querySelector("#messages").textContent.includes("BUNDLED_PI_READY")'), 'Streamed response should render');

@@ -5,28 +5,18 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFile,spawn} from 'node:child_process';
-import {promisify} from 'node:util';
+import {parseArgs,promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {createGitHubCli} from './github-cli.mjs';
-import {releaseRoot,releaseInputFingerprint,fileSha256,reusablePreflight} from './release-inputs.mjs';
-import {verifyReleaseArtifacts} from './verify-release-artifacts.mjs';
-import {verifyPackagedRelease} from './verify-packaged-release.mjs';
-import {bundledReleases} from '../src/renderer/js/release-history-data.mjs';
+import {releaseRoot,releaseInputFingerprint,fileSha256} from './release-inputs.mjs';
+import {assertReleaseHistoryCoverage,releaseVersion} from './check-release-metadata.mjs';
+import {preflightChecks,reusablePreflight} from './release-preflight.mjs';
+import {nativeEnginePaths,verifyReleaseArtifacts} from './verify-release-artifacts.mjs';
+import {packagedChecks,packagedOptions,verifyPackagedRelease} from './verify-packaged-release.mjs';
 
 const run=promisify(execFile);
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}};
 const writeJson=(file,value)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,JSON.stringify(value,null,2)+'\n');};
-
-export function assertReleaseHistoryCoverage(releases, snapshot = bundledReleases) {
-  const known = new Map(snapshot.map(item => [item.version, item]));
-  for (const release of releases) {
-    const version = /^v?(\d+\.\d+\.\d+)$/.exec(release.tag_name || '')?.[1];
-    if (!version || release.draft || release.prerelease) continue;
-    const notes = known.get(version);
-    assert.ok(notes && Number.isFinite(Date.parse(notes.date)) && typeof notes.body === 'string' && notes.body.trim(),
-      `Published release ${version} is missing from the bundled history; sync its public notes before packaging`);
-  }
-}
 
 export async function waitForExactCI({query,sha,wait=ms=>new Promise(r=>setTimeout(r,ms)),signal,timeout=20*60*1000,onState=()=>{}}){
   const started=Date.now();let last='';
@@ -43,6 +33,13 @@ export async function waitForExactCI({query,sha,wait=ms=>new Promise(r=>setTimeo
     await wait(5000);
   }
   throw Error('Timed out waiting for CI for the exact release commit');
+}
+
+export function candidateFiles(root,version){
+  const installer=path.join(root,'dist',`Pi-Halo-Setup-${version}.exe`);
+  const unpacked=path.join(root,'dist','win-unpacked');
+  return [installer,installer+'.blockmap',path.join(root,'dist','latest.yml'),path.join(unpacked,'resources','app.asar'),
+    ...Object.values(nativeEnginePaths).map(file=>path.join(unpacked,file))];
 }
 
 export async function reusableCandidate(state,fingerprint,files){
@@ -74,10 +71,10 @@ async function runNode(args,root){
   });
 }
 
-export async function prepareLocalRelease({root=releaseRoot}={}){
+export async function prepareLocalRelease({root=releaseRoot,options={}}={}){
   assert.equal(process.platform,'win32','Run the Windows release preparation on Windows');
   const reportFile=path.join(root,'test/results/release-local.json');
-  const report={schema:1,passed:false,startedAt:new Date().toISOString(),stages:[]};
+  const report={schema:1,passed:false,startedAt:new Date().toISOString(),stages:[],packagedChecks:packagedChecks(options)};
   writeJson(reportFile,report); // An old successful report must never survive a failed retry.
   const stage=async(name,action)=>{
     const started=Date.now();console.log(`RELEASE ${name}`);
@@ -89,30 +86,37 @@ export async function prepareLocalRelease({root=releaseRoot}={}){
     assert.equal(await git(['status','--porcelain']), '','Commit the release inputs before starting preparation');
     assert.equal(await git(['branch','--show-current']),'main','Prepare the committed main branch');
     const sha=await git(['rev-parse','HEAD']);
-    const pkg=readJson(path.join(root,'package.json')),lock=readJson(path.join(root,'package-lock.json'));
-    assert.equal(pkg.version,lock.version);assert.equal(pkg.version,lock.packages[''].version);
+    const version=releaseVersion(readJson(path.join(root,'package.json')),readJson(path.join(root,'package-lock.json')));
     const repository='13075061852/WebPi';
     const gh=await stage('github-access',()=>createGitHubCli({root}));
     const remote=JSON.parse(await gh.call(['api',`repos/${repository}/commits/main`]));
     assert.equal(remote.sha,sha,'Push the release commit to main before starting preparation');
     const pages=JSON.parse(await gh.call(['api','--paginate','--slurp',`repos/${repository}/releases?per_page=100`]));
-    assert.ok(!pages.flat().some(item=>item.tag_name==='v'+pkg.version && !item.draft),'This version is already public; use a new version for changed inputs');
+    assert.ok(!pages.flat().some(item=>item.tag_name==='v'+version && !item.draft),'This version is already public; use a new version for changed inputs');
     await stage('release-history', async () => assertReleaseHistoryCoverage(pages.flat()));
     const inputFingerprint=await releaseInputFingerprint({root});
     const shippedFingerprint=await releaseInputFingerprint({root,kind:'shipped'});
-    Object.assign(report,{commit:sha,version:pkg.version,inputFingerprint,shippedFingerprint});
+    Object.assign(report,{commit:sha,version,inputFingerprint,shippedFingerprint});
     const result=await prepareConcurrently({
       ci:signal=>stage('ci',()=>waitForExactCI({sha,signal,query:async()=>JSON.parse(await gh.call(['run','list','--repo',repository,'--workflow','ci.yml','--commit',sha,'--limit','5','--json','databaseId,headSha,status,conclusion,url'])),onState:state=>console.log('CI '+state)})),
       local:async assertCiNotFailed=>{
         await stage('preflight',async()=>{
-          const previous=readJson(path.join(root,'test/results/release-preflight.json'));
-          if(reusablePreflight(previous,inputFingerprint)){console.log('REUSE unchanged successful preflight (<24h)');report.preflightReused=true;return;}
-          await runNode(['scripts/release-preflight.mjs'],root);
-          assert.ok(reusablePreflight(readJson(path.join(root,'test/results/release-preflight.json')),inputFingerprint),'Preflight report does not match current inputs');
+          const file=path.join(root,'test/results/release-preflight.json');
+          const metadataFingerprint=await releaseInputFingerprint({root,kind:'metadata'});
+          const matches=previous=>reusablePreflight(previous,previous?.mode==='full'?inputFingerprint:metadataFingerprint,{full:options.full});
+          let previous=readJson(file);
+          if(matches(previous)){
+            console.log('REUSE unchanged successful preflight (<24h)');
+            report.preflightReused=true;
+          }else{
+            await runNode(['scripts/release-preflight.mjs',...(options.full?['--full']:[])],root);
+            previous=readJson(file);
+            assert.ok(matches(previous),'Preflight report does not match current inputs');
+          }
+          report.preflightMode=previous.mode;
         });
         assertCiNotFailed();
-        const files=[`dist/Pi-Halo-Setup-${pkg.version}.exe`,`dist/Pi-Halo-Setup-${pkg.version}.exe.blockmap`,'dist/latest.yml',
-          'dist/win-unpacked/resources/app.asar','dist/win-unpacked/resources/desktop-tools/halo-desktop.exe'].map(file=>path.join(root,file));
+        const files=candidateFiles(root,version);
         const candidateFile=path.join(root,'test/results/release-candidate.json');
         await stage('build',async()=>{
           if(await reusableCandidate(readJson(candidateFile),shippedFingerprint,files)){console.log('REUSE verified candidate hashes for unchanged shipped inputs');report.buildReused=true;return;}
@@ -121,12 +125,13 @@ export async function prepareLocalRelease({root=releaseRoot}={}){
           await runNode(['node_modules/electron-builder/out/cli/cli.js','--win','--publish','never'],root);
           assert.equal(await releaseInputFingerprint({root,kind:'shipped'}),shippedFingerprint,'Shipped inputs changed during build');
           const hashes=await Promise.all(files.map(async file=>({file,sha256:await fileSha256(file)})));
-          writeJson(candidateFile,{passed:true,createdAt:new Date().toISOString(),version:pkg.version,shippedFingerprint,files:hashes});
+          writeJson(candidateFile,{passed:true,createdAt:new Date().toISOString(),version,shippedFingerprint,files:hashes});
         });
         assertCiNotFailed();
         const stageDirectory=path.join(os.tmpdir(),'halo-release-'+randomUUID());
         const artifacts=await stage('artifact-verification',()=>verifyReleaseArtifacts({directory:path.join(root,'dist'),stageDirectory}));
-        await stage('packaged-checks',()=>verifyPackagedRelease({root,stagedExe:artifacts.stagedExe}));
+        assertCiNotFailed();
+        await stage('packaged-checks',()=>verifyPackagedRelease({root,stagedExe:artifacts.stagedExe,options}));
         return artifacts;
       }
     });
@@ -134,7 +139,7 @@ export async function prepareLocalRelease({root=releaseRoot}={}){
     assert.equal(await git(['rev-parse','HEAD']),sha,'The release commit changed during preparation');
     assert.equal(await git(['status','--porcelain']),'','Working tree changed during preparation');
     report.passed=true;report.ci=result.ci;report.artifacts=result.local;
-    console.log(`READY ${pkg.version}: exact-commit CI, local checks and packaged checks passed. Candidate retained in dist.`);
+    console.log(`READY ${version}: exact-commit CI, ${report.preflightMode} preflight and ${report.packagedChecks.length} packaged checks passed. Candidate retained in dist.`);
     console.log('Next: create/push the new tag, then invoke scripts/upload-release.ps1 through scripts/Invoke-GitHub.ps1. This command does not publish.');
     return report;
   }catch(error){report.error=error.errors?.map(item=>item.message).join('; ')||error.message;throw error;}
@@ -142,6 +147,12 @@ export async function prepareLocalRelease({root=releaseRoot}={}){
 }
 
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  if(process.argv.includes('--plan'))console.log('Committed/pushed main + GitHub access -> [exact-commit CI || preflight (fingerprint reuse) -> local build (candidate reuse) -> artifact verification -> 6 serial packaged checks] -> READY; no tag/upload/publication');
-  else prepareLocalRelease().catch(error=>{console.error(error.errors?.map(item=>item.message).join('\n')||error.message);process.exitCode=1;});
+  const {values:options}=parseArgs({options:{...packagedOptions,plan:{type:'boolean'}}});
+  if(options.plan){
+    const list=checks=>checks.map(args=>args.join(' ')).join(', ');
+    console.log('Pushed main -> [exact-commit CI || preflight -> build -> artifact verification -> packaged checks] -> READY');
+    console.log('Preflight (reuse if unchanged): '+list(preflightChecks('win32',options.full)));
+    console.log('Packaged: '+list(packagedChecks(options)));
+    console.log('Plan only. No network, build, tag, upload or publication.');
+  }else prepareLocalRelease({options}).catch(error=>{console.error(error.errors?.map(item=>item.message).join('\n')||error.message);process.exitCode=1;});
 }

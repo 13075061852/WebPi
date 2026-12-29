@@ -25,8 +25,7 @@ const pid = new Uint32Array(1);
 const session = 'excel-keyboard-integration';
 const commits = [], captures = [];
 const desktop = createDesktopControl({
-  getSessionId: () => session, engine, createWindow: () => native,
-  run: async () => assert.fail('Unexpected WinApp fallback'),
+  getSessionId: () => session, engine, frames: null, createWindow: () => native,
   createKeyboard: () => options => keyboard({ ...options, onCommit: () => {
     commits.push(options.args.action === 'key' ? options.args.key : 'type');
     options.onCommit?.();

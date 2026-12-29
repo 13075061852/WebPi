@@ -244,9 +244,9 @@
 
 预览依赖存放在 `src/renderer/vendor/office`，使用 `node scripts/build-office-viewer.mjs` 重建；附带依赖许可证。运行 `node test/e2e/e2e-office-preview.mjs` 会生成四种样例并在 Electron 中验证。
 
-## 图像、视频与数字人
+## 图像与视频
 
-在设置中配置相应模型后，通过对话提出生成任务。各平台的模型、参数、任务恢复及连接测试说明见 [视频模型](video-providers.md)；声音样本与数字人流程见 [数字人方案](DIGITAL-HUMAN.md)。平台订阅与 API 额度可能不同，以对应账户实际权限为准。
+在设置中配置相应模型后，通过对话提出生成任务。各平台的模型、参数、任务恢复及连接测试说明见 [视频模型](video-providers.md)。平台订阅与 API 额度可能不同，以对应账户实际权限为准。
 
 ## 网络与环境
 

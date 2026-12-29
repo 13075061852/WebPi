@@ -61,6 +61,17 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund
       - name: Build and test the Windows observation engine
         run: npm run test:desktop-engine
+      - name: Test the workspace engine from the same Rust build
+        run: node test/verify-workspace-engine.mjs --native
+      - name: Verify native session summaries and billing records
+        run: node test/verify-session-engine.mjs --native
+      - name: Check Windows system, frame and UI Automation protocols
+        run: |
+          node test/verify-system-reader.mjs --native
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node test/verify-desktop-frames.mjs --native
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node test/verify-desktop-uia.mjs --native
       - name: Windows source and platform-specific offline checks
         shell: powershell
         run: |

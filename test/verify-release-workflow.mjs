@@ -13,13 +13,36 @@ assert.notEqual(dependencyKey(lock,{}),dependencyKey(lock,{scripts:{postinstall:
 const release=parse(fs.readFileSync('.github/workflows/release.yml','utf8'));
 assert.equal(release.on.push,undefined,'Tag pushes must not rebuild locally packaged releases in the cloud');
 assert.ok(release.on.workflow_dispatch,'Keep cloud packaging as explicit manual fallback');
-assert.equal(JSON.parse(fs.readFileSync('package.json','utf8')).scripts['dist:local'],'electron-builder --win --publish never');
+const manifest=JSON.parse(fs.readFileSync('package.json','utf8'));
+assert.equal(manifest.scripts['dist:local'],'electron-builder --win --publish never');
 assert.equal(release.jobs.verify.needs,'build');
 assert.equal(release.jobs.upload.needs,'verify');
 assert.ok(!JSON.stringify(release.jobs.verify).includes('npm run dist'));
 const candidate=release.jobs.build.steps.find(s=>s.with?.name==='windows-candidate-installer'&&s.uses==='actions/upload-artifact@v4');
 assert.equal(candidate.with['compression-level'],0);
-assert.ok(candidate.with.path.includes('dist/win-unpacked/resources/desktop-tools/halo-desktop.exe'));
+const resources=manifest.build.extraResources;
+assert.deepEqual(resources.map(resource=>resource.to).sort(), ['desktop-tools/halo-desktop.exe', 'desktop-tools/halo-workspace.exe']);
+assert.doesNotMatch(JSON.stringify(manifest), /winappcli|winapp[.-]/i);
+assert.doesNotMatch(fs.readFileSync('package-lock.json','utf8'), /@microsoft\/winappcli/i);
+for(const file of ['build/prepare-package.cjs','src/main/main.mjs','src/main/desktop/desktop-control.mjs']){
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/winappcli|winapp[.-]|runWinApp|WINAPP_CLI_/i);
+}
+for(const name of ['halo-desktop.exe','halo-workspace.exe']){
+  assert.ok(resources.some(entry=>entry.from==='build/generated/'+name && entry.to==='desktop-tools/'+name),
+    'Installer must package '+name);
+  assert.ok(candidate.with.path.split(/\r?\n/).includes('dist/win-unpacked/resources/desktop-tools/'+name),
+    'Cloud retries require the tested copy of '+name);
+}
+const windows=parse(fs.readFileSync('.github/workflows/ci.yml','utf8')).jobs['windows-smoke'].steps;
+const desktop=windows.findIndex(step=>step.run==='npm run test:desktop-engine');
+assert.ok(desktop>=0 && windows.findIndex(step=>step.run==='node test/verify-workspace-engine.mjs --native')>desktop,
+  'Windows CI must exercise both engines from the Rust build');
+assert.ok(windows.findIndex(step=>step.run==='node test/verify-session-engine.mjs --native')>desktop,
+  'Windows CI must exercise the session reader from the same build');
+for (const name of ['system-reader', 'desktop-frames', 'desktop-uia']) {
+  assert.ok(windows.findIndex(step=>step.run?.includes('node test/verify-'+name+'.mjs --native'))>desktop,
+    'Windows CI must exercise '+name+' from the same build');
+}
 assert.ok(candidate.with.path.includes('dist/win-unpacked/resources/app.asar'));
 assert.match(release.jobs.build.steps.find(step=>step.name==='Validate release version').run,/git diff .*\bnative\b/);
 assert.ok(release.jobs.verify.steps.some(s=>s.with?.name==='windows-candidate-installer'&&s.with.path==='dist'));

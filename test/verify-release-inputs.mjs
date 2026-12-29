@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {installedDependencyFingerprint,releaseInputFingerprint,reusablePreflight} from '../scripts/release-inputs.mjs';
+import {installedDependencyFingerprint,releaseInputFingerprint} from '../scripts/release-inputs.mjs';
+import {reusablePreflight} from '../scripts/release-preflight.mjs';
 
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'halo-release-inputs-'));
 const root=path.join(temporary,'repository');
@@ -18,9 +19,18 @@ try{
   write('test/check.mjs','fixture one\n');
   write('package.json','{"version":"1.0.0"}\n');
   write('package-lock.json','{"version":"1.0.0"}\n');
+  for(const file of ['scripts/check-release-metadata.mjs','scripts/release-preflight.mjs','scripts/release-inputs.mjs','src/renderer/js/release-history-data.mjs'])write(file,'fixture');
+  const metadata=()=>releaseInputFingerprint({root,kind:'metadata'});
+  const initialMetadata=await metadata();
+  write('src/renderer/js/release-history-data.mjs','updated notes');
+  const updatedMetadata=await metadata();
+  assert.notEqual(updatedMetadata,initialMetadata);
+  assert.equal(fs.existsSync(path.join(root,'tmp/release-dependency-fingerprints.json')),false);mark();
   write('node_modules/.package-lock.json','{"packages":{"fixture":{"version":"1.0.0"}}}\n');
   write('node_modules/fixture/package.json','{"version":"1.0.0"}\n');
   const native=write('node_modules/fixture/addon.node','native-1');
+  assert.equal(await metadata(),updatedMetadata,'Offline metadata checks do not use installed dependencies');
+  assert.equal(fs.existsSync(path.join(root,'tmp/release-dependency-fingerprints.json')),false);mark();
   const dependencyOptions={root};
   const first=await installedDependencyFingerprint(dependencyOptions);
   assert.equal(first.files,3);assert.equal(first.hashedFiles,3);assert.equal(first.cachedFiles,0);mark();
@@ -81,18 +91,26 @@ try{
   write('native/desktop/src/main.rs','fn main() {}');
   const rustChanged=await releaseInputFingerprint({root,kind:'shipped'});
   assert.notEqual(rustChanged,sourceChanged);mark();
+  let previous=rustChanged;
+  for(const file of ['native/workspace/src/main.rs','native/Cargo.toml','native/Cargo.lock']){
+    write(file,'workspace input');
+    const current=await releaseInputFingerprint({root,kind:'shipped'});
+    assert.notEqual(current,previous,'Do not reuse an installer after changing '+file);mark();
+    previous=current;
+  }
   write('node_modules/fixture/addon.node','native-3');
-  assert.notEqual(await releaseInputFingerprint({root,kind:'shipped'}),rustChanged);mark();
+  assert.notEqual(await releaseInputFingerprint({root,kind:'shipped'}),previous);mark();
 
   const now=Date.now();
-  const success={passed:true,inputFingerprint:'fixture',endInputFingerprint:'fixture',finishedAt:new Date(now-1000).toISOString()};
-  assert.equal(reusablePreflight(success,'fixture',now),true);
-  assert.equal(reusablePreflight({...success,endInputFingerprint:'changed'},'fixture',now),false);
-  assert.equal(reusablePreflight({...success,endInputFingerprint:undefined},'fixture',now),false);
-  assert.equal(reusablePreflight({...success,passed:false},'fixture',now),false);
-  assert.equal(reusablePreflight(success,'other',now),false);
-  assert.equal(reusablePreflight({...success,finishedAt:new Date(now-24*60*60*1000).toISOString()},'fixture',now),false);
-  assert.equal(reusablePreflight({...success,finishedAt:new Date(now+1000).toISOString()},'fixture',now),false);mark();
+  const success={passed:true,mode:'metadata',platform:process.platform,results:[{args:['scripts/check-release-metadata.mjs'],code:0}],
+    inputFingerprint:'fixture',endInputFingerprint:'fixture',finishedAt:new Date(now-1000).toISOString()};
+  assert.equal(reusablePreflight(success,'fixture',{now}),true);
+  assert.equal(reusablePreflight({...success,endInputFingerprint:'changed'},'fixture',{now}),false);
+  assert.equal(reusablePreflight({...success,endInputFingerprint:undefined},'fixture',{now}),false);
+  assert.equal(reusablePreflight({...success,passed:false},'fixture',{now}),false);
+  assert.equal(reusablePreflight(success,'other',{now}),false);
+  assert.equal(reusablePreflight({...success,finishedAt:new Date(now-24*60*60*1000).toISOString()},'fixture',{now}),false);
+  assert.equal(reusablePreflight({...success,finishedAt:new Date(now+1000).toISOString()},'fixture',{now}),false);mark();
   console.log(`PASS ${checks} release input checks: actual dependency bytes, stat cache, links, source/test separation and preflight freshness`);
 }finally{
   const resolved=path.resolve(temporary);

@@ -3,10 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-const executable = path.basename(root).endsWith('.asar')
+export const desktopExecutable = path.basename(root).endsWith('.asar')
   ? path.join(process.resourcesPath, 'desktop-tools', 'halo-desktop.exe')
   : path.join(root, 'build', 'generated', 'halo-desktop.exe');
 const targetChanged = Symbol('target changed');
+const blocked = Symbol('observation blocked');
+const paintDialog = Symbol('Paint color dialog');
+
+export class PaintDialogError extends Error {
+  constructor() {
+    super('画图弹窗已暂停控件读取，请核对前台截图。若正在编辑颜色，点击色值框后用 ctrl+a 和键盘输入，勿重复打开弹窗');
+  }
+}
 
 function windowRow(row) {
   return row && Number.isSafeInteger(row.hwnd) && row.hwnd > 0 &&
@@ -21,9 +29,23 @@ function taskbarRect(rect) {
     rect.width > 0 && rect.height > 0;
 }
 
+function basicControls(elements, depth) {
+  let remaining = 4096;
+  const valid = (nodes, level) => Array.isArray(nodes) && (level > 0 || nodes.length === 0) &&
+    nodes.every(node => --remaining >= 0 && node && typeof node.name === 'string' &&
+      typeof node.type === 'string' && typeof node.isEnabled === 'boolean' &&
+      ['x', 'y', 'width', 'height'].every(key => Number.isSafeInteger(node[key])) &&
+      Object.keys(node).length === 8 && valid(node.children, level - 1));
+  return valid(elements, depth);
+}
+
+function validDepth(depth) {
+  return Number.isInteger(depth) && depth >= 1 && depth <= 30;
+}
+
 // One private pipe per active controller. No socket, shell or caller-supplied
-// executable. Only observations may fall back to the CLI, never inputs.
-export function createDesktopEngine({ launch = spawn, file = executable, idleMs = 30000,
+// executable. Only read-only operations are accepted on this pipe.
+export function createDesktopEngine({ launch = spawn, file = desktopExecutable, idleMs = 30000,
   timeoutMs = 850, retryMs = 15000, now = () => performance.now() } = {}) {
   let child, pending, idle;
   let sequence = 0, retryAfter = 0, retryUiaAfter = 0;
@@ -62,10 +84,12 @@ export function createDesktopEngine({ launch = spawn, file = executable, idleMs 
         const reply = JSON.parse(data);
         data = '';
         if (reply.id !== pending.id) return fail();
-        if (reply.ok === false && (pending.op === 'hasText' || pending.op === 'focusedText')) {
+        if (reply.ok === false && !['list', 'state', 'taskbars'].includes(pending.op)) {
           // A foreground or identity change invalidates the sequence. A
           // broken accessibility provider need not slow down enumeration.
           if (reply.error === 'target_changed') return pending.finish(targetChanged);
+          if (reply.error === 'observation_blocked') return pending.finish(blocked);
+          if (reply.error === 'paint_dialog') return pending.finish(paintDialog);
           // An unreadable editor is not evidence of a mismatch, and must
           // not disable waitFor probes in the rest of the same batch.
           if (reply.error === 'focus_unavailable' && pending.op === 'focusedText') return pending.finish(undefined);
@@ -82,7 +106,7 @@ export function createDesktopEngine({ launch = spawn, file = executable, idleMs 
 
   async function request(fields, signal, accept) {
     signal.throwIfAborted();
-    if (now() < retryAfter || (fields.op !== 'list' && now() < retryUiaAfter) || pending) return;
+    if (now() < retryAfter || (!['list', 'state'].includes(fields.op) && now() < retryUiaAfter) || pending) return;
     const id = ++sequence;
     const line = JSON.stringify({ id, ...fields }) + '\n';
     if (Buffer.byteLength(line) > 8192) return;
@@ -105,11 +129,27 @@ export function createDesktopEngine({ launch = spawn, file = executable, idleMs 
     });
     signal.throwIfAborted();
     if (data === targetChanged) throw Error('目标窗口在等待期间发生变化，请重新观察');
+    if (data === blocked) throw Error('窗口不可见或受保护，已停止观察');
+    if (data === paintDialog) throw new PaintDialogError();
     return data;
   }
   return {
     list: signal => request({ op: 'list' }, signal, rows => Array.isArray(rows) &&
       rows.length > 0 && rows.every(windowRow)),
+    state: ({ hwnd, processId, className }, signal) =>
+      request({ op: 'state', hwnd, processId, className }, signal, row =>
+        row === null || (windowRow(row) && row.hwnd === hwnd && row.processId === processId && row.className === className)),
+    async inspect({ hwnd, processId, className }, depth, signal) {
+      signal.throwIfAborted();
+      if (!validDepth(depth)) return;
+      return request({ op: 'inspect', hwnd, processId, className, depth }, signal, nodes => basicControls(nodes, depth));
+    },
+    async verifyText({ hwnd, processId, className }, text, depth, signal) {
+      signal.throwIfAborted();
+      if (!validDepth(depth) || typeof text !== 'string' || !text.trim() ||
+          text.length > 200 || text.includes('\0') || /\p{Cs}/u.test(text)) return;
+      return request({ op: 'verifyText', hwnd, processId, className, text, depth }, signal, value => typeof value === 'boolean');
+    },
     taskbars: signal => request({ op: 'taskbars' }, signal, rows => Array.isArray(rows) &&
       rows.length <= 64 && rows.every(bar => taskbarRect(bar) && Array.isArray(bar.occupied) &&
         bar.occupied.length <= 4096 && bar.occupied.every(taskbarRect))),

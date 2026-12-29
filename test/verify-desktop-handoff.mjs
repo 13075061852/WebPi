@@ -95,7 +95,7 @@ const rect = { x: 0, y: 0, width: 200, height: 120 };
   const stop = new AbortController();
   let escaped = false;
   const desktop = createDesktopControl({ platform: 'win32', getSessionId: () => 'one',
-    onEscape: () => stop.abort(), run: async () => [win],
+    onEscape: () => stop.abort(), engine: { list: async () => [win], dispose() {} },
     createWindow: () => ({
       userInput: () => ({ stamp: 1, escape: escaped, point: { x: 10, y: 10 } }),
       read: () => ({ isForeground: true, rect }), hide() {},

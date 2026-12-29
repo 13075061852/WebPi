@@ -271,7 +271,6 @@
 .composer-bar .stat-sep { color: var(--txt-faint); opacity: 0.45; user-select: none; line-height: 1; }
 #ctxQuota:hover .stat-k { color: var(--txt-dim); }
 @container model-controls (max-width: 500px) {
-  #btnDigitalHuman span,
   #ctxQuota[data-windows="many"] #ctxQuotaText > :not(.primary),
   #ctxQuotaText .stat-reset, #ctxQuotaText .stat-sep:has(+ .stat-reset) { display: none; }
 }

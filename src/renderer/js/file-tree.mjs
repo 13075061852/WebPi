@@ -36,7 +36,7 @@ export function isDeletedPath(candidate, deleted) {
 export function createFileTree({
   $, $$, S, esc, fileIconFor, previewEmpty, fileEditor, toast,
   setPreview, addFileAttachment, closeMentions, openFileExternally,
-  getPreviewProjectRevision, getPreviewVisibilityRequest, api = window.halo,
+  getPreviewProjectRevision, getPreviewVisibilityRequest, onTreeLoaded, api = window.halo,
 }) {
   let request = 0;
   const indent = depth => "min(" + (8 + depth * 14) + "px, 22%)";
@@ -60,6 +60,7 @@ export function createFileTree({
     if (data.error) {
       S.treeData = null;
       renderTree();
+      onTreeLoaded();
       toast(data.error, "err");
       return;
     }
@@ -86,6 +87,7 @@ export function createFileTree({
     }
 
     renderTree();
+    onTreeLoaded();
   }
 
   function scheduleTreeRefresh() {

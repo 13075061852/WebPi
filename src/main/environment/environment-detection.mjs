@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { readWindowsSystem } from '../windows-system-reader.mjs';
 
 const WINGET_HELP = 'https://learn.microsoft.com/windows/package-manager/winget/';
 const PYTHON_PROBE = 'import json,sys; print(json.dumps({"version":sys.version.split()[0],"path":sys.executable}))';
@@ -66,8 +67,11 @@ function executableExists(file) {
 function dependencies(options) {
   return {
     platform: options.platform || process.platform,
+    arch: options.arch || process.arch,
     env: options.env || process.env,
     run: options.run || runCommand,
+    // Injected command and file systems must not discover host settings.
+    readSystem: options.readSystem ?? (options.run || options.exists || options.directories ? undefined : readWindowsSystem),
     exists: options.exists || executableExists,
     directories: options.directories || ((directory) => fs.readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)),
     excludedDirectories: options.excludedDirectories || [],
@@ -84,6 +88,13 @@ function pathKey(value, platform) {
 }
 
 async function persistedWindowsPath(deps) {
+  const value = await deps.readSystem?.('path', {platform:deps.platform, arch:deps.arch});
+  if (value) {
+    // Mirror .NET: expand REG_EXPAND_SZ before splitting entries. An expansion
+    // can itself contain several search paths. REG_SZ is retained verbatim.
+    return ['machine', 'user'].filter(key => typeof value[key] === 'string').map(key =>
+      value[key + 'Expand'] ? expandWindowsPath(value[key], deps.env) : value[key]);
+  }
   const systemRoot = envValue(deps.env, 'SystemRoot') || 'C:\\Windows';
   const powershell = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   if (!deps.exists(powershell)) return [];

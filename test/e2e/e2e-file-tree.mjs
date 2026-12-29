@@ -1,5 +1,6 @@
 // Real Pi sessions with an offline Electron profile. No provider calls or saved identities.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -35,6 +36,18 @@ fs.writeFileSync(path.join(profile, 'halo-settings.json'), JSON.stringify({
 }));
 const app = await launchElectronApp({ fixture, profile, env });
 const ui = app.evaluate;
+const native = process.argv.includes('--native');
+function helperPid() {
+  assert.ok(Number.isSafeInteger(app.pid));
+  return Number(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${app.pid} AND Name='halo-workspace.exe'").ProcessId`],
+  { windowsHide: true, timeout: 10000, encoding: 'utf8' }).trim());
+}
+async function search(query) {
+  const result = await ui(`window.halo.readTree({query:${JSON.stringify(query)}})`);
+  assert.ok(result.ok, result.error);
+  return result.data.tree.map(entry => entry.name);
+}
 const until = (expression, label) => waitUntil(() => ui(expression), label);
 const shot = async name => {
   const snap = await app.send('Page.captureScreenshot', {format:'png'});
@@ -58,6 +71,25 @@ try {
   await ui("input.value='@deep-leaf'; input.dispatchEvent(new Event('input',{bubbles:true}))");
   await until("document.querySelector('#mentionOptions').textContent.includes('deep-leaf.txt')", 'search');
   await ui("input.value=''; input.dispatchEvent(new Event('input',{bubbles:true}))");
+  const firstPid = native && helperPid();
+  if (native) assert.ok(firstPid > 0, 'Expected the native workspace process');
+  // Warm the index, then modify an unexpanded deep directory from another process.
+  const prefix = 'watch-新', added = prefix + '增.txt', renamed = prefix + '名.txt';
+  assert.deepEqual(await search(prefix), []);
+  const changes = [];
+  for (const [action, expectedNames] of [
+    [() => fs.writeFileSync(path.join(deep, added), ''), [added]],
+    [() => fs.renameSync(path.join(deep, added), path.join(deep, renamed)), [renamed]],
+    [() => fs.unlinkSync(path.join(deep, renamed)), []],
+  ]) {
+    const start = performance.now();
+    action();
+    await waitUntil(async () => JSON.stringify(await search(prefix)) === JSON.stringify(expectedNames),
+      'Stale search after filesystem event');
+    changes.push(Math.round(performance.now() - start));
+  }
+  console.log('External create/rename/delete to updated search results (ms)', changes);
+  if (native) assert.equal(helperPid(), firstPid, 'The same engine should survive index invalidation');
   await app.send('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});
   await shot('root');
   fs.rmdirSync(path.join(a,'空目录'));
@@ -133,6 +165,12 @@ try {
   assert.ok(await ui(`!!${row('external.txt')} && !${row('other.md')} && !!document.querySelector('#attachRow .attach-chip')`));
   await ui(`${other}.querySelector('.project-new').click()`);
   await until('!!'+row('other.md'),'switch');
+  assert.deepEqual(await search('deep-leaf'), []);
+  assert.deepEqual(await search('other.md'), ['other.md']);
+  if (native) {
+    const nextPid = helperPid();
+    assert.ok(nextPid > 0 && nextPid !== firstPid, 'The previous project helper should be closed');
+  }
   await until(`${other}.querySelector('.project-toggle').getAttribute('aria-expanded')==='true'`, 'New chat did not expand its project');
   assert.ok(await ui('!'+row('README.md')));
   assert.equal(await ui("document.querySelectorAll('#wsTree .fname').length"),200);
@@ -140,6 +178,7 @@ try {
   await until("document.querySelectorAll('#wsTree .fname').length===208",'root page');
   assert.deepEqual(await ui("[...document.querySelectorAll('#wsTree .fname')].map(n=>n.textContent).sort()"),fs.readdirSync(b).sort());
   await app.close();
+  if (native) assert.equal(helperPid(), 0, 'Helper survived app shutdown');
   console.log('PASS lazy tree, paging, search, preview, attachment, CRUD, watcher and project switch');
 } catch (error) {
   await shot('failure').catch(()=>{});

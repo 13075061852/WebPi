@@ -57,7 +57,7 @@ const valid = {
   nextPrompt:[{sessionId:id,seq:9}],
   getState:[], snapshotView:[true], historyPage:[id,12], historyImages:[id,12], listSessions:[], openSession:[file], newSession:[], deleteSession:[file], renameSession:[file,'Name'],
   historyIndex:[id,12], historyImage:[id,{ message:0, part:1 }],
-  projectSwitch:[project], projectAdd:[project], projectRemove:[project], projectRename:[project,'My project'], projectReorder:[[project]],
+  projectSwitch:[project], projectOpenFolder:[project], projectAdd:[project], projectRemove:[project], projectRename:[project,'My project'], projectReorder:[[project]],
   readTree:[], readFile:[file], readEditableFile:[file], saveEditableFile:[saved], createEntry:[{parent:null,name:'A',kind:'file'}],
   deleteEntry:[file], importFiles:[[{path:file}],project], copyFile:[file], copyImage:[file], openPath:[file],
   openExternal:['https://example.org/'], setModel:['fixture','test'], authLogout:['fixture'], authAccountCapture:['fixture'],
@@ -242,6 +242,10 @@ assert.throws(() => api.ptyResize({id,cols:Infinity,rows:24}), /请求参数/);
 assert.throws(() => api.prompt('next',{images:[{...image,data:42}]},id), /请求参数/);
 assert.throws(() => api.saveEditableFile({...saved,revision:''}), /请求参数/);
 assert.throws(() => api.projectReorder([project,null]), /请求参数/);
+for (const cwd of [null, ' ', 'bad\0path', { cwd: project }]) {
+  assert.throws(() => api.projectOpenFolder(cwd), /请求参数/);
+}
+assert.throws(() => checkIpcRequest('halo:project-open-folder', [{cwd:project, path:file}]), /请求参数/);
 assert.throws(() => api.authAccountRename('secret-account',null,'name'), error => !error.message.includes('secret-account'));
 const replies = {
   'halo:next-prompt':'检查一下窄窗口里的布局',
@@ -249,6 +253,7 @@ const replies = {
   'halo:live-sensevoice-install':true,
   'halo:live-preferences-save':preferences, 'halo:live-preview':bytes, 'halo:live-preview-stop':undefined,
   'halo:live-choice':true,
+  'halo:project-open-folder':true,
   'halo:read-editable-file':saved, 'halo:read-tree':{root:project,tree:[],total:0}, 'halo:get-state':state,
   'halo:snapshot-view':{state,messages:[]}, 'halo:list-sessions':[{name:'Example',file,running:false}],
   'halo:history-page':{before:0,messages:[],turnTimings:{}},

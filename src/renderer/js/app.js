@@ -19,7 +19,8 @@ import { createThinkingSlider } from './thinking-slider.mjs';
 import { loadPDFTextModule } from './pdf-text-layer.mjs';
 import { renderDelimitedTable } from './csv-preview.mjs';
 import { previewEmpty, initPreviewClock } from './preview-empty.mjs';
-import { artifactPath, replyArtifacts, decorateArtifactCard, filterArtifactPlayback } from "./artifacts.mjs";
+import { checkDeliveryFiles, deliveryLinks, deliveryProblem, rememberReadImage, updateDeliveryLinks } from './delivery-links.mjs';
+import { localFilePath, artifactPath, replyArtifacts, decorateArtifactCard, filterArtifactPlayback } from "./artifacts.mjs";
 import { initAppUpdates } from './app-updates.mjs';
 import { initProxySettings } from './proxy-settings.mjs';
 import { initThemePreviews } from './theme-previews.mjs';
@@ -35,7 +36,6 @@ import { initLiveSettings } from './live/live-settings.mjs';
 import { initLiveCall } from './live/live-call.mjs';
 import { mountVideoConfirmation } from "./video/video-confirmation.mjs";
 import { initVideoHistory } from './video/video-history.mjs';
-import { initDigitalHuman } from './digital-human.mjs';
 import { initSidebarHeight } from './sidebar-height.mjs';
 import { initResponsiveLayout } from './responsive-layout.mjs';
 import { initGitRepositories, renderGitStatusBadges } from './git-repositories.mjs';
@@ -98,7 +98,6 @@ function getVideoSettings() {
 }
 let proxySettings;
 let liveSettings;
-let digitalHuman;
 let gitRepositoriesUI;
 let projectRows = [];
 let repoProjects = [];
@@ -315,6 +314,38 @@ window.__haloOpenWebsite = async (sessionId, value) => {
   await openWebsite(value);
   return { opened: S.state?.sessionId === sessionId && previewService?.kind === 'website' && previewService.url === websiteURL(value) };
 };
+// A card can outlive the file, and a slow check can outlive the conversation.
+let deliveryRequest = 0;
+const openingDeliveries = new WeakSet();
+async function openDelivery(file, trigger) {
+  if (openingDeliveries.has(trigger)) return false;
+  openingDeliveries.add(trigger);
+  const seq = S.sessionSwitchSeq, cwd = S.state?.cwd, preview = portPreviewRequest;
+  const request = ++deliveryRequest;
+  const current = () => request === deliveryRequest && seq === S.sessionSwitchSeq &&
+    cwd === S.state?.cwd && trigger.isConnected;
+  try {
+    const checked = await checkDeliveryFiles([file], new Set([file]));
+    if (!current() || preview !== portPreviewRequest) return false;
+    const row = checked.get(file);
+    if (!row || row.status) {
+      const turn = trigger.closest('.turn.complete');
+      if (turn && !trigger.closest('.delivery-unavailable')) void showTurnArtifacts(turn);
+      toast(deliveryProblem(row?.status) + '：' + file.split('/').pop(), 'err');
+      return false;
+    }
+    await setPreview(row.file, true);
+    if (!current()) return false;
+    saveWorkspace();
+    return true;
+  } catch (err) {
+    if (current()) toast('预览失败：' + (err?.message || '文件无法打开'), 'err');
+    return false;
+  } finally {
+    openingDeliveries.delete(trigger);
+  }
+}
+
 document.addEventListener('click', event => {
   if (!(event.target instanceof Element)) return;
   const link = event.target.closest('.md a[href], .md-view a[href]');
@@ -322,25 +353,9 @@ document.addEventListener('click', event => {
   const href = link.getAttribute('href') || '';
   if (href.startsWith('halo-preview://local/')) {
     event.preventDefault();
-    let target;
-    try {
-      const decoded = href.slice(21).split('/').map(decodeURIComponent).join('/');
-      target = resolvePreviewPath(decoded, S.state?.cwd);
-    } catch { target = null; }
-    if (!target) { toast('文件路径无效', 'err'); return; }
-    void (async () => {
-      try {
-        const checked = await window.halo.artifactFiles([target]);
-        if (checked?.ok && !checked.data?.length) {
-          toast(`文件不存在，可能已被重命名、移动或删除：${target.split(/[\\/]/).pop() || target}`, 'err');
-          return;
-        }
-        await setPreview(target, true);
-        saveWorkspace();
-      } catch (err) {
-        toast(`预览失败：${err?.message || '文件无法打开'}`, 'err');
-      }
-    })();
+    const target = localFilePath(href, S.state?.cwd);
+    if (target) void openDelivery(target, link);
+    else toast('文件路径无效', 'err');
     return;
   }
   if (!websiteURL(link.href)) return;
@@ -672,8 +687,13 @@ function wirePi() {
     $("#winMax").classList.toggle("maxed", maximized);
   });
   // 项目内文件变化（含外部编辑器修改）→ 防抖刷新文件树与本地仓库状态
-  window.halo.onTreeChanged?.(() => {
-    scheduleTreeRefresh();
+  window.halo.onTreeChanged?.(change => {
+    if (change?.structural && fileMentionsOpen()) {
+      clearTimeout(S.treeTimer);
+      mentionSearch++;
+      refreshingMentions = true;
+      void loadTree(true);
+    } else scheduleTreeRefresh();
     gitRepositoriesUI?.notifyWorkspaceChanged();
   });
 }
@@ -1018,22 +1038,29 @@ async function showTurnArtifacts(turn, historyHost = S.historyHost) {
   const request = turn.__artifactRequest = (turn.__artifactRequest || 0) + 1;
   const switchSeq = S.sessionSwitchSeq;
   const cwd = S.state?.cwd || '';
-  let paths = replyArtifacts(turn.__texts?.at(-1) || '', cwd);
+  const complete = turn.classList.contains('complete');
+  const links = complete ? deliveryLinks(turn, cwd) : [];
+  const linkPaths = new Set(links.map(link => link.file));
+  const pathsToCheck = new Set([...linkPaths, ...replyArtifacts(turn.__texts?.at(-1) || '', cwd, { renderedLinks: complete })]);
   for (const file of turn.__artifactFiles || []) {
     const p = artifactPath(file, cwd);
-    if (p && !paths.some(x => normPath(x) === normPath(p))) paths.push(p);
+    if (p) pathsToCheck.add(p);
   }
-  if (!paths.length) {
+  if (!pathsToCheck.size) {
     turn.querySelector(':scope > .turn-artifacts')?.remove();
     turn.__playbackFiles = []; filterTurnArtifactPlayback(turn); return;
   }
   // Resolve delivery paths after renames; never advertise vanished intermediate files.
-  const checked=await window.halo.artifactFiles(paths.slice(0,100), {imageHashes:!!turn.__imageResults?.size,videoHashes:!!turn.__videoResults?.size,mediaMetadata:true,fileMetadata:true}).catch(()=>null);
-  if ((!turn.isConnected && !historyHost?.contains(turn)) || request !== turn.__artifactRequest || switchSeq !== S.sessionSwitchSeq ||
-      cwd !== (S.state?.cwd || '') || !checked?.ok) return;
-  const mediaSizes = new Map(checked.data.filter(item => typeof item === 'object').map(item => [normPath(item.file), item.bytes]));
-  const hashes = new Map(checked.data.filter(item => typeof item === 'object').map(item => [normPath(item.file), item.sha256]));
-  paths = [...new Map(checked.data.map(item => { const file = typeof item === 'string' ? item : item.file; return [normPath(file), file]; })).values()];
+  const current = () => switchSeq === S.sessionSwitchSeq && cwd === (S.state?.cwd || '');
+  const checked = await checkDeliveryFiles([...pathsToCheck], linkPaths, {
+    imageHashes: !!turn.__imageResults?.size, videoHashes: !!turn.__videoResults?.size, mediaMetadata: true,
+  }).catch(() => null);
+  if (!current() || !checked || request !== turn.__artifactRequest || (!turn.isConnected && !historyHost?.contains(turn))) return;
+  updateDeliveryLinks(turn, links, checked, { url: previewURL, open: openDelivery, current, refresh: () => showTurnArtifacts(turn), toast });
+  const available = [...checked.values()].filter(item => !item.status && artifactPath(item.file, cwd));
+  const mediaSizes = new Map(available.map(item => [normPath(item.file), item.bytes]));
+  const hashes = new Map(available.map(item => [normPath(item.file), item.sha256]));
+  let paths = [...new Map(available.map(item => [normPath(item.file), item.file])).values()];
   // Older saved tool results have no fingerprint. Match their still-existing
   // downloads before dropping duplicate paths so the final copy keeps its metadata.
   for (const result of turn.__videoResults?.values() || []) {
@@ -1084,9 +1111,7 @@ async function showTurnArtifacts(turn, historyHost = S.historyHost) {
     decorateArtifactCard(button, file, previewURL(file), { bytes: mediaSizes.get(key) });
     updateVideoArtifactCard(button, file, turn, cwd, hash);
     updateImageArtifactCard(button, file, turn, cwd, hashes.get(key));
-    button.onclick=async()=>{
-      try { await setPreview(file,true); saveWorkspace(); } catch(error){toast(error.message,'err');}
-    };
+    button.onclick = () => void openDelivery(file, button);
     /** @type {HTMLElement} */
     let entry = button;
     {
@@ -1122,7 +1147,7 @@ async function showTurnArtifacts(turn, historyHost = S.historyHost) {
       .map(file => hashes.get(normPath(file)))
       .filter(Boolean)
   );
-  turn.__playbackFiles = checked.data.map(item => typeof item === 'string' ? item : item.file).filter(file =>
+  turn.__playbackFiles = available.map(item => item.file).filter(file =>
     wanted.has(normPath(file)) ||
     (/\.(mp4|webm|mov|m4v|ogv|png|jpe?g|webp|gif|bmp)$/i.test(file) && deliveredMediaHashes.has(hashes.get(normPath(file)))));
   filterTurnArtifactPlayback(turn);
@@ -1593,20 +1618,25 @@ function readImageSource(rec, content, text, message = undefined, toolCallId = u
   if (rec.toolName !== 'read') return;
   const part = content.find(item => item?.type === 'image' && /^image\/(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(item.mimeType));
   const open = openImagePreview;
+  const raw = rec.args.path || rec.args.file;
+  const snapshot = load => {
+    const source = { open, load };
+    rememberReadImage(rec.card.closest('.turn'), raw, S.state?.cwd, source);
+    return source;
+  };
   if (typeof part?.data === 'string' && part.data) {
-    return { open, load: async () => `data:${part.mimeType};base64,${part.data}` };
+    return snapshot(async () => `data:${part.mimeType};base64,${part.data}`);
   }
   if (Number.isSafeInteger(part?.part) && toolCallId && message != null) {
     const sessionId = S.state?.sessionId;
     const ref = { message, part: part.part, toolCallId };
-    return { open, load: async () => {
+    return snapshot(async () => {
       const reply = await window.halo.historyImage(sessionId, ref);
       return reply?.ok && sessionId === S.state?.sessionId ? reply.data : '';
-    } };
+    });
   }
   // Pi 1.11+ names the file in its note. Never use tool output as a path
   // or hide a different file's result or an image-processing error.
-  const raw = rec.args.path || rec.args.file;
   const note = /^Read image file(?: (.+))? \[image\/(?:png|jpe?g|gif|webp|bmp|avif)\]$/i.exec(text.trim());
   if (!note || (note[1] && note[1] !== raw)) return;
   const path = resolvePreviewPath(raw, S.state?.cwd);
@@ -1950,7 +1980,7 @@ function onToolEnd(ev) {
     text,
     details: result?.details,
     isError,
-    readImage: readImageSource(rec, contents, text),
+    readImage: !isError && readImageSource(rec, contents, text),
     onOpenFile: openToolFile,
   });
   updateToolHistory(rec.card.closest('.tool-history'), rec.card);
@@ -2164,39 +2194,62 @@ function renderQueue() {
    ============================================================ */
 let mentionItems = [], mentionIndex = 0, mentionStart = 0;
 let mentionSearch = 0;
+let refreshingMentions = false, requestedMention = "";
 function closeMentions() {
   mentionSearch++;
+  refreshingMentions = false;
+  requestedMention = "";
   $("#mentionMenu").hidden = true;
   $("#input").setAttribute("aria-expanded", "false");
   $("#input").removeAttribute("aria-activedescendant");
 }
 function updateMentions() {
+  refreshingMentions = false;
+  requestedMention = "";
+  collectMentions(false);
+}
+function fileMentionsOpen() {
+  return !$("#mentionMenu").hidden && !mentionItems[0]?.command;
+}
+function collectMentions(refresh) {
   const search = ++mentionSearch;
   const input = $("#input"), before = input.value.slice(0, input.selectionStart);
   if (/^\/[^\s]*$/.test(before) && input.selectionStart === input.selectionEnd) return updateCommandSuggestions(before.slice(1));
   // A closing quote completes a file reference; following prose is not a query.
   const match = before.match(/(?:^|\s)@("[^"\n]*|[^\s@"\n]*)$/);
   if (!match || input.selectionStart !== input.selectionEnd) return closeMentions();
+  if (refresh) refreshingMentions = true;
   mentionStart = before.length - match[1].length - 1;
   const query = match[1].replace(/^"/, "").toLowerCase();
   const cwd = S.state?.cwd || "";
   const all = cwd ? [{ name: cwd.split(/[\\/]/).filter(Boolean).pop(), path: cwd, dir: true, root: true }] : [];
   const walk = (nodes) => { for (const node of nodes || []) { all.push(node); if (node.children) walk(node.children); } };
-  walk(S.treeData?.tree);
-  mentionItems = all.filter((n) => (n.name + " " + n.path).toLowerCase().includes(query)).slice(0, 40);
-  mentionIndex = 0;
-  showFileMentions(input, all[0]?.name);
-  if (S.treeData && mentionItems.length < 40) {
+  if (S.treeData && cwd && normPath(S.treeData.root) === normPath(cwd)) walk(S.treeData.tree);
+  const matches = all.filter((n) => (n.name + " " + n.path).toLowerCase().includes(query)).slice(0, 40);
+  const show = (items, preserve) => {
+    const selected = preserve && mentionItems[mentionIndex]?.path;
+    mentionItems = items;
+    mentionIndex = selected ? Math.max(0, items.findIndex(item => item.path === selected)) : 0;
+    showFileMentions(input, all[0]?.name);
+    if (refresh) {
+      refreshingMentions = false;
+      const requested = requestedMention;
+      requestedMention = "";
+      if (requested) insertMention(items.findIndex(item => item.path === requested));
+    }
+  };
+  const fetchMore = cwd && matches.length < 40;
+  if (!refresh || !fetchMore) show(matches, refresh);
+  if (fetchMore) {
     setTimeout(async () => {
       if (search !== mentionSearch || cwd !== S.state?.cwd) return;
       const result = await window.halo.readTree({ query }).catch(() => null);
-      if (search !== mentionSearch || cwd !== S.state?.cwd || !result?.data) return;
-      const seen = new Set(mentionItems.map(item => item.path));
-      const extra = result.data.tree.filter(item => !seen.has(item.path));
-      if (!extra.length) return;
-      mentionItems = mentionItems.concat(extra).slice(0, 40);
-      showFileMentions(input, all[0]?.name);
-    }, 180);
+      if (search !== mentionSearch || cwd !== S.state?.cwd) return;
+      const seen = new Set(matches.map(item => item.path));
+      const tree = normPath(result?.data?.root) === normPath(cwd) ? result?.data?.tree : [];
+      const extra = (tree || []).filter(item => !seen.has(item.path));
+      if (refresh || extra.length) show(matches.concat(extra).slice(0, 40), true);
+    }, refresh ? 0 : 180);
   }
 }
 function showFileMentions(input, projectName) {
@@ -2252,9 +2305,13 @@ function highlightMention() {
   $$(".mention-option").forEach((b, i) => { b.classList.toggle("active", i === mentionIndex); b.setAttribute("aria-selected", String(i === mentionIndex)); });
   const option = $("#mention-option-" + mentionIndex);
   if (option) { $("#input").setAttribute("aria-activedescendant", option.id); option.scrollIntoView({ block: "nearest" }); }
+  else $("#input").removeAttribute("aria-activedescendant");
 }
 function insertMention(index) {
   const item = mentionItems[index]; if (!item) return;
+  // The old options remain visible during a refresh. Confirm the exact path
+  // before accepting a key or click, even if the list has been reordered.
+  if (refreshingMentions && !item.command) { requestedMention = item.path; return; }
   const input = $("#input");
   if (item.command) {
     input.setRangeText('/' + item.name + ' ', 0, input.selectionStart, 'end');
@@ -2274,7 +2331,11 @@ function handleMentionKey(e) {
   e.preventDefault(); e.stopPropagation();
   if (e.key === "Escape") closeMentions();
   else if (e.key === "Enter" || e.key === "Tab") insertMention(mentionIndex);
-  else if (mentionItems.length) { mentionIndex = (mentionIndex + (e.key === "ArrowUp" ? -1 : 1) + mentionItems.length) % mentionItems.length; highlightMention(); }
+  else if (mentionItems.length) {
+    requestedMention = "";
+    mentionIndex = (mentionIndex + (e.key === "ArrowUp" ? -1 : 1) + mentionItems.length) % mentionItems.length;
+    highlightMention();
+  }
   return true;
 }
 
@@ -2557,7 +2618,7 @@ async function renderHistoryPage(view, switchSeq, historyHost, earlier = false) 
           text,
           details: m.details,
           isError: m.isError,
-          readImage: readImageSource(rec, m.content || [], text, m.imageMessage ?? (start + index), m.toolCallId),
+          readImage: !m.isError && readImageSource(rec, m.content || [], text, m.imageMessage ?? (start + index), m.toolCallId),
           onOpenFile: openToolFile,
         });
         if (!m.isError && AUTO_OPEN_TOOLS.has(rec.toolName) && text.trim()) setToolDetailsOpen(rec.card, true);
@@ -3243,7 +3304,6 @@ function wireUI() {
   // 侧栏展开/收起（彻底收起；状态记忆）
   try { if (localStorage.getItem("halo.sbCollapsed") === "1") document.body.classList.add("sb-collapsed"); } catch {}
   $$("#settingsModal .set-nav").forEach((b) => b.addEventListener("click", () => {
-    if (b.dataset.pane !== 'digital-human') digitalHuman?.closeProfile();
     document.querySelectorAll("#settingsModal .set-nav").forEach((x) => x.classList.toggle("active", x === b));
     document.querySelectorAll("#settingsModal .set-pane").forEach((p) => p.classList.toggle("active", p.id === "setPane-" + b.dataset.pane));
     if (b.dataset.pane === "usage") loadUsage(); // 打开面板时刷新统计
@@ -3252,7 +3312,6 @@ function wireUI() {
     if (b.dataset.pane === "video") void getVideoSettings().refresh();
     if (b.dataset.pane === 'live') void liveSettings.refresh();
     else liveSettings.close();
-    if (b.dataset.pane === 'digital-human') void getDigitalHuman().openProfile();
     if (b.dataset.pane === 'pkgs') packagePanel.open();
     if (b.dataset.pane === "login") void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   }));
@@ -3306,26 +3365,6 @@ function wireUI() {
   });
 
   // attachments & project
-  const DIGITAL_HUMAN_VISIBLE_KEY = 'halo.showDigitalHuman';
-  const isDigitalHumanVisible = () => {
-    try { return localStorage.getItem(DIGITAL_HUMAN_VISIBLE_KEY) === '1'; } catch { return false; }
-  };
-  const syncDigitalHumanEntry = (visible = isDigitalHumanVisible()) => {
-    const btn = $('#btnDigitalHuman');
-    if (btn) btn.hidden = !visible;
-    const toggle = $('#digitalHumanEntryToggle');
-    if (toggle) toggle.checked = !!visible;
-  };
-  syncDigitalHumanEntry();
-  $('#digitalHumanEntryToggle')?.addEventListener('change', event => {
-    if (!(event.currentTarget instanceof HTMLInputElement)) return;
-    const visible = !!event.currentTarget.checked;
-    try { localStorage.setItem(DIGITAL_HUMAN_VISIBLE_KEY, visible ? '1' : '0'); } catch {}
-    syncDigitalHumanEntry(visible);
-  });
-  $('#btnDigitalHuman').addEventListener('click', () => {
-    void getDigitalHuman().open();
-  });
   $("#btnAttach").addEventListener("click", attachFiles);
   $("#projAdd").addEventListener("click", pickProject);
 
@@ -3393,6 +3432,9 @@ function wireUI() {
   });
   input.addEventListener("input", autoGrow);
   input.addEventListener("input", updateMentions);
+  window.addEventListener("resize", () => {
+    if (fileMentionsOpen()) $("#mentionOptions .active")?.scrollIntoView({ block: "nearest" });
+  });
   input.addEventListener("click", updateMentions);
   input.addEventListener("keyup", (e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) updateMentions(); });
   document.addEventListener("pointerdown", (e) => { if (!(e.target instanceof Element && e.target.closest(".input-shell"))) closeMentions(); });
@@ -3743,6 +3785,9 @@ function resetPreview() {
 const { loadTree, scheduleTreeRefresh, startCreate } = createFileTree({
   $, $$, S, esc, fileIconFor, previewEmpty, fileEditor, toast,
   setPreview, addFileAttachment, closeMentions, openFileExternally,
+  // Refresh the current input after a committed page, even if the user
+  // continued typing or another tree request superseded the first one.
+  onTreeLoaded: () => { if (fileMentionsOpen()) collectMentions(true); },
   getPreviewProjectRevision: () => previewProjectRevision,
   getPreviewVisibilityRequest: () => previewVisibilityRequest,
 });
@@ -3825,7 +3870,7 @@ async function setPreview(p, force, { reveal = true, attachment, queueCard } = {
   attachment ??= remembered?.attachment === true && normPath(remembered.file || '') === normPath(p);
   const sessionSeq = S.sessionSwitchSeq;
   if (reveal && window.innerWidth < 1120 && !await ensurePreviewWidth()) return;
-  if (attachment && sessionSeq !== S.sessionSwitchSeq) return;
+  if (sessionSeq !== S.sessionSwitchSeq) return;
   if (queueCard) {
     if (!queueCard.isConnected) return;
     document.querySelector('.term-open')?.classList.remove('term-open');
@@ -4222,8 +4267,10 @@ function renderProjectGroups(box, list, { onManage, getStatus, onRefresh, onOpen
         openFolderBtn.className = 'project-open-folder'; openFolderBtn.textContent = '打开文件夹'; openFolderBtn.title = '在系统文件管理器中打开';
         openFolderBtn.addEventListener('click', async () => {
           closeServerMenus();
-          const res = await window.halo.openPath(p.cwd);
-          if (res && !res.ok) toast(res.error || '打开文件夹失败', 'err');
+          try {
+            const res = await window.halo.projectOpenFolder(p.cwd);
+            if (!res?.ok) toast(res?.error || '打开文件夹失败', 'err');
+          } catch { toast('打开文件夹失败', 'err'); }
         });
         $('.server-group-menu > div', group).prepend(openFolderBtn);
       }
@@ -4395,11 +4442,7 @@ function closeModal(m) {
   if (!el) return;
   if (el.id === 'videoUsageModal') closeVideoUsage();
   if (el.id === 'usageDetailModal') closeUsageDetails();
-  if (el.id === 'digitalHumanModal') digitalHuman?.close();
-  if (el.id === 'settingsModal') {
-    digitalHuman?.closeProfile();
-    liveSettings.close();
-  }
+  if (el.id === 'settingsModal') liveSettings.close();
   modalMotion.close(el);
 }
 
@@ -4412,6 +4455,7 @@ function toast(text, kind = "") {
   } catch {}
   const wrap = $("#toasts");
   if (!wrap) return;
+  if (kind === 'err' && [...wrap.querySelectorAll('.toast.err:not(.out)')].some(el => el.textContent === text)) return;
   const el = document.createElement("div");
   el.className = "toast" + (kind ? " " + kind : "");
   el.textContent = text;
@@ -4526,13 +4570,6 @@ $$("[data-theme-choice]").forEach((b) => b.addEventListener("click", () => {
   applyTheme(b.dataset.themeChoice);
 }));
 
-function getDigitalHuman() {
-  digitalHuman ||= initDigitalHuman({
-    open: () => openModal('digitalHumanModal'),
-    configure: () => { closeModal($('#digitalHumanModal')); openSettings('digital-human'); },
-  });
-  return digitalHuman;
-}
 function openSettings(pane) {
   if (typeof pane === 'string') {
     $$('#settingsModal .set-nav').forEach(button => button.classList.toggle('active', button.dataset.pane === pane));
@@ -4545,7 +4582,6 @@ function openSettings(pane) {
   if ($("#setPane-video").classList.contains("active")) void getVideoSettings().refresh();
   if ($('#setPane-live').classList.contains('active')) void liveSettings.refresh();
   else liveSettings.close();
-  if ($('#setPane-digital-human').classList.contains('active')) void getDigitalHuman().openProfile();
   if ($("#setPane-login").classList.contains("active")) void loadDefaultModels().then(() => refreshModelsList({ force: false, silent: true }));
   if ($('#setPane-pkgs').classList.contains('active')) packagePanel.open();
 }

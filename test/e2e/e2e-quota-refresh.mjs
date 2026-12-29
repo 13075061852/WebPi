@@ -407,7 +407,6 @@ try {
   assert.ok(await evaluate('ctxQuota.title.includes("5h") && ctxQuota.title.includes("重置卡") && ctxQuota.classList.contains("low")'));
   await screenshot('subscription');
   await showQuota('kimi-coding', 'Kimi Code - Long Model Name', windows(['5h', .74], ['7d', .46], ['月', .53], ['加量包', 0]), true);
-  await evaluate('btnDigitalHuman.hidden = false');
   await checkComposer('7d46%');
   assert.ok(await evaluate('chatStats.querySelector(".ctx-ring").getClientRects().length && !ctxQuota.classList.contains("low")'));
   const quotaPoint = await evaluate('(() => { const r = ctxQuota.getBoundingClientRect(); return { x:r.x+r.width/2, y:r.y+r.height/2 }; })()');

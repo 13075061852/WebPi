@@ -44,7 +44,6 @@ const pid = new Uint32Array(1);
 const native = createDesktopWindow();
 const session = 'paint-performance';
 let hwnd, processId, region, strokes, samples, blank, last, reference;
-const appExecutable = path.resolve('node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe');
 async function loadVersion(folder) {
   // Historical A/B snapshots kept the desktop modules directly under main.
   const main = path.resolve(folder, 'src/main');
@@ -55,7 +54,7 @@ async function loadVersion(folder) {
   const { createDesktopPointer } = await load('pointer');
   const { planStrokes } = await load('strokes');
   let drawingMs, captureMs;
-  const desktop = createDesktopControl({ getSessionId: () => session, appExecutable, engine: createDesktopEngine(),
+  const desktop = createDesktopControl({ getSessionId: () => session, engine: createDesktopEngine(), frames: null,
     createCapture: () => {
       const capture = createDesktopCapture();
       return async area => {
@@ -114,7 +113,10 @@ async function setup() {
     const canvas = flatten(tree.windows.find(w => w.hwnd === hwnd).elements).find(e => e.automationId === 'image' && !e.isOffscreen);
     assert.ok(canvas && /画笔|brush/i.test(canvas.name), 'Default brush required');
     assert.ok(canvas.width >= 800 && canvas.height >= 450);
-    const scale = Math.min(1.45, (canvas.width - 24) / 720, (canvas.height - 24) / 360);
+    // WinUI Paint overlays its brush sliders on the left of the reported
+    // canvas when the document is wider than the window. Keep the entire
+    // test region clear of that toolbar, including the blank pixel check.
+    const scale = Math.min(1.45, (canvas.width - 128) / 720, (canvas.height - 24) / 360);
     const width = Math.ceil(720 * scale), height = Math.ceil(360 * scale);
     region = { x: canvas.x - tree.origin.x + Math.floor((canvas.width - width) / 2),
       y: canvas.y - tree.origin.y + Math.floor((canvas.height - height) / 2), width, height };

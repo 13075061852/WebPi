@@ -25,6 +25,26 @@ function userTitle(content) {
   return conversationTitle(text);
 }
 
+// Keep Pi's date parsing and fallback order identical for both readers.
+function summary(file, mtime, id, cwd, name, first, messageCount, activity, createdAt) {
+  const created = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN;
+  return {
+    file, id: typeof id === 'string' ? id : '', cwd: typeof cwd === 'string' ? cwd : '',
+    name: Buffer.from(name || first || '(no messages)').toString(), messageCount,
+    modified: activity || (Number.isNaN(created) ? mtime : created),
+  };
+}
+
+function projectedSummary(file, { data, mtime }) {
+  if (!data) return null;
+  let activity = data.activity;
+  for (const stamp of data.times) {
+    const time = Date.parse(stamp);
+    if (time > activity) activity = time;
+  }
+  return summary(file, mtime, data.id, data.cwd, data.name, data.first, data.messageCount, activity, data.created);
+}
+
 // Pi 1.10's SessionManager.list also builds allMessagesText for full-text
 // search. The sidebar needs only the title, count and activity timestamp.
 // Match its JSONL v3 discovery rules without opening/migrating user sessions.
@@ -57,14 +77,7 @@ async function readSummary(file, mtime) {
     input.destroy();
   }
   if (!header || !messageCount) return null;
-  const created = typeof header.timestamp === 'string' ? Date.parse(header.timestamp) : NaN;
-  // Detach a truncated title from potentially megabytes of original prompt.
-  const title = Buffer.from(name || first || '(no messages)').toString();
-  return {
-    file, id: typeof header.id === 'string' ? header.id : '',
-    cwd: typeof header.cwd === 'string' ? header.cwd : '', name: title, messageCount,
-    modified: activity || (Number.isNaN(created) ? mtime.getTime() : created),
-  };
+  return summary(file, mtime.getTime(), header.id, header.cwd, name, first, messageCount, activity, header.timestamp);
 }
 
 export class ConversationIndex {
@@ -76,8 +89,10 @@ export class ConversationIndex {
   // Shared by all projects so opening many workspaces cannot multiply I/O.
   #workers = Array.from({ length: 8 }, () => Promise.resolve());
   #limit;
+  #engine;
 
-  constructor({ maxFiles = 4096 } = {}) {
+  constructor({ maxFiles = 4096, engine = undefined } = {}) {
+    this.#engine = engine;
     this.#limit = Number.isSafeInteger(maxFiles) ? Math.max(0, maxFiles) : 4096;
   }
 
@@ -94,8 +109,9 @@ export class ConversationIndex {
     this.#scans.delete(fileKey(path.dirname(file)));
   }
 
-  async #read(file, removed, retry = true) {
+  async #read(file, removed, retry = true, allowNative = true) {
     const key = fileKey(file);
+    if (this.#engine?.disposed) return null;
     try {
       const before = await fs.promises.lstat(file, { bigint: true });
       if (removed.has(key) || !before.isFile()) return null;
@@ -106,10 +122,17 @@ export class ConversationIndex {
         this.#cache.set(file, saved);
         return saved.row;
       }
-      const row = await readSummary(file, before.mtime);
+      let projected;
+      if (allowNative && before.size >= 4n * 1024n * 1024n && this.#engine?.available()) {
+        for await (const batch of this.#engine.batches('summaries', path.dirname(file), [path.basename(file)])) {
+          projected = batch.rows[0];
+        }
+      }
+      if (this.#engine?.disposed || removed.has(key)) return null;
+      const row = projected ? projectedSummary(file, projected) : await readSummary(file, before.mtime);
       const after = await fs.promises.lstat(file, { bigint: true });
       if (removed.has(key)) return null;
-      if (stamp(after) !== version) return retry ? this.#read(file, removed, false) : null;
+      if (stamp(after) !== version) return retry ? this.#read(file, removed, false, allowNative) : null;
       if (this.#limit && file.length + (row?.id.length || 0) + (row?.cwd.length || 0) <= 8192) {
         this.#cache.set(file, { version, row });
         if (this.#cache.size > this.#limit) this.#cache.delete(this.#cache.keys().next().value);
@@ -143,9 +166,23 @@ export class ConversationIndex {
     for (const file of this.#cache.keys()) {
       if (path.dirname(file) === directory && !present.has(file)) this.#cache.delete(file);
     }
+    const rows = new Array(files.length);
+    if (this.#engine?.preferBatch(names.length)) {
+      for await (const { start, rows: batch } of this.#engine.batches('summaries', directory, names)) {
+        const misses = [];
+        for (let j = 0; j < batch.length; j++) {
+          const i = start + j;
+          if (removed.has(fileKey(files[i]))) continue;
+          if (batch[j]) rows[i] = projectedSummary(files[i], batch[j]);
+          else misses.push(i);
+        }
+        if (misses.length) await this.#map(misses, async i => { rows[i] = await this.#read(files[i], removed, true, false); });
+      }
+      return rows.filter(Boolean);
+    }
     // Touch hits before inserting misses. A directory just above the LRU
     // limit should not evict all its cache hits while being enumerated.
-    const pending = [], rows = new Array(files.length);
+    const pending = [];
     for (let i = 0; i < files.length; i++) {
       if (this.#cache.has(files[i])) pending.push(i);
     }
@@ -221,7 +258,7 @@ export class ConversationIndex {
       } else if (messages.length && (running || !this.#persisted.has(session))) {
         const first = messages.find(message => message.role === 'user');
         local.set(key, { file, id: session.sessionId || '', name: userTitle(first?.content) || '新会话',
-          modified: messages.at(-1)?.timestamp || ctx.startedAt || ctx.createdAt || Date.now(),
+          modified: messages.at(-1)?.timestamp || ctx.turn?.startedAt || ctx.createdAt || Date.now(),
           messageCount: messages.length, running });
       }
     }

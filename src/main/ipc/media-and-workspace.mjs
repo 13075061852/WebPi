@@ -7,12 +7,13 @@ import { createArtifactFileInspector } from "../artifact-files.mjs";
 import { previewDocument } from "../document-preview.mjs";
 import { previewAttachment, attachmentFileMetadata } from "../attachment-preview.mjs";
 import { readPreviewFile } from "../read-preview-file.mjs";
-import { readDirectoryPage, searchWorkspace } from "../workspace-tree.mjs";
+import { readDirectoryPage } from "../workspace-tree.mjs";
+import { within } from "../workspace-path.mjs";
 
 export function registerMediaAndProxyIpc({
-  handle, dialog, session, getMainWin,
+  handle, session,
   videoSettings, videoConfirmations, video, videoHistory, videoPricing,
-  digitalHuman, globalProxy, storeProxy,
+  globalProxy, storeProxy,
 }) {
   handle("halo:video-settings", () => videoSettings.publicState());
   handle("halo:video-confirm", input => videoConfirmations.respond(input));
@@ -20,29 +21,6 @@ export function registerMediaAndProxyIpc({
   handle("halo:video-balance", input => video.balance(input));
   handle("halo:video-history", () => video.consumptionHistory());
   handle("halo:video-history-playback", input => videoHistory.playback(input));
-  handle('halo:digital-human-state', () => digitalHuman.state());
-  handle('halo:digital-human-import', async kind => {
-    if (!['photo', 'voice'].includes(kind)) throw Error('素材类型无效');
-    const result = await dialog.showOpenDialog(getMainWin(), {
-      title: kind === 'photo' ? '选择数字人照片' : '选择声音样本',
-      properties: kind === 'photo' ? ['openFile', 'multiSelections'] : ['openFile'],
-      filters: [{ name: kind === 'photo' ? '照片' : '录音', extensions: kind === 'photo' ? ['jpg', 'jpeg', 'png', 'webp'] : ['mp3', 'm4a', 'wav'] }],
-    });
-    if (result.canceled || !result.filePaths?.length) return null;
-    if (kind === 'voice') return digitalHuman.importAsset(kind, result.filePaths[0]);
-    const assets = [], errors = [];
-    for (const file of result.filePaths.slice(0, 9)) {
-      try { assets.push(await digitalHuman.importAsset(kind, file)); }
-      catch (error) { errors.push(`${path.basename(file)}：${error.message}`); }
-    }
-    if (result.filePaths.length > 9) errors.push('每次最多导入 9 张照片');
-    return { assets, errors };
-  });
-  handle('halo:digital-human-recording', input => digitalHuman.importRecording(input));
-  handle('halo:digital-human-asset-update', input => digitalHuman.assetUpdate(input));
-  handle('halo:digital-human-asset-delete', id => digitalHuman.assetDelete(id));
-  handle('halo:digital-human-profile-save', input => digitalHuman.profileSave(input));
-  handle('halo:digital-human-draft-save', input => digitalHuman.draftSave(input));
   handle("halo:video-save", input => videoSettings.save(input));
   handle("halo:video-test", input => video.test(input));
   handle("halo:video-estimate", input => videoPricing.estimate(input));
@@ -66,7 +44,7 @@ export function registerMediaAndProxyIpc({
 
 export function registerWorkspaceIpc({
   handle, shell, clipboard, nativeImage, ClipboardItem,
-  bridge, limits, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,
+  bridge, limits, normP, isInsideProject, armTreeWatcher, searchWorkspace, terminals, terminalMemory,
 }) {
   handle("halo:import-files", async ({ root, target, sources }) => {
     const currentRoot = path.resolve(bridge.cwd || ".");
@@ -162,7 +140,12 @@ export function registerWorkspaceIpc({
     const found = await Promise.all(files.map(async file => {
       if (typeof file !== 'string') return null;
       const abs = path.resolve(bridge.cwd || '.', file);
-      if (!isInsideProject(abs)) return null;
+      if (!isInsideProject(abs)) {
+        if (!options?.linkStatus) return null;
+        // Only classify the submitted name. Never probe a rejected path or
+        // disclose whether the target of an escaping symlink exists.
+        return { file, status: within(path.resolve(bridge.cwd || '.'), abs) ? 'unavailable' : 'outside' };
+      }
       return inspectArtifactFile(file, abs, options);
     }));
     return found.filter(Boolean);
@@ -175,6 +158,13 @@ export function registerWorkspaceIpc({
     const abs = path.resolve(bridge.cwd || ".", p);
     if (!isInsideProject(abs)) throw new Error("路径超出项目范围");
     return { ...await readPreviewFile(abs, limits.FILE_READ), path: abs };
+  });
+
+  handle("halo:project-open-folder", async ({ cwd }) => {
+    const root = await bridge.resolveProjectFolder(cwd);
+    const error = await shell.openPath(root);
+    if (error) throw new Error(error);
+    return true;
   });
 
   handle("halo:open-path", async (p) => {

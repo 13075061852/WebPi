@@ -20,7 +20,7 @@ export async function waitUntil(fn, message) {
   while (Date.now() < end) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 80)); }
   throw Error(message);
 }
-export async function launchElectronApp({ fixture, profile, env, source = '.' }) {
+export async function launchElectronApp({ fixture, profile, env, source = '.', fakeMedia = false }) {
   const probe = net.createServer(); await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const port = probe.address().port; await new Promise(resolve => probe.close(resolve));
   const packaged = process.env.HALO_PACKAGED_EXE;
@@ -29,6 +29,7 @@ export async function launchElectronApp({ fixture, profile, env, source = '.' })
   // runs still exercise the normal graphics stack and the same shutdown checks.
   const windowsCI = !packaged && process.platform === 'win32' && process.env.GITHUB_ACTIONS === 'true';
   const args = [...(packaged ? [] : [source]), `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
+  if (fakeMedia) args.push('--use-fake-device-for-media-stream');
   if (windowsCI) args.push('--disable-gpu', '--enable-logging=stderr');
   const child = spawn(exe, args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let exited = false, output = '', ws, sequence = 0, page;
@@ -106,6 +107,6 @@ export async function launchElectronApp({ fixture, profile, env, source = '.' })
       }
       await stop();
     };
-    return { send, evaluate, close, stop, connected: () => ws.readyState === WebSocket.OPEN };
+    return { pid: child.pid, send, evaluate, close, stop, connected: () => ws.readyState === WebSocket.OPEN };
   } catch (error) { await stop(); throw error; }
 }

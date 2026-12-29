@@ -29,14 +29,6 @@ type LiveEvent = {
   preferences?: LivePreferences; keepCaption?: boolean; local?: boolean; percent?: number;
   menu?: LiveChoiceMenu | null; menuId?: number; index?: number; reason?: 'unconfirmed';
 };
-type DigitalProfile = { photoId: string | null; photoIds: string[]; voiceId: string | null };
-type DigitalDraft = { script: string; action: string; scene: string; resolution: string; ratio: string };
-type DigitalAsset = {
-  id: string; name: string; mime: string; kind: 'photo' | 'voice'; duration: number | null;
-  exists: boolean; available: boolean; previewURL: string; quality: string;
-};
-type DigitalState = { profile: DigitalProfile; draft: DigitalDraft; photos: DigitalAsset[]; voices: DigitalAsset[] };
-type DigitalImport = { assets: DigitalAsset[]; errors: string[] } | (DigitalAsset & { data: string });
 
 type VideoSelection = { model: string; duration: number; ratio: string; resolution: string };
 type VideoNetwork = { provider: string; network: string };
@@ -90,13 +82,6 @@ interface MediaApi {
   connectivityTest(id: string): PanelReply<
     { status: 'available' | 'connected'; ms: number; code: number; error?: never } | { status: 'failed'; ms: number; error: string }
   >;
-  digitalHumanState(): PanelReply<DigitalState>;
-  digitalHumanImport(kind: 'voice' | 'photo'): PanelReply<DigitalImport | null>;
-  digitalHumanRecording(bytes: Uint8Array): PanelReply<DigitalAsset & { data: string }>;
-  digitalHumanAssetDelete(id: string): PanelReply<DigitalState>;
-  digitalHumanAssetUpdate(input: { id: string; quality: 'ready'; duration: number }): PanelReply<DigitalState>;
-  digitalHumanProfileSave(profile: DigitalProfile): PanelReply<DigitalState>;
-  digitalHumanDraftSave(draft: DigitalDraft): PanelReply<DigitalState>;
   videoBalance(input: { provider?: string }): PanelReply<{
     provider: string; provider_name: string; model: string; enabled: boolean;
     available: boolean; message?: string; amount?: number; unit?: string;
@@ -116,11 +101,8 @@ interface MediaApi {
 // Match form controls to their IDs in index.html. Other labels and containers only require HTMLElement.
 type MediaElements = Record<string, HTMLElement>
   & Record<'proxyPort' | 'videoApiKey' | 'videoEnabled', HTMLInputElement>
-  & Record<'proxyApply' | 'proxyReset' | 'proxyStoreRepair' | 'connectivityTest' | 'videoTest'
-    | 'digitalHumanRecordStop' | 'digitalHumanRecordCancel' | 'digitalHumanGenerate', HTMLButtonElement>
-  & Record<'videoModel' | 'videoResolution' | 'videoDuration' | 'videoRatio' | 'videoNetwork'
-    | 'digitalHumanVoice' | 'digitalHumanResolution' | 'digitalHumanRatio', HTMLSelectElement>
-  & Record<'digitalHumanScript' | 'digitalHumanScene' | 'digitalHumanAction', HTMLTextAreaElement>
-  & Record<'proxyForm' | 'videoSettingsForm' | 'digitalHumanForm' | 'digitalHumanProfileForm', HTMLFormElement>
-  & { videoKeyLink: HTMLAnchorElement; digitalHumanVoicePreview: HTMLAudioElement; digitalHumanConfiguredPhoto: HTMLImageElement };
+  & Record<'proxyApply' | 'proxyReset' | 'proxyStoreRepair' | 'connectivityTest' | 'videoTest', HTMLButtonElement>
+  & Record<'videoModel' | 'videoResolution' | 'videoDuration' | 'videoRatio' | 'videoNetwork', HTMLSelectElement>
+  & Record<'proxyForm' | 'videoSettingsForm', HTMLFormElement>
+  & { videoKeyLink: HTMLAnchorElement };
 type MediaLookup = <K extends string>(id: K) => MediaElements[K];

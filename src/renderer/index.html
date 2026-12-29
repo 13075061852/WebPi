@@ -329,7 +329,6 @@
             <div class="composer-bar">
               <div class="cb-left">
                 <button id="btnAttach" title="添加文件或图片" aria-label="添加文件或图片"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg></button>
-                <button id="btnDigitalHuman" class="chip" type="button" title="创建数字人视频" hidden><svg viewBox="0 0 24 24" class="ic"><circle cx="10" cy="8" r="3"/><path d="M4 20v-3a6 6 0 0 1 12 0v3M19 8v8m-3-4h6"/></svg><span>数字人视频</span></button>
                 <button id="btnModel" class="chip"><svg viewBox="0 0 24 24" class="ic"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg><span id="modelChipName">模型</span></button>
                 <button id="ctxQuota" class="chip quota" type="button" aria-haspopup="dialog" aria-controls="usageDetailModal" data-empty><span id="ctxQuotaText">—</span></button>
               </div>
@@ -532,10 +531,6 @@
       <button class="set-nav" data-pane="live" type="button" aria-controls="setPane-live">
         <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 9v6"/></svg>
         实时语音
-      </button>
-      <button class="set-nav" data-pane="digital-human">
-        <svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
-        数字人
       </button>
       <button class="set-nav" data-pane="usage">
         <svg viewBox="0 0 24 24" class="ic"><path d="M4 20h16M7 20v-6M12 20V8M17 20v-9"/></svg>
@@ -742,40 +737,6 @@
           </details>
         </form>
       </div>
-      <div class="set-pane" id="setPane-digital-human">
-        <div class="settings-title settings-title-row">
-          <h3>数字人</h3>
-          <label class="video-enabled" title="开启后在对话输入框工具栏显示“数字人视频”快捷入口">
-            <span>在输入框显示入口</span>
-            <input id="digitalHumanEntryToggle" type="checkbox" role="switch" />
-            <span class="ext-switch" aria-hidden="true"></span>
-          </label>
-        </div>
-        <form id="digitalHumanProfileForm" class="digital-human-form digital-human-profile-form">
-          <div id="digitalHumanProfileLoading" class="model-empty" role="status">正在读取配置…</div>
-          <div id="digitalHumanProfileFields" class="digital-human-profile-fields" hidden>
-            <section class="digital-human-photo">
-              <div class="digital-human-label"><label>人物照片 <span id="digitalHumanPhotoCount" class="digital-human-hint">0 / 9</span></label><button id="digitalHumanPhotoImport" type="button" class="mini-btn">添加照片</button></div>
-              <div id="digitalHumanPhotoGallery" class="digital-human-gallery" aria-label="人物参考照片"></div>
-              <div id="digitalHumanPhotoPlaceholder" class="digital-human-photo-empty"><span>添加你的正面、侧面或半身照</span><small>支持多选 · JPG / PNG / WEBP</small></div>
-              <span class="digital-human-hint">勾选作为参考的照片，最多 9 张</span>
-            </section>
-            <section class="digital-human-voice">
-              <div class="digital-human-label"><label for="digitalHumanVoice">声音样本</label><span class="digital-human-hint">建议 30–60 秒</span></div>
-              <div class="digital-human-record-actions"><button id="digitalHumanRecordStart" type="button" class="mini-btn accent">开始录音</button><button id="digitalHumanVoiceImport" type="button" class="mini-btn">上传音频</button></div>
-              <div id="digitalHumanRecorder" class="digital-human-recorder" hidden><span class="digital-human-record-dot"></span><span id="digitalHumanRecordTime" role="status">00:00</span><button id="digitalHumanRecordStop" type="button" class="mini-btn">结束录音</button><button id="digitalHumanRecordCancel" type="button" class="mini-btn">取消</button></div>
-              <select id="digitalHumanVoice" aria-label="声音样本"><option value="">选择你的录音</option></select>
-              <div id="digitalHumanVoiceInfo" class="digital-human-hint">建议录制 30–60 秒 · MP3 / M4A / WAV</div>
-              <audio id="digitalHumanVoicePreview" controls preload="metadata" aria-label="试听声音样本" hidden></audio>
-              <div id="digitalHumanVoiceQuality" class="digital-human-hint" role="status"></div>
-              <button id="digitalHumanVoiceDelete" type="button" class="mini-btn" hidden>移除样本</button>
-              <div class="digital-human-reading"><div class="digital-human-label"><strong>参考朗读</strong><span class="digital-human-hint">约 50 秒</span></div><p id="digitalHumanReadingText"></p><small>自然说话，句间稍作停顿，无需刻意模仿语气。</small></div>
-              <details class="digital-human-guide"><summary>录音要求</summary><p>安静环境、单人说话、无背景音乐。支持 10 秒至 5 分钟，最大 20 MB。上传支持 MP3 / M4A / WAV。样本用于学习音色，视频台词在生成时另填。</p></details>
-            </section>
-          </div>
-          <div class="digital-human-footer"><span id="digitalHumanStatus" role="status" aria-live="polite">照片与声音保存在本机</span><div><button id="digitalHumanProfileSave" class="mini-btn accent" type="submit" disabled>保存配置</button></div></div>
-        </form>
-      </div>
       <div class="set-pane" id="setPane-proxy">
         <div class="settings-title"><h3>代理配置</h3></div>
         <div class="set-body">
@@ -943,26 +904,6 @@
   </div>
 </div>
 <div id="videoUsageModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="videoUsageTitle"><div class="modal-panel usage-detail-panel"><div class="modal-head"><h3 id="videoUsageTitle">视频生成记录</h3><button id="refreshVideoUsage" class="mini-btn">刷新</button><button class="modal-x" data-close aria-label="关闭">×</button></div><div id="videoUsageBody" class="modal-body"></div></div></div>
-<div id="digitalHumanModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="digitalHumanTitle">
-  <div class="modal-panel digital-human-panel">
-    <div class="modal-head"><h3 id="digitalHumanTitle">数字人视频</h3><span class="digital-human-badge">本地草稿</span><button class="modal-x" data-close aria-label="关闭">×</button></div>
-    <form id="digitalHumanForm" class="digital-human-form">
-      <div id="digitalHumanLoading" class="model-empty" role="status">正在读取草稿…</div>
-      <div id="digitalHumanFields" class="digital-human-fields" hidden>
-        <div class="digital-human-configured"><img id="digitalHumanConfiguredPhoto" alt="已配置的人物照片" hidden/><div><span id="digitalHumanConfiguredName">未配置人物照片</span><span id="digitalHumanConfiguredVoice" class="digital-human-hint">未配置声音</span></div><button id="digitalHumanConfigure" type="button" class="mini-btn">配置数字人</button></div>
-        <div class="digital-human-content">
-          <div class="digital-human-label"><label for="digitalHumanScript">台词</label><span id="digitalHumanDuration" class="digital-human-hint"></span></div>
-          <textarea id="digitalHumanScript" rows="5" maxlength="5000" placeholder="你希望数字人说的话…"></textarea>
-          <div id="digitalHumanSegments" class="digital-human-segments" hidden><details><summary id="digitalHumanSegmentSummary"></summary><ol id="digitalHumanSegmentList"></ol></details></div>
-          <label for="digitalHumanScene">场景</label><textarea id="digitalHumanScene" rows="2" maxlength="1500" placeholder="例如：明亮的工作室，站在产品展示台旁"></textarea>
-          <label for="digitalHumanAction">动作与表现</label><textarea id="digitalHumanAction" rows="2" maxlength="1500" placeholder="例如：看向镜头，微笑讲解，抬手展示产品"></textarea>
-          <div class="digital-human-options"><label>画幅<select id="digitalHumanRatio"><option value="16:9">横屏 16:9</option><option value="9:16">竖屏 9:16</option><option value="1:1">方形 1:1</option></select></label><label>清晰度<select id="digitalHumanResolution"><option value="768P">768P</option><option value="2K">2K</option></select></label></div>
-        </div>
-      </div>
-      <div class="digital-human-footer"><span id="digitalHumanDraftStatus" role="status" aria-live="polite">本次视频草稿保存在本机</span><div><button id="digitalHumanSave" class="mini-btn" type="submit" disabled>保存草稿</button><button id="digitalHumanGenerate" class="mini-btn accent" type="button" disabled title="生成服务尚未接通">生成视频 · 未接通</button></div></div>
-    </form>
-  </div>
-</div>
 <div id="serverModal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="serverModalTitle">
   <div class="modal-panel">
     <div class="modal-head"><h3 id="serverModalTitle">添加服务器</h3><button class="modal-x" data-close aria-label="关闭">×</button></div>

@@ -42,12 +42,12 @@ async function scenario(name, timeoutMs, run) {
       await state.onCapture?.();
       return header;
     },
-    run: async command => {
-      assert.equal(command[0], 'list-windows');
+    frames: null,
+    engine: { dispose() {}, async list() {
       state.lists++;
       await state.onList?.();
       return state.missing ? [] : [{ ...paint, isMinimized: state.minimized, isForeground: state.foreground === paint.hwnd }];
-    },
+    } },
   });
   const tool = desktopControlTool((params, signal, report) => desktop.control('session', params, signal, report));
   const call = async (params = args) => data(await tool.execute('test', params, controller.signal, update => {

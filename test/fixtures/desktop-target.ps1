@@ -11,8 +11,10 @@ Add-Type -Name Display -Namespace HaloFixture -MemberDefinition @'
 public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool ShowWindow(System.IntPtr hwnd, int command);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetWindowDisplayAffinity(System.IntPtr hwnd, uint flags);
 '@
-# Per-monitor v2 makes Bounds and PointToScreen use the same pixels as WinApp.
+# Per-monitor v2 makes Bounds and PointToScreen use physical UIA coordinates.
 [void][HaloFixture.Display]::SetThreadDpiAwarenessContext([IntPtr](-4))
 Add-Type -AssemblyName System.Windows.Forms
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -201,6 +203,8 @@ namespace HaloFixture {
 
 function New-TargetWindow($title, $width, $height, $offset) {
     $form = [Windows.Forms.Form]::new()
+    $form.Tag = 0
+    $form.Add_Activated({ $this.Tag++ })
     $form.Text = "Halo test - $title"
     $form.AutoScaleMode = 'None'
     $form.StartPosition = 'Manual'
@@ -288,6 +292,8 @@ function Publish-State {
             doubles = $pad.Doubles; rights = $pad.Rights; hovers = $pad.Hovers; hoverWaits = $pad.HoverWaits
             holdMs = $pad.HoldMs; wheelX = $pad.WheelX; wheelY = $pad.WheelY
             focused = $form.ContainsFocus; inputFocused = $field.Focused
+            activations = $form.Tag; protection = $script:protection
+            panelHwnd = if ($form.Controls['CoverMarker']) { $form.Controls['CoverMarker'].Handle.ToInt64() } else { 0 }
             state = $form.WindowState.ToString()
         }
     }
@@ -309,6 +315,32 @@ function Focus-Target($form) {
     [void]$form.Controls['NoteInput'].Focus()
 }
 
+function Cover-Target {
+    # The two windows display different pixels at the exact same screen
+    # coordinates. A desktop copy would see the pink panel instead of green.
+    $primary, $secondary = $forms
+    $secondary.Left = $primary.Left + [int](($primary.Width - $secondary.Width) / 2)
+    $secondary.Top = $primary.Top + [int](($primary.Height - $secondary.Height) / 2)
+    foreach ($form in $forms) {
+        $panel = [Windows.Forms.Panel]::new()
+        $panel.Name = 'CoverMarker'
+        $panel.BackColor = if ($form -eq $primary) {
+            [Drawing.Color]::FromArgb(35, 147, 103)
+        } else {
+            [Drawing.Color]::FromArgb(180, 41, 93)
+        }
+        $origin = $form.PointToClient([Drawing.Point]::new(
+            $primary.Left + [int]($primary.Width / 2) - 44,
+            $primary.Top + [int]($primary.Height / 2) - 24))
+        $panel.SetBounds($origin.X, $origin.Y, 88, 48)
+        $form.Controls.Add($panel)
+        $panel.BringToFront()
+        $form.Refresh()
+    }
+    Focus-Target $secondary
+}
+
+$script:protection = 0
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 40
 $lifetime = [Diagnostics.Stopwatch]::StartNew()
@@ -331,6 +363,13 @@ $timer.Add_Tick({
         $primary = $forms[0]
         switch ($command) {
             'focus0'    { Focus-Target $primary }
+            'cover0'    { Cover-Target }
+            'protect0'  {
+                $script:protection = if ([HaloFixture.Display]::SetWindowDisplayAffinity($primary.Handle, 1)) { 1 } else { -1 }
+            }
+            'unprotect0' {
+                $script:protection = if ([HaloFixture.Display]::SetWindowDisplayAffinity($primary.Handle, 0)) { 0 } else { -1 }
+            }
             'ink0'      { $primary.Controls['GesturePad'].EnableInk() }
             'move0'     { $primary.Left += 48; $primary.Top += 24 }
             'pin0'      { $primary.TopMost = $true }

@@ -12,7 +12,6 @@
 | [Windows 环境配置](ENVIRONMENT-SETUP.md) | 工具检测、缺失环境安装、PATH 修复及诊断 |
 | [软件更新说明](app-updates.md) | 自动检测、后台下载、安装确认与更新源 |
 | [视频模型](video-providers.md) | 平台配置、连接测试、生成参数及任务恢复 |
-| [数字人方案](DIGITAL-HUMAN.md) | 数字人视频与声音样本流程 |
 | [起始任务示例](STARTER_PROMPTS.md) | 欢迎页任务示例与来源 |
 | [主题图片](THEME-IMAGES.md) | 主题资源、加载方式与维护 |
 

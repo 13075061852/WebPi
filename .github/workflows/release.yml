@@ -116,6 +116,7 @@ jobs:
             dist/latest.yml
             dist/win-unpacked/resources/app.asar
             dist/win-unpacked/resources/desktop-tools/halo-desktop.exe
+            dist/win-unpacked/resources/desktop-tools/halo-workspace.exe
   verify:
     needs: build
     runs-on: windows-2025

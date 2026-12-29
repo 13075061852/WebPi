@@ -12,7 +12,6 @@ assert.equal(process.platform, 'win32');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-engine-'));
 const file = path.resolve('build/generated/halo-desktop.exe');
 assert.ok(fs.existsSync(file), 'Run npm run build:desktop first');
-const appExecutable = path.resolve('node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe');
 const engine = createDesktopEngine({ file });
 const session = 'desktop-engine-test';
 const timings = {};
@@ -36,9 +35,11 @@ try {
   let row = await measure('nativeFirstList', activeRow);
   assert.equal(await measure('nativeFirstText', () => engine.hasText(row, 'Apply', signal)), true);
   assert.equal(await engine.hasText(row, 'App', signal), false, 'Only full control names may satisfy waitFor');
-  for (const mode of ['cli', 'native']) {
-    const desktop = createDesktopControl({ getSessionId: () => session, appExecutable,
-      engine: mode === 'native' ? engine : null });
+  // Exercise the full UIA projection for waitFor when the narrower predicate
+  // is unavailable, then exercise the direct predicate on the same HWND.
+  for (const mode of ['full', 'native']) {
+    const desktop = createDesktopControl({ getSessionId: () => session,
+      engine: mode === 'native' ? engine : { ...engine, hasText: async () => undefined } });
     const call = async args => JSON.parse((await desktop.control(session, args, signal)).content[0].text);
     try {
       for (let round = 0; round < 5; round++) {
@@ -48,7 +49,7 @@ try {
           row = await activeRow();
           assert.equal(await measure('nativeText', () => engine.hasText(row, 'Apply', signal)), true);
         } else {
-          const tree = await measure('cliText', () => call({ action: 'inspect', hwnd, depth: 20 }));
+          const tree = await measure('fullText', () => call({ action: 'inspect', hwnd, depth: 20 }));
           assert.ok(JSON.stringify(tree).includes('Apply'));
         }
       }

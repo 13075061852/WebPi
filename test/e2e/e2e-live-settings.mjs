@@ -5,7 +5,7 @@ import path from 'node:path';
 import { launchElectronApp, waitUntil } from '../helpers/electron-app.mjs';
 
 // Exercise the real renderer, IPC and v1 preference file, without a voice key,
-// microphone access, model calls or an installed copy's settings.
+// physical microphone, model calls or an installed copy's settings.
 const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'halo-live-settings-')));
 const profile = path.join(fixture, 'profile'), cwd = path.join(fixture, 'project');
 const system = process.env.SystemRoot || 'C:/Windows';
@@ -25,7 +25,7 @@ const selected = 'multi_male_m191_v3_uranus_bigtts';
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 async function verify(restart) {
-  const app = await launchElectronApp({ fixture, profile, env });
+  const app = await launchElectronApp({ fixture, profile, env, fakeMedia: true });
   const { evaluate } = app;
   const select = async (id, value) => {
     const changed = await evaluate(`(() => {
@@ -48,6 +48,12 @@ async function verify(restart) {
       && document.getElementById('liveSettingsForm').getAttribute('aria-busy') === 'false'`), 'Voice settings unavailable');
     assert.equal(await evaluate("document.getElementById('livePreview').disabled"), true);
     if (!restart) {
+      // Use Chromium's synthetic device while keeping the application's permission handler.
+      assert.deepEqual(await evaluate(`(async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        try { return stream.getTracks().map(track => [track.kind, track.readyState]); }
+        finally { stream.getTracks().forEach(track => track.stop()); }
+      })()`), [['audio', 'live']]);
       assert.deepEqual((await values()).slice(0, 4), ['balanced', 'fun', 'cosy', 'smart']);
       await select('liveNetwork', 'global');
       await waitUntil(() => read(voice).preferences?.network === 'global', 'Global routing was not persisted');
@@ -78,4 +84,4 @@ async function verify(restart) {
 await verify(false);
 await verify(true);
 console.log(JSON.stringify({ ok: true, fixture, packaged: !!process.env.HALO_PACKAGED_EXE,
-  checks: ['v1 defaults', 'routing isolation', 'Doubao 2/3 presets', 'avatar assets', 'restart persistence'] }));
+  checks: ['synthetic microphone permission', 'v1 defaults', 'routing isolation', 'Doubao 2/3 presets', 'avatar assets', 'restart persistence'] }));

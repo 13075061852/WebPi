@@ -53,7 +53,8 @@ async function* sessionEntries(file, size, hasTitle) {
 // Cache only compact usage records and the display title, never tool results or attachments.
 // Each request still enumerates/stats files to detect additions and removals.
 export class UsageSessionReader {
-  constructor({ maxFiles = 256, maxRows = 50000 } = {}) {
+  constructor({ maxFiles = 256, maxRows = 50000, engine = undefined } = {}) {
+    this.engine = engine;
     this.maxFiles = maxFiles; this.maxRows = maxRows;
     this.cache = new Map(); this.rows = 0; this.reads = 0;
   }
@@ -62,29 +63,34 @@ export class UsageSessionReader {
       this.cache.delete(file); this.rows -= entry.rows.length;
     }
   }
-  async *read(file) {
-    let stat;
-    try { stat = await fs.promises.stat(file, { bigint: true }); }
-    catch (error) { if (error.code === 'ENOENT') return; throw error; }
-    const before = stamp(stat);
-    const hit = this.cache.get(file);
-    if (hit?.stamp === before) {
-      for (let index = 0; index < hit.rows.length; index++) {
-        if (index && index % 256 === 0) await new Promise(resolve => setImmediate(resolve));
-        yield hit.rows[index];
+  async *read(file, projected = undefined) {
+    // Native batches already verified the file version and own their cache.
+    let stat, before;
+    if (!projected) {
+      try { stat = await fs.promises.lstat(file, { bigint: true }); }
+      catch (error) { if (error.code === 'ENOENT') return; throw error; }
+      if (!stat.isFile()) return;
+      before = stamp(stat);
+      const hit = this.cache.get(file);
+      if (hit?.stamp === before) {
+        for (let index = 0; index < hit.rows.length; index++) {
+          if (index && index % 256 === 0) await new Promise(resolve => setImmediate(resolve));
+          yield hit.rows[index];
+        }
+        return;
       }
-      return;
+      if (hit) { this.cache.delete(file); this.rows -= hit.rows.length; }
+      this.reads++;
     }
-    if (hit) { this.cache.delete(file); this.rows -= hit.rows.length; }
-    let rows = [], count = 0, hasTitle = false;
+    let rows = projected ? null : [], count = 0, hasTitle = false;
     const seenJobs = new Set();
     const remember = record => {
       if (rows) { if (rows.length < this.maxRows) rows.push(record); else rows = null; }
       return record;
     };
-    this.reads++;
     try {
-      for await (const obj of sessionEntries(file, Number(stat.size), () => hasTitle)) {
+      const entries = projected || sessionEntries(file, Number(stat.size), () => hasTitle);
+      for await (const obj of entries) {
         if (++count % 256 === 0) await new Promise(resolve => setImmediate(resolve));
         let record;
         const message = obj.message;
@@ -111,7 +117,7 @@ export class UsageSessionReader {
       }
       // Scans visit every file in the same order. Inserting each miss into
       // a full LRU would evict the very next hit, forcing a complete rescan.
-      if (rows && stamp(await fs.promises.stat(file, { bigint: true })) === before) {
+      if (rows && stamp(await fs.promises.lstat(file, { bigint: true })) === before) {
         if (!this.cache.has(file) && this.cache.size < this.maxFiles && this.rows + rows.length <= this.maxRows) {
           this.cache.set(file, { stamp: before, rows }); this.rows += rows.length;
         }

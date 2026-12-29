@@ -1,6 +1,6 @@
 {
   "name": "pi-halo",
-  "version": "1.0.49",
+  "version": "1.0.50",
   "description": "Pi Halo — a celestial desktop console for the pi coding agent",
   "main": "src/main/main.mjs",
   "type": "commonjs",
@@ -8,6 +8,16 @@
     "postinstall": "node scripts/prepare-dev-electron.mjs",
     "start": "node scripts/start.mjs",
     "build:desktop": "node build/desktop-engine.cjs",
+    "build:native": "node build/desktop-engine.cjs",
+    "test:workspace-engine": "node build/desktop-engine.cjs --test && node test/verify-workspace-engine.mjs --native",
+    "test:session-engine": "node build/desktop-engine.cjs --test && node test/verify-session-engine.mjs --native",
+    "bench:sessions": "node test/tools/bench-sessions.mjs",
+    "bench:frames": "node test/e2e/e2e-desktop-frames.mjs",
+    "test:desktop-background": "node test/e2e/e2e-desktop-background.mjs",
+    "bench:uia": "node test/e2e/e2e-desktop-uia.mjs",
+    "bench:system": "node test/tools/bench-system-reader.mjs",
+    "bench:workspace": "node test/tools/bench-workspace.mjs",
+    "bench:changes": "node test/tools/bench-workspace-changes.mjs",
     "test:desktop-engine": "node build/desktop-engine.cjs --test && node test/verify-desktop-engine.mjs --native",
     "test:website-navigation": "node test/e2e/e2e-website-navigation.mjs",
     "test:website-storage": "node test/e2e/e2e-website-storage.mjs",
@@ -58,12 +68,8 @@
         "to": "desktop-tools/halo-desktop.exe"
       },
       {
-        "from": "node_modules/@microsoft/winappcli/bin/win-x64",
-        "to": "desktop-tools/winapp-0.8.0"
-      },
-      {
-        "from": "node_modules/@microsoft/winappcli/LICENSE",
-        "to": "desktop-tools/winapp-0.8.0/LICENSE"
+        "from": "build/generated/halo-workspace.exe",
+        "to": "desktop-tools/halo-workspace.exe"
       }
     ],
     "files": [
@@ -86,7 +92,6 @@
       "!node_modules/pdfjs-dist/build/**/*",
       "!node_modules/pdfjs-dist/web/**/*",
       "!node_modules/pdfkit/.yarn/**/*",
-      "!node_modules/@microsoft/winappcli/**/*",
       "package.json",
       "!tmp/**/*",
       "!test/**/*",
@@ -181,8 +186,5 @@
     "minimatch@9": {
       "brace-expansion": "^2.1.8"
     }
-  },
-  "optionalDependencies": {
-    "@microsoft/winappcli": "0.8.0"
   }
 }

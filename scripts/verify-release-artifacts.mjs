@@ -16,11 +16,33 @@ const asar = require('@electron/asar');
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hash = data => createHash('sha256').update(data).digest('hex');
+// The same payload paths are required for local candidate reuse and NSIS verification.
+export const nativeEnginePaths = Object.freeze({
+  desktopEngine: path.join('resources', 'desktop-tools', 'halo-desktop.exe'),
+  workspaceEngine: path.join('resources', 'desktop-tools', 'halo-workspace.exe'),
+});
 async function hashFile(file) {
   const digest = createHash('sha256');
   for await (const part of fs.createReadStream(file)) digest.update(part);
   return digest.digest('hex');
 }
+
+export async function verifyNativeEngines(payloadDirectory, unpackedDirectory) {
+  const engines = {};
+  for (const [key, relative] of Object.entries(nativeEnginePaths)) {
+    const installed = path.join(payloadDirectory, relative);
+    const built = path.join(unpackedDirectory, relative);
+    for (const file of [installed, built]) {
+      const info = fs.lstatSync(file, { throwIfNoEntry: false });
+      assert.ok(info?.isFile() && info.size > 0, 'Missing or empty native engine: ' + file);
+    }
+    const sha256 = await hashFile(installed);
+    assert.equal(sha256, await hashFile(built), 'Installer contains a stale native engine: ' + relative);
+    engines[key] = { sha256 };
+  }
+  return engines;
+}
+
 function sourceFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(dir, entry.name);
@@ -65,7 +87,7 @@ async function verifyBlockmap(executable, blockmap, expected) {
   return { sha256: sha256.digest('hex'), size: position, chunks: chunks.sizes.length };
 }
 
-export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist'), tag = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : undefined, stageDirectory = process.env.HALO_PACKAGE_STAGE, testBuildVersion } = {}) {
+export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist'), tag = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : undefined, stageDirectory = process.env.HALO_PACKAGE_STAGE, testBuildVersion, reportDirectory = path.join(root, 'test', 'results') } = {}) {
   assert.equal(process.platform, 'win32', 'Verify the Windows installer on Windows');
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   if (tag) assert.equal(tag, `v${manifest.version}`, 'Release tag must match source version');
@@ -116,17 +138,20 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
       assert.ok(!fs.existsSync(payloadDirectory), 'Use a new empty staging path, never an installed app directory');
       fs.mkdirSync(payloadDirectory, { recursive: true });
     }
-    const enginePath = path.join('resources', 'desktop-tools', 'halo-desktop.exe');
-    await extract([payload, '-o' + payloadDirectory, ...(stageDirectory ? [] : ['resources\\app.asar', enginePath])]);
-    const engineHash = await hashFile(path.join(payloadDirectory, enginePath));
-    assert.equal(engineHash, await hashFile(path.join(directory, 'win-unpacked', enginePath)),
-      'Installer contains a stale Rust desktop engine');
+    await extract([payload, '-o' + payloadDirectory, ...(stageDirectory ? [] : ['resources\\app.asar', 'resources\\desktop-tools\\*'])]);
+    const tools = path.join(payloadDirectory, 'resources', 'desktop-tools');
+    assert.deepEqual(fs.readdirSync(tools).sort(), Object.values(nativeEnginePaths).map(file => path.basename(file)).sort(),
+      'Unexpected extra files in installer desktop-tools');
+    const engines = await verifyNativeEngines(payloadDirectory, path.join(directory, 'win-unpacked'));
+    console.log('PASS installer contains the tested desktop and workspace engines');
     const archive = path.join(payloadDirectory, 'resources', 'app.asar');
     assert.ok(fs.existsSync(archive), 'Installed application ASAR is missing');
     const builtArchive = path.join(directory, 'win-unpacked', 'resources', 'app.asar');
     assert.equal(await hashFile(archive), await hashFile(builtArchive), 'Installer payload differs from the tested unpacked app');
     const allowedRoots = new Set(['src', 'assets', 'node_modules', 'package.json']);
     const entries = asar.listPackage(archive).map(file => file.replaceAll('\\', '/').replace(/^\//, ''));
+    assert.ok(!entries.some(file => /(^|\/)node_modules\/@microsoft\/winappcli(?:\/|$)/i.test(file)),
+      'Removed desktop dependency must not be archived');
     for (const file of ['node_modules/cloudflare/index.js', 'node_modules/cloudflare/shims/web.js']) {
       assert.ok(entries.includes(file), 'Missing Cloudflare runtime: ' + file);
       assert.ok(!asar.statFile(archive, path.normalize(file)).unpacked, 'SDK must load from ASAR: ' + file);
@@ -167,13 +192,13 @@ export async function verifyReleaseArtifacts({ directory = path.join(root, 'dist
       blockmap: { file: path.basename(blockmap), sha256: await hashFile(blockmap) },
       latest: { file: 'latest.yml', sha256: await hashFile(updateFile) },
       nativeUi: { sha256: nativeUiHash },
-      desktopEngine: { sha256: engineHash },
+      ...engines,
       archive: { sha256: await hashFile(archive), entries: entries.length, checkedSources, looseFiles },
       assets: [entry.url, path.basename(blockmap), 'latest.yml'],
       ...(stageDirectory ? { stagedExe: path.join(payloadDirectory, testBuildVersion ? 'Pi Halo Test.exe' : 'Pi Halo.exe') } : {}),
     };
-    fs.mkdirSync(path.join(root, 'test', 'results'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'test', 'results', testBuildVersion ? 'test-installer-artifacts.json' : 'release-artifacts.json'), JSON.stringify(report, null, 2) + '\n');
+    fs.mkdirSync(reportDirectory, { recursive: true });
+    fs.writeFileSync(path.join(reportDirectory, testBuildVersion ? 'test-installer-artifacts.json' : 'release-artifacts.json'), JSON.stringify(report, null, 2) + '\n');
     console.log(`PASS installer payload version ${manifest.version}, allowed archive roots and ${checkedSources} current source files`);
     return report;
   } finally {

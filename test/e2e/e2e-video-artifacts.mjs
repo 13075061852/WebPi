@@ -351,22 +351,121 @@ try {
   await waitFor(() => evaluate(`document.querySelector('#pvBody .file-editor-input')?.value === ${JSON.stringify(captions)}`),
     'Clicking the SRT card must open subtitles as plain text');
 
-  // Angle-bracket local links inside chat prose must resolve cleanly and open
-  // preview when present, or show an actionable error toast when moved/deleted.
-  fs.mkdirSync(path.join(workspace, 'output'), { recursive: true });
-  const localDoc = path.join(workspace, 'output', '手册｜客户版.md');
-  const missingDoc = path.join(workspace, 'output', '已删除手册.pdf');
+  // Only an existing, in-project file may get a preview link and delivery card.
+  const outputDir = path.join(workspace, 'output');
+  fs.mkdirSync(outputDir, { recursive: true });
+  const localDoc = path.join(outputDir, '手册｜客户版 (终稿).md');
+  const localPDF = path.join(outputDir, '客户 手册.pdf');
+  const missingDoc = path.join(outputDir, '已迁移 手册.md');
+  const outsideDoc = path.join(fixture, path.basename(missingDoc));
   fs.writeFileSync(localDoc, '# 客户版手册\n内容正常\n');
+  fs.writeFileSync(outsideDoc, '# 项目外内容不得预览');
+  const { PDFDocument } = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  pdf.addPage([300, 200]).drawText('Delivery preview', { x: 32, y: 100 });
+  fs.writeFileSync(localPDF, await pdf.save());
+  const externalLinks = ['https://example.com/manual%20v2.pdf#page=1', 'http://example.org/guide'];
+  const prose = [
+    `请核对 [客户版](<${localDoc.replaceAll('\\', '/')}>) 和 [打印版](output/客户%20手册.pdf#page=1)。`,
+    '也可以 [查看同一份手册](output/手册｜客户版%20%28终稿%29.md)。',
+    `旧稿 [历史手册](<${missingDoc}>)，备份 [同名手册](<${outsideDoc}>)。`,
+    `参考 [在线文档](${externalLinks[0]}) 和 [帮助](${externalLinks[1]})。`,
+  ].join('\n');
   await restore([
     { role: 'user', content: '查看文档', timestamp: 1700000010000 },
-    { role: 'assistant', content: [{ type: 'text', text: `请查看 [《手册｜客户版》](<${normalized(localDoc)}>)，旧稿 [下载旧版 PDF](<${normalized(missingDoc)}>) 已归档。` }], timestamp: 1700000011000 },
+    { role: 'assistant', content: [{ type: 'text', text: prose }], timestamp: 1700000011000 },
   ], 'history-angle-local-links');
-  await waitFor(() => evaluate('document.querySelectorAll(".turn > .md a[href^=\\"halo-preview://local/\\"]").length === 2'), 'Both angle-bracket local links must render with clean halo-preview URLs');
-  assert.equal(await evaluate('[...document.querySelectorAll(".turn > .md a")].some(a => /%26lt%3B|%26gt%3B/i.test(a.getAttribute("href") || ""))'), false, 'Angle-bracket URLs must not contain escaped brackets');
-  await evaluate('document.querySelectorAll(".turn > .md a")[0].click()');
-  await waitFor(() => evaluate('document.querySelector("#pvName")?.textContent === "手册｜客户版.md" && !document.body.classList.contains("preview-collapsed")'), 'Clicking an existing local Markdown link must open the preview pane');
-  await evaluate('document.querySelectorAll(".turn > .md a")[1].click()');
-  await waitFor(() => evaluate('document.querySelector("#toasts")?.textContent.includes("文件不存在")'), 'Clicking a moved/deleted local file link must surface an error toast instead of doing nothing');
+  const unavailable = '.turn > .md .delivery-unavailable';
+  const localLinks = '.turn > .md a[href^="halo-preview://local/"]';
+  const cardPaths = () => evaluate("[...document.querySelectorAll('.turn-artifacts > *')].map(row => row.dataset.artifactPath).sort()");
+  await waitFor(() => evaluate(`document.querySelectorAll('${unavailable}').length === 2 &&
+    document.querySelectorAll('.turn-artifacts .artifact-card').length === 2`), 'Resolve unavailable links before any click');
+  const blockedLinks = await evaluate(`Array.from(document.querySelectorAll('${unavailable}'), el => ({
+    text: el.innerText, href: !!(el.closest('[href]') || el.querySelector('[href]')),
+    copy: !!el.querySelector('button.delivery-copy-path:enabled'), retry: !!el.querySelector('button.delivery-retry:enabled')
+  }))`);
+  assert.match(blockedLinks[0].text, /文件不存在/);
+  assert.match(blockedLinks[1].text, /项目外/);
+  assert.doesNotMatch(blockedLinks[1].text, /文件不存在/);
+  assert.deepEqual(blockedLinks.map(({ href, copy, retry }) => [href, copy, retry]), [[false, true, true], [false, true, false]]);
+  assert.deepEqual(await evaluate(`window.halo.artifactFiles(${JSON.stringify([outsideDoc, missingDoc])})`), { ok: true, data: [] });
+  const blockedRead = await evaluate(`window.halo.readFile(${JSON.stringify(outsideDoc)})`);
+  assert.equal(blockedRead.ok, false);
+  assert.match(blockedRead.error, /超出项目范围/);
+  assert.deepEqual(await cardPaths(), [localDoc, localPDF].map(normalized).sort());
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('.turn > .md a[href^="http"]')].map(a => a.getAttribute('href'))`), externalLinks);
+  const links = await evaluate(`[...document.querySelectorAll('${localLinks}')].filter(a => a.getClientRects().length)
+    .map(a => decodeURIComponent(a.getAttribute('href').slice(21).split('#')[0]))`);
+  assert.deepEqual(links.map(normalized), [localDoc, localPDF, localDoc].map(normalized), 'Strip Markdown delimiters and decode local paths exactly once');
+  assert.equal(await evaluate("document.querySelector('.turn').__texts.at(-1)"), prose);
+
+  const viewport = (width, height) => command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await evaluate("if (!document.body.classList.contains('preview-collapsed')) document.querySelector('#btnPreviewToggle').click()");
+  await waitFor(() => evaluate("document.body.classList.contains('preview-collapsed') && !document.documentElement.classList.contains('layout-motion')"), 'Collapse prior preview');
+  for (const [sizeName, width, height] of [['normal', 1280, 800], ['small', 520, 600]]) {
+    await viewport(width, height);
+    for (const theme of ['light', 'dark']) {
+      await evaluate(`document.documentElement.dataset.theme = '${theme}'; document.dispatchEvent(new CustomEvent('themechange'));
+        document.querySelector('${unavailable}').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+      await sleep(350);
+      const snap = await command('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(reports, `delivery-links-${sizeName}-${theme}.png`), Buffer.from(snap.data, 'base64'));
+      const overflow = await evaluate(`(() => {
+        const area = document.querySelector('#messages').getBoundingClientRect();
+        return [...document.querySelectorAll('#messages,.turn > .md,.turn-artifacts,.artifact-card,${unavailable},${unavailable} button')]
+          .filter(el => {
+            const r = el.getBoundingClientRect();
+            return !r.width || r.left < area.left - 1 || r.right > area.right + 1 || r.right > innerWidth + 1 ||
+              (el.clientWidth && el.scrollWidth > el.clientWidth + 1) ||
+              (el.matches('.delivery-unavailable button') && (r.top < area.top - 1 || r.bottom > area.bottom + 1));
+          }).map(el => el.id || el.className);
+      })()`);
+      assert.deepEqual(overflow, [], `Delivery controls must fit at ${width} × ${height} (${theme})`);
+    }
+  }
+  await viewport(1280, 800);
+  const previewIs = (file, check) => `document.querySelector('#pvName').textContent === ${JSON.stringify(path.basename(file))} &&
+    !document.body.classList.contains('preview-collapsed') && (${check})`;
+  const markdownIs = (file, heading) => previewIs(file, `document.querySelector('#pvBody .md-view h1')?.textContent === '${heading}'`);
+  const clickLink = index => evaluate(`document.querySelectorAll('${localLinks}')[${index}].click()`);
+  await clickLink(0);
+  await waitFor(() => evaluate(markdownIs(localDoc, '客户版手册')), 'Open local Markdown with spaces and parentheses');
+  await clickLink(1);
+  await waitFor(() => evaluate(previewIs(localPDF, "document.querySelector('#pvBody .pdf-page img')?.naturalWidth > 0")), 'Render PDF with page fragment');
+  await clickLink(2);
+  await waitFor(() => evaluate(markdownIs(localDoc, '客户版手册')), 'Open encoded alias in the same preview');
+  fs.writeFileSync(missingDoc, '# 找回的手册');
+  await evaluate(`document.querySelector('${unavailable} .delivery-retry').click()`);
+  const recovered = markdownIs(missingDoc, '找回的手册');
+  await waitFor(() => evaluate(recovered), 'Retry must open the recreated file, never the namesake outside the project');
+  await waitFor(() => evaluate(`document.querySelectorAll('${unavailable}').length === 1 &&
+    document.querySelector('${unavailable}').innerText.includes('项目外') &&
+    document.querySelectorAll('${localLinks}').length === 4`), 'Only the recreated file should regain a preview link');
+
+  // Remove a verified delivery between rendering and clicking. Observe the
+  // entire burst so even short-lived duplicate errors or wrong previews fail.
+  fs.unlinkSync(localPDF);
+  const stale = await evaluate(`(async () => {
+    const names = [], toasts = [];
+    const title = document.querySelector('#pvName');
+    const watch = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        (record.target === title ? names : toasts).push(node.textContent);
+      }
+    });
+    watch.observe(title, { childList: true });
+    watch.observe(document.querySelector('#toasts'), { childList: true });
+    const card = document.querySelector('.turn-artifacts .artifact-pdf');
+    for (let i = 0; i < 5; i++) card.click();
+    await new Promise(resolve => setTimeout(resolve, 600));
+    watch.disconnect();
+    return { names, toasts, inline: document.querySelector('.turn > .md').innerText.includes('文件不存在') };
+  })()`);
+  assert.deepEqual(stale.names, [], 'A deleted card must not replace the current preview');
+  assert.ok(stale.toasts.length <= 1 && (stale.inline || /文件不存在/.test(stale.toasts[0])), JSON.stringify(stale));
+  assert.equal(await evaluate(recovered), true);
+  assert.deepEqual(await evaluate('window.__artifactErrors'), []);
+  console.log('PASS delivery links, scoped previews, retry, stale cards and compact light/dark layouts');
 
   await evaluate('document.documentElement.dataset.theme = "dark"; document.dispatchEvent(new CustomEvent("themechange"))');
   await sleep(400);

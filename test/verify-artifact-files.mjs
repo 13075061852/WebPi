@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createArtifactFileInspector } from '../src/main/artifact-files.mjs';
+import { registerWorkspaceIpc } from '../src/main/ipc/media-and-workspace.mjs';
+import { isInsideWorkspace } from '../src/main/workspace-path.mjs';
+import { checkDeliveryFiles, alternateLinkPath } from '../src/renderer/js/delivery-links.mjs';
+import { localFilePath, replyArtifacts } from '../src/renderer/js/artifacts.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-artifact-files-'));
 const video = Buffer.from('fixture-video-content-A');
@@ -34,6 +38,54 @@ try {
   assert.deepEqual(await call('image.png', { imageHashes: true, mediaMetadata: true }), { file: 'image.png', sha256: digest(video) });
   assert.equal(await call('missing.mp4', { videoHashes: true }), null);
   assert.equal(await inspect('directory', root, { videoHashes: true }), null);
+
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  const handlers = new Map();
+  registerWorkspaceIpc({
+    bridge: { cwd: project }, handle: (name, handler) => handlers.set(name, handler),
+    isInsideProject: file => isInsideWorkspace(project, file),
+  });
+  const handler = handlers.get('halo:artifact-files');
+  const calls = [];
+  const probe = async (files, options) => {
+    calls.push(files);
+    return { ok: true, data: await handler(files, options) };
+  };
+  const check = files => checkDeliveryFiles(files, new Set(files), {}, probe);
+  const outside = path.join(root, 'image.png');
+  const missingOutside = path.join(root, 'unknown.png');
+  const escape = path.join(project, 'escape');
+  const externalDir = path.join(root, 'other');
+  fs.mkdirSync(externalDir);
+  fs.writeFileSync(path.join(externalDir, 'test.md'), 'private');
+  fs.symlinkSync(externalDir, escape, process.platform === 'win32' ? 'junction' : 'dir');
+  const denied = [outside, missingOutside, project, path.join(escape, 'test.md'), path.join(escape, 'gone.md')];
+  assert.deepEqual(await handler(denied), []);
+  const statuses = await check(denied);
+  assert.deepEqual([...statuses.values()].map(row => row.status), ['outside', 'outside', 'directory', 'unavailable', 'unavailable']);
+  assert.ok([...statuses.values()].every(row => !('bytes' in row)));
+  assert.equal(calls.length, 1);
+
+  const report = localFilePath('图 (1).pdf', project);
+  const encoded = localFilePath(encodeURIComponent('图 (1).pdf') + '#page=1', project);
+  fs.writeFileSync(report, 'report');
+  assert.equal((await check([encoded])).get(encoded).file, report);
+  fs.writeFileSync(encoded, 'literal');
+  assert.equal((await check([encoded])).get(encoded).bytes, 7, 'Prefer an exact percent/hash filename');
+  assert.equal(alternateLinkPath('output/%2e%2e/%2F/%5c/%00.png'), 'output/%2e%2e/%2F/%5c/%00.png');
+  assert.equal(alternateLinkPath('output/100%25%2520.png'), 'output/100%%20.png');
+  assert.equal(alternateLinkPath('app.js:12:5'), 'app.js');
+  assert.equal(localFilePath('file:///C:/demo/海报.png', ''), 'C:/demo/海报.png');
+  assert.equal(localFilePath('/C:/demo/海报.png', ''), 'C:/demo/海报.png');
+  assert.equal(localFilePath('file://server/share/test.png', project), null);
+  assert.equal(localFilePath('//server/share/test.png', project), null);
+  assert.deepEqual(replyArtifacts('[图](图 (1).pdf)', project), [report]);
+  assert.deepEqual(replyArtifacts('~~~md\n[示例](图.pdf)\n~~~', project), []);
+  const batch = Array.from({ length: 101 }, (_, i) => 'unknown-' + i + '.md');
+  assert.equal((await check(batch)).size, 101);
+  assert.deepEqual(calls.slice(-2).map(files => files.length), [100, 1]);
+  await assert.rejects(checkDeliveryFiles([report], new Set(), {}, async () => ({ ok: false, error: 'IPC failure' })), /IPC failure/);
 
   const originalFile = path.join(root, 'original.mp4');
   fs.writeFileSync(originalFile, Buffer.from('fixture-video-content-C'));

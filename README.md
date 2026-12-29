@@ -23,7 +23,7 @@
 
 - **项目与对话**　按项目管理会话，切换对话时任务可继续运行，随时查看工具调用、用量和文件改动。
 - **预览与终端**　预览本地网页、图片、视频、Markdown、PDF 和 Office 文档，使用多标签终端运行项目。
-- **模型与创作**　切换账户和模型，使用内置办公技能、语音、图像、[视频](docs/video-providers.md)和[数字人](docs/DIGITAL-HUMAN.md)工具。
+- **模型与创作**　切换账户和模型，使用内置办公技能、语音、图像和[视频](docs/video-providers.md)工具。
 
 部分工具需要 Git、Python 等依赖，详见[环境配置](docs/ENVIRONMENT-SETUP.md)。
 

@@ -25,18 +25,36 @@ npm start
 | `build/generated/` | 原生引擎和安装器生成物。保留 `build/` 中的源码、配置与受校验的 DLL。 |
 | `dist/`、`test/results/` | 安装包、解包产物、验证及发布报告，按[发布流程](RELEASING.md)管理。 |
 
-### Windows 桌面观察引擎
+### Windows 原生引擎
 
-Windows x64 开发机可用稳定版 Rust 工具链（MSVC 或 GNU）执行 `npm run build:desktop`。Cargo 按 `native/desktop/Cargo.lock` 构建，输出到 `build/generated/halo-desktop.exe`。修改 Rust 后需要重新构建。开发启动不会自动下载工具链或等待编译。没有生成物时沿用 WinApp CLI。Windows 安装包构建会自动编译该组件。
+Windows x64 使用稳定版 Rust（MSVC 或 GNU）。修改 Rust 后运行 `npm run build:native`（兼容 `build:desktop`）。两个程序共用 `native/Cargo.toml` 和 `native/Cargo.lock`，输出到 `build/generated/`。开发启动不下载工具链、不等待编译。Windows 打包自动编译并校验 `resources/desktop-tools/` 下的两份 EXE。
 
-首次查询窗口才启动助手。它通过匿名管道处理窗口枚举、状态、可见文字匹配和任务栏位置查询。前台窗口及控件身份发生变化时中止批次。助手不可用时只回退只读查询，已经发出的点击和键盘输入不会重放。会话结束或空闲 30 秒时关闭进程。
+- **桌面观察**　`halo-desktop.exe` 默认只读，查询窗口、任务栏、可见文字和拖放结果。`inspectMode=basic` 读取名称、类型、位置和可用状态。默认完整观察通过独立的 `--uia` 管道读取可见控件、值和控件状态，优先用唯一的 AutomationId 或名称定位，省略敏感字段。会话结束或空闲 30 秒后释放进程。
+- **控件操作**　使用 Rust UI Automation，按当前唯一标识或名称定位。前台及显式后台窗口支持 `invoke`、`fill`，后台不主动切换焦点。定向 `type` 仅用于已聚焦的原生 Edit 或 RichEdit，键盘模式、鼠标和用户接管检测使用 Koffi。提交前复核窗口归属、焦点与用户介入，提交后结果不明返回 `needsReview`，禁止自动重放。组件不兼容时请运行 `npm run build:native` 并重启。
+- **截图与校验**　首次前台截图使用进程内捕获，连续截图、点击区域与续画检查复用 `halo-desktop.exe --frames`。后台截图通过 PrintWindow 仅读取目标窗口，遇到受保护、超时或空白内容时停止。部分硬件加速窗口需切到前台再截图。启动前设 `HALO_DESKTOP_FRAMES=js` 可关闭前台原生帧读取。
+- **Windows 系统读取**　`halo-desktop.exe --system` 每次只读一次注册表 PATH 或 WinINet 代理状态，失败时回退 PowerShell。工具版本验证、代理写入和恢复沿用原有流程。设 `HALO_SYSTEM_READER=js` 可切回原读取方式。
+- **项目文件搜索**　`halo-workspace.exe` 为当前项目的 `@` 补全按需索引名称和路径，不读内容、不落盘。广度优先命中 40 条即停。切换项目或空闲 60 秒后释放进程和监听。超出 20 万条或 64 MiB 索引预算、程序不可用或响应异常时回退到 JS。
+- **文件变化**　Rust 用 `ReadDirectoryChangesW` 监听名称变化，合并主进程的通知。新增、删除、移动或改名后，下次查询只重读受影响的目录。仅修改内容会复用索引。通知溢出或根目录被替换时重建，监听不可用时每次重扫。主进程保留文件树分页和 `fs.watch`，负责内容变化、已展开的隐藏目录和打开中的 `@` 列表刷新。
+- **会话和用量**　独立的 `halo-workspace.exe --sessions` 只读 Pi 的 JSONL，提取会话摘要和用量记录。每批候选文件达到 64 个时启用，小批量沿用 JS，单个文件达到 4 MiB 时摘要也可用 Rust。文件追加时重读旧内容核对前缀，只解析变化的记录。内存缓存随进程空闲 60 秒后释放。计价、去重、归属和会话管理仍由 JS 负责。遇到不兼容文件或进程故障会回退，启动前设 `HALO_SESSION_ENGINE=js` 可全程使用 JS，无需迁移数据。
 
 语音字幕固定到任务栏时使用独立的原生助手实例。开发环境需要已构建的 `halo-desktop.exe`。固定期间约每 1.5 秒读取一次任务栏和控件的矩形，按显示器缩放换算空位。该请求不读取按钮文字或窗口标题，退出固定或挂断即释放实例。
 
 - `npm run test:desktop-engine` 编译并检查原生程序、进程退出、超时、取消和回退。
+- `node test/verify-system-reader.mjs --native` 对照系统读取结果，`node test/verify-desktop-frames.mjs --native` 验证帧协议。`node test/e2e/e2e-desktop-handoff.mjs --native` 在临时前台窗口实测点击、接管、续画和 Esc。
+- `npm run bench:system -- --baseline <可信旧版目录>` 和 `npm run bench:frames -- --baseline <可信旧版目录>` 对照旧版读取耗时。旧版需包含相关的 `src/main`、`src/shared` 模块。截图测试在空闲 Windows 桌面单独运行，报告见 `test/results/system-reader-benchmark.json` 和 `test/results/desktop-frames.json`。
+- `node test/verify-workspace-engine.mjs --native` 复用上一步构建，检查搜索结果与 JS 一致。单独执行可用 `npm run test:workspace-engine`。
+- `node test/verify-session-engine.mjs --native` 对照 Pi 会话、增量读取、异常处理和统计结果。`node test/e2e/e2e-session-engine.mjs` 检查侧栏、用量、改名、删除和回退重启。
+- `npm run bench:sessions -- --baseline <可信旧版目录>` 对照旧版 JS、强制 Rust 和应用实际选择，报告写到 `test/results/session-benchmark.json`。旧版需包含会话与用量模块及其依赖。省略 `--baseline` 时使用当前 JS 实现，加 `--quick` 可缩小样本。
+- `node test/e2e/e2e-file-tree.mjs --native` 在隔离的 Electron 项目验证补全、文件变更、切换和进程退出。
+- `npm run test:treewatch` 验证外部文件操作后的自动刷新、键盘选中项和短窗口滚动。
+- `npm run bench:workspace` 对比 1 万、10 万文件下的 JS、Worker 和 Rust 搜索耗时。包含管道和返回路径校验，不含界面 180 ms 输入防抖。加 `-- --quick` 可用 1,000 个文件快速检查。
+- `npm run bench:changes -- --baseline <可信旧版目录>` 在相同目录交替运行旧版和新版，测量修改完成到首次有效搜索结果的耗时。旧版需包含 `src/main/workspace-*.mjs`、`tree-watch.mjs` 和 `build/generated/halo-workspace.exe`。省略 `--baseline` 时用当前程序模拟旧版整体失效策略。结果保存在 `test/results/workspace-changes.json`。
+- `node test/e2e/e2e-desktop-observation.mjs` 对照基础和完整控件树的读取及后台文字验证。`npm run test:desktop-background` 验证遮挡、裁剪、窗口保护、后台控件操作和焦点保持。
+- `npm run bench:uia` 在临时 WinForms 窗口测量原生控件读取及操作，核对真实回显、控件状态、失焦与敏感字段。可用 `-- --baseline <旧版快照目录>` 比较两版 Rust 引擎。报告位于 `test/results/desktop-uia-native.json`，前台测试须串行。
 - `node test/e2e/e2e-desktop-engine.mjs` 在两个临时 Windows 窗口核对可见文字、中英文输入和连续点击。会使用真实键鼠，请在交互桌面空闲时串行运行。
 - `node test/e2e/e2e-desktop-excel.mjs` 需要桌面版 Microsoft Excel 和已构建的观察引擎。新建独立空白工作簿，单次调用按键逐格输入 45 条乘法口诀。仅在第 90 步后截图并只读核对 A1 至 I9、公式状态和剪贴板序号，测试簿关闭时不保存。
 - `node test/e2e/e2e-desktop-paint.mjs` 使用真实 Windows 画图，请先关闭画图并使用默认画笔。测试 24 笔小象和 45 笔加细节的版本，核对实际笔迹并撤销。可追加 `tmp/` 内可信的基线源码目录（需含 `src/main` 和 `src/shared`），同一画布交替对照各三次。记录中的绘制、截图与调用耗时不含模型响应时间。
+- `node test/e2e/e2e-desktop-paint-color.mjs` 在新建的空白画图窗口中打开“编辑颜色”，验证观察时只返回前台截图、键盘填色后预览正确、取消后画布正常且窗口始终响应。与其他桌面用例串行执行。
 - `node test/e2e/e2e-desktop-handoff.mjs` 在临时窗口用独立的 Windows 输入事件测试用户插手。先运行 `npm run test:desktop-engine`，等待交互桌面空闲，串行执行。核对 1.5 秒空闲期、二次介入、回执与焦点字段匹配、绘画断点、失焦等待、轻微移动和 Esc。截图及记录写入 `test/results/`。
 
 启动与聚焦使用单独的等待策略。`open` 和 `focus` 共用单次调用 10 秒的总时限，连续键鼠活动时单次让渡最多等 3.5 秒。还原最小化窗口前只检查输入是否空闲以及用户是否切走。超时不重启应用，返回当前阶段和已知窗口句柄。`node test/verify-desktop-opening.mjs` 验证异常路径，`node test/e2e/e2e-tool-timeline.mjs` 验证状态展示。

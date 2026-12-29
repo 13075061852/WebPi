@@ -154,7 +154,7 @@ export class EnvironmentManager {
   async detectCurrent() {
     // Keep the environment inherited by new terminals and Pi in sync with the
     // detection result, including when another installer changed PATH recently.
-    const options = { env: this.env, platform: this.platform };
+    const options = { env: this.env, platform: this.platform, arch: this.arch };
     await this.refreshPath(options);
     const result = await this.detect({ ...options, pathRefreshed: true });
     const fallback = this.fallbackAvailable({ platform: result.platform, arch: this.arch, env: this.env });

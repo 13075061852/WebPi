@@ -4,6 +4,7 @@ import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { isolatePi } from './helpers/isolated-pi.mjs';
 import { ConversationIndex } from '../src/main/conversation/conversation-index.mjs';
+import { SessionTurn } from '../src/main/conversation/session-turn.mjs';
 import { conversationTitle, forgetConversation } from '../src/main/conversation/conversation-meta.mjs';
 
 // Real bundled Pi 1.10, private synthetic histories, no model or user account.
@@ -148,7 +149,15 @@ try {
   store.data.serverSessions = {};
   session.messages.push({ role: 'user', content: 'local task' });
   fs.unlinkSync(session.sessionFile);
-  assert.ok((await list(a))[0].running);
+  live.createdAt = 1000;
+  assert.equal((await list(a))[0].modified, live.createdAt);
+  live.turn = new SessionTurn();
+  live.turn.update({ type: 'agent_start' });
+  const [pending] = await list(a);
+  assert.ok(pending.running);
+  assert.equal(pending.modified, live.turn.startedAt);
+  session.messages[0].timestamp = live.turn.startedAt + 300;
+  assert.equal((await list(a))[0].modified, session.messages[0].timestamp);
   session.isStreaming = false;
   assert.deepEqual(await list(a), [], 'Externally deleted idle sessions must not reappear');
   pool.clear();

@@ -452,7 +452,11 @@ try {
   if (process.env.HALO_VIDEO_SETTINGS_ONLY === '1') {
     console.log('PASS video settings navigation, themed native pickers, keyboard/pointer selection, independent drafts and encrypted save/clear');
   } else {
-  // Record a small, valid local video so the test checks decoding/playback, not just a <video> tag.
+  // A covered window can produce a header-only recording. Use the same
+  // foreground setup as the video history fixture before capturing frames.
+  await command('Page.bringToFront');
+  await command('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await until('document.visibilityState === "visible"');
   const clip = await evaluate(recordVideoClip);
   const file = path.join(workspace, `fixture.${clip.ext}`);
   fs.writeFileSync(file, Buffer.from(clip.data, 'base64'));

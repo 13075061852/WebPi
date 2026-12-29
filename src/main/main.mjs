@@ -2,6 +2,8 @@ import { registerGitAndEnvIpc } from './ipc/git-and-env.mjs';
 import { registerMediaAndProxyIpc, registerWorkspaceIpc } from './ipc/media-and-workspace.mjs';
 import { registerPackageIpc } from './ipc/packages.mjs';
 import { shouldRefreshTree } from './tree-watch.mjs';
+import { affectsSearch, createWorkspaceSearch } from './workspace-engine.mjs';
+import { createSessionEngine } from './session-engine.mjs';
 import { isTrustedUIURL } from "./trusted-ui-url.mjs";
 import { rendererEvent } from './renderer-event.mjs';
 import { createAppUpdates } from './app-updates.mjs';
@@ -48,7 +50,6 @@ import { VideoGeneration } from "./video/video-generation.mjs";
 import { VideoConfirmations } from "./video/video-confirmations.mjs";
 import { videoResponse } from "./video/video-preview.mjs";
 import { VideoHistory } from "./video/video-history.mjs";
-import { DigitalHuman } from "./digital-human.mjs";
 import { createLiveSession } from './live/live-session.mjs';
 import { createLiveCaptionWindow } from './live/live-caption-window.mjs';
 import { createLiveSocket } from './live/live-socket.mjs';
@@ -144,16 +145,11 @@ function bootstrap() {
     if (historyRequests.ownsSession(created)) return;
     void globalProxy.addSession(created).catch(error => console.error('[proxy] session configuration failed', error.message));
   });
-  const bridge = new PiBridge(store, { seal, unseal });
+  const bridge = new PiBridge(store, { seal, unseal }, { sessionEngine: createSessionEngine({ adaptive: true }) });
   const videoSettings = new VideoSettings(path.join(os.homedir(), '.pi', 'agent', 'halo-video.json'), { seal, unseal });
   const videoPricing = new VideoPricing();
   const video = new VideoGeneration(videoSettings, path.join(os.homedir(), '.pi', 'agent', 'halo-video-jobs.json'), { pricing: videoPricing });
   const videoHistory = new VideoHistory(() => video.jobs(), { fetchImpl: video.fetch });
-  const digitalHuman = new DigitalHuman(path.join(app.getPath('userData'), 'digital-human'), { readImage: buffer => {
-    const image = nativeImage.createFromBuffer(buffer);
-    if (image.isEmpty()) throw Error('照片无法读取，请选择有效的 JPG、PNG 或 WEBP');
-    return image.getSize();
-  } });
   const videoConfirmations = new VideoConfirmations();
   app.once('before-quit', () => videoConfirmations.dispose());
   video.confirmGeneration = async (request, signal, publish) => {
@@ -205,9 +201,6 @@ function bootstrap() {
     onEscape: id => {
       if (id === bridge.session?.sessionId) void bridge.abort().catch(() => {});
     },
-    appExecutable: path.extname(DIST) === '.asar'
-      ? path.join(process.resourcesPath, 'desktop-tools', 'winapp-0.8.0', 'winapp.exe')
-      : path.join(DIST, 'node_modules', '@microsoft', 'winappcli', 'bin', 'win-x64', 'winapp.exe'),
     getSessionId: () => !quitting && !switchingDesktop && rendererReady && mainWin && !mainWin.isDestroyed()
       ? bridge.session?.sessionId : null,
   });
@@ -676,9 +669,9 @@ function bootstrap() {
   handle("halo:server-reorder", (ids) => servers.reorder(ids));
   handle("halo:server-remove", (id) => switchSession(() => bridge.removeServer(id)));
   registerMediaAndProxyIpc({
-    handle, dialog, session, getMainWin: () => mainWin,
+    handle, session,
     videoSettings, videoConfirmations, video, videoHistory, videoPricing,
-    digitalHuman, globalProxy, storeProxy,
+    globalProxy, storeProxy,
   });
   handle("halo:get-state", () => bridge.publicState());
   let installingVoice;
@@ -824,6 +817,8 @@ function bootstrap() {
   /* 文件树 watcher：项目内文件变化（含外部编辑器修改）时通知渲染层刷新；
    * 失败（EPERM 等）时静默降级 —— 渲染层在工具写入后仍会主动刷新 */
   let treeWatcher = null, treeWatchTimer = null, watchedRoot;
+  let structurePending = false, lastWatchFailure = 0, watchFailed = false;
+  const workspaceSearch = createWorkspaceSearch();
   const listedDirectories = new Set();
   const armTreeWatcher = (dir, firstPage) => {
     try {
@@ -834,20 +829,47 @@ function bootstrap() {
       if (treeWatcher && watchedRoot === root) return;
       disarmTreeWatcher();
       watchedRoot = root;
-      treeWatcher = fs.watch(root, { recursive: true }, (_ev, fname) => {
-        if (!shouldRefreshTree(fname)) {
-          if (!fname) return;
+      const watcher = fs.watch(root, { recursive: true }, (event, fname) => {
+        if (treeWatcher !== watcher) return;
+        workspaceSearch.changed(event, fname);
+        if (structurePending) return;
+        if (!affectsSearch(event, fname) && fname && !shouldRefreshTree(fname)) {
           const parent = path.dirname(String(fname));
           if (!listedDirectories.has(parent === '.' ? '' : parent)) return;
         }
+        const structural = event === 'rename' || !fname;
         clearTimeout(treeWatchTimer);
-        treeWatchTimer = setTimeout(() => emit("halo:tree-changed", {}), LIMITS.TREE_WATCH_DEBOUNCE);
+        // A stream of writes must not keep postponing a pending rename.
+        structurePending = structural;
+        treeWatchTimer = setTimeout(() => {
+          structurePending = false;
+          emit("halo:tree-changed", { structural });
+        }, structural ? 160 : LIMITS.TREE_WATCH_DEBOUNCE);
       });
-    } catch { treeWatcher = null; }
+      treeWatcher = watcher;
+      watcher.once('error', () => {
+        if (treeWatcher !== watcher) return;
+        treeWatcher = null;
+        watchFailed = true;
+        workspaceSearch.invalidate();
+        watcher.close();
+        // Refresh once to recover a lost notification and re-arm the watch.
+        // Avoid an error/refresh loop on filesystems that reject watches.
+        const now = Date.now();
+        if (now - lastWatchFailure > 5000) emit("halo:tree-changed", { structural: true });
+        lastWatchFailure = now;
+      });
+    } catch {
+      treeWatcher = null;
+      watchFailed = true;
+    }
   };
   const disarmTreeWatcher = () => {
+    workspaceSearch.dispose();
+    watchFailed = false;
     clearTimeout(treeWatchTimer);
     treeWatchTimer = null;
+    structurePending = false;
     try { treeWatcher?.close(); } catch {}
     treeWatcher = null;
   };
@@ -973,6 +995,10 @@ function bootstrap() {
     }, terminalMemory);
     app.once("before-quit", () => terminals.dispose());
     registerWorkspaceIpc({
+      searchWorkspace: (root, query, stale) => {
+        if (watchFailed) armTreeWatcher(root, false);
+        return workspaceSearch.search(root, query, stale, !!treeWatcher && root === path.resolve(watchedRoot));
+      },
       handle, shell, clipboard, nativeImage, ClipboardItem,
       bridge, limits: LIMITS, normP, isInsideProject, armTreeWatcher, terminals, terminalMemory,
     });
@@ -1002,7 +1028,7 @@ function bootstrap() {
       try {
         const u = new URL(request.url);
         if (u.hostname === 'video-history') return videoHistory.response(request);
-        if (u.hostname === 'digital-human') return digitalHuman.response(request);
+        if (u.hostname !== 'local' || u.username || u.password || u.port) return new Response("not found", { status: 404 });
         let p = decodeURIComponent(u.pathname);
         if (process.platform === "win32") p = p.replace(/^\//, "");
         p = path.normalize(p);

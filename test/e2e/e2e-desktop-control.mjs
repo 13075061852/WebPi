@@ -74,7 +74,9 @@ async function verify(dir) {
       snapshots.set(phase, snippet(win, win.padX - 240, win.padY - 76, 480, 152));
     }
   }
-  const desktop = createDesktopControl({ getSessionId: () => 'test',
+  // Exercise the in-process capture backend deterministically. The native
+  // foreground and background pipelines have dedicated pixel checks.
+  const desktop = createDesktopControl({ getSessionId: () => 'test', frames: null,
     createCapture: () => {
       const capture = createDesktopCapture();
       return async rect => {
@@ -83,8 +85,7 @@ async function verify(dir) {
         return lastPng;
       };
     },
-    createPointer: () => createDesktopPointer(undefined, { draw, hide: overlay.hide }),
-    appExecutable: path.resolve('node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe') });
+    createPointer: () => createDesktopPointer(undefined, { draw, hide: overlay.hide }) });
   const call = (action, hwnd = a, extra = {}, signal = undefined) => {
     checkFocus();
     return desktop.control('test', { action, hwnd, ...extra }, signal);
@@ -165,7 +166,7 @@ async function verify(dir) {
       const shot = await call('screenshot');
       samples.push(performance.now() - began);
       assert.deepEqual(data(shot), { clickable: true, width: fixture.width, height: fixture.height });
-      assert.equal(memoryShots - priorShots, i + 1, 'Expected in-memory screenshot, no CLI fallback');
+      assert.equal(memoryShots - priorShots, i + 1, 'Expected one in-memory screenshot per request');
       assert.ok(lastPng.equals(Buffer.from(shot.content[1].data, 'base64')), 'Expected exact in-memory PNG');
     }
     const shotTimings = { width: fixture.width, height: fixture.height, memoryShots: memoryShots - priorShots, ...timings(samples) };

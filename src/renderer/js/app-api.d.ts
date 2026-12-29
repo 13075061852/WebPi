@@ -31,7 +31,7 @@ interface AppApi extends PackageActions {
   previewMotion(paused: boolean, settle?: boolean): PanelReply;
   expandForPreview(): PanelReply<boolean>;
   onWinState(callback: (state: { maximized: boolean }) => void): () => void;
-  onTreeChanged(callback: () => void): () => void;
+  onTreeChanged(callback: (change?: { structural?: boolean }) => void): () => void;
   onError(callback: (error: { message: string }) => void): () => void;
   onPiEvent(callback: (payload: {
     event: AppPiEvent; sessionId: string; serverId?: string; cwd?: string; seq?: number;
@@ -75,6 +75,7 @@ interface AppApi extends PackageActions {
   projectAdd(dir: string): PanelReply<AppState>;
   projectsList(options?: { includeRepositories: boolean }): PanelReply<AppProject[]>;
   projectSwitch(cwd: string): PanelReply<AppState>;
+  projectOpenFolder(cwd: string): PanelReply<boolean>;
   projectReorder(cwds: string[]): PanelReply;
   projectRename(cwd: string, name: string): PanelReply;
   projectRemove(cwd: string): PanelReply<{ switched: boolean; state: AppState }>;
@@ -83,8 +84,8 @@ interface AppApi extends PackageActions {
   copyFile(file: string): PanelReply<boolean>;
   readFile(file: string): PanelReply<{ path: string; content: string; truncated: boolean; size: number }>;
   artifactFiles(files: string[], options?: {
-    imageHashes?: boolean; videoHashes?: boolean; mediaMetadata?: boolean; fileMetadata?: boolean;
-  }): PanelReply<(string | { file: string; bytes?: number; sha256?: string })[]>;
+    imageHashes?: boolean; videoHashes?: boolean; mediaMetadata?: boolean; fileMetadata?: boolean; linkStatus?: boolean;
+  }): PanelReply<(string | { file: string; bytes?: number; sha256?: string; status?: string })[]>;
   attachmentFiles(files: string[]): PanelReply<{ file: string; bytes?: number; missing?: boolean }[]>;
   pickAttachments(): PanelReply<{
     files: ((AppFile & { kind: 'file' }) | (AppImage & { kind: 'image' }))[]; skipped: string[];
@@ -126,7 +127,7 @@ type AppWebview = import('electron').WebviewTag;
 type AppElements = Record<string, HTMLElement>
   & Record<'#input', HTMLTextAreaElement>
   & Record<'#authSearch' | '#modelSearch' | '#previewAddress' | '#pvBody .website-toolbar input'
-    | '#digitalHumanEntryToggle' | '#projectName' | '#conversationName' | '#wallpaperTransparency'
+    | '#projectName' | '#conversationName' | '#wallpaperTransparency'
     | '#pkgSearchInput', HTMLInputElement>
   & Record<'button' | '#btnSend' | '#modelRefresh' | '#defModelRefresh' | '.queue-promote' | '.queue-remove, .queue-edit'
     | '.project-new' | '#projectRenameSave' | '#conversationRenameSave' | '.image-prev' | '.image-next'

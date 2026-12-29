@@ -26,6 +26,18 @@ function fixture(initial = [], installerAvailable = true, extra = {}) {
     fail: result => { response = result; apply = false; }, succeed: () => { response = { code: 0 }; apply = true; } };
 }
 
+for (const arch of ['x64', 'arm64', 'ia32']) {
+  const seen = [];
+  await fixture([], false, {
+    arch, refreshPath: async opts => { seen.push(opts.arch); },
+    detect: async opts => {
+      seen.push(opts.arch);
+      return { platform: opts.platform, installer: { available: false }, tools: [] };
+    },
+  }).manager.status();
+  assert.deepEqual(seen, [arch, arch]);
+}
+
 // Fixed package IDs; user installations avoid requiring an administrator for Python/Git.
 for (const id of ids) {
   const args = installArguments(id, {});

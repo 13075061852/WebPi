@@ -44,6 +44,40 @@ response = ({ id, ...fields }, proc) => {
   proc.stdout.write(JSON.stringify({ id, ok: true, data: bars }) + '\n');
 };
 assert.deepEqual(await engine.taskbars(signal), bars);
+const identity = { hwnd: row.hwnd, processId: row.processId, className: row.className };
+const answer = (expected, data) => ({ id, ...fields }, proc) => {
+  assert.deepEqual(fields, { ...identity, ...expected });
+  proc.stdout.write(JSON.stringify({ id, ok: true, data }) + '\n');
+};
+response = answer({ op: 'state' }, row);
+assert.deepEqual(await engine.state(row, signal), row);
+response = answer({ op: 'state' }, null);
+assert.equal(await engine.state(row, signal), null);
+const button = { name: '确定', type: 'Button', x: -123, y: 18, width: 60, height: 40, isEnabled: true, children: [] };
+response = answer({ op: 'inspect', depth: 1 }, [button]);
+assert.deepEqual(await engine.inspect(row, 1, signal), [button]);
+response = answer({ op: 'verifyText', depth: 27, text: ' x 🐱 ' }, true);
+assert.equal(await engine.verifyText(row, ' x 🐱 ', 27, signal), true);
+for (const badDepth of [-1, 0, 1.5, 31, '2']) {
+  assert.equal(await engine.inspect(row, badDepth, signal), undefined);
+  assert.equal(await engine.verifyText(row, 'x', badDepth, signal), undefined);
+}
+for (const badText of ['', '  ', '\ud800', 'a\0', '猫'.repeat(201)]) {
+  assert.equal(await engine.verifyText(row, badText, 12, signal), undefined);
+}
+// Invalid identity or a provider trying to expand the narrow response
+// shape must close the pipe before returning anything to the tool.
+for (const [op, data, read] of [
+  [{ op: 'state' }, { ...row, processId: 7 + row.processId }, helper => helper.state(row, signal)],
+  [{ op: 'inspect', depth: 1 }, [{ ...button, value: 'hidden' }], helper => helper.inspect(row, 1, signal)],
+  [{ op: 'inspect', depth: 1 }, [{ ...button, children: [button] }], helper => helper.inspect(row, 1, signal)],
+  [{ op: 'verifyText', text: 'x', depth: 12 }, 'true', helper => helper.verifyText(row, 'x', 12, signal)],
+]) {
+  response = answer(op, data);
+  const helper = createDesktopEngine({ launch });
+  assert.equal(await read(helper), undefined);
+  assert.ok(children.pop().killed);
+}
 response = success;
 assert.equal(await engine.hasText(row, '目标', signal), false);
 assert.equal(await engine.focusedText(row, '目标', signal), false);
@@ -60,24 +94,41 @@ const rejected = error => ({ id }, proc) =>
   proc.stdout.write(JSON.stringify({ id, ok: false, error }) + '\n');
 response = rejected('focus_unavailable');
 assert.equal(await engine.focusedText(row, exact, signal), undefined);
+response = rejected('paint_dialog');
+const paint = { ...row, className: 'MSPaintApp' };
+await assert.rejects(engine.inspect(paint, 8, signal), /画图弹窗/);
+await assert.rejects(engine.verifyText(paint, '目标', 12, signal), /画图弹窗/);
+await assert.rejects(engine.hasText(paint, '目标', signal), /画图弹窗/);
+await assert.rejects(engine.focusedText(paint, exact, signal), /画图弹窗/);
 response = success;
 assert.equal(await engine.hasText(row, '目标', signal), false, 'unsupported field must not block general UI checks');
 response = rejected('target_changed');
+await assert.rejects(engine.inspect(row, 5, signal), /重新观察/);
+await assert.rejects(engine.verifyText(row, '目标', 12, signal), /重新观察/);
 await assert.rejects(engine.hasText(row, '目标', signal), /重新观察/);
 await assert.rejects(engine.focusedText(row, exact, signal), /重新观察/);
+response = rejected('observation_blocked');
+await assert.rejects(engine.inspect(row, 5, signal), /受保护/);
+await assert.rejects(engine.verifyText(row, '目标', 12, signal), /受保护/);
+await assert.rejects(engine.hasText(row, '目标', signal), /受保护/);
 response = rejected('uia_unavailable');
 assert.equal(await engine.hasText(row, '目标', signal), undefined);
 response = success;
 assert.equal(await engine.hasText(row, '目标', signal), undefined);
 assert.equal(await engine.focusedText(row, exact, signal), undefined);
+assert.equal(await engine.inspect(row, 5, signal), undefined);
+assert.equal(await engine.verifyText(row, '目标', 12, signal), undefined);
+response = answer({ op: 'state' }, row);
+assert.deepEqual(await engine.state(row, signal), row, 'UIA cooldown must not affect Win32 snapshots');
+response = success;
 assert.deepEqual(await engine.list(signal), [row]);
 tick += 1001;
 assert.equal(await engine.hasText(row, '目标', signal), false);
 assert.equal(children.length, 1);
 const fallback = [];
 const control = createDesktopControl({ platform: 'win32', engine, getSessionId: () => 'test',
-  createWindow: () => ({ read: () => ({}), hide: () => {} }),
-  run: async args => { fallback.push(args); return [row]; } });
+  createWindow: () => ({ read: () => ({}), hide: () => {},
+    list(signal) { signal.throwIfAborted(); fallback.push('list'); return [row]; } }) });
 const list = () => control.control('test', { action: 'list' });
 assert.ok(!JSON.stringify(await list()).includes(row.title));
 assert.deepEqual(fallback, []);
@@ -91,12 +142,12 @@ for (const failure of [
 ]) {
   response = failure;
   await list();
-  assert.deepEqual(fallback.pop(), ['list-windows']);
+  assert.deepEqual(fallback.pop(), 'list');
   const n = children.length;
   assert.ok(children.at(-1).killed);
   await list();
   assert.equal(children.length, n, 'cooldown avoids a launch loop');
-  assert.deepEqual(fallback.pop(), ['list-windows']);
+  assert.deepEqual(fallback.pop(), 'list');
   tick += 1001;
 }
 const controller = new AbortController();

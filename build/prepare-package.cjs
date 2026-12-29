@@ -103,11 +103,6 @@ module.exports = function preparePackage(context) {
     if (!fs.existsSync(path.join(project, 'node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node'))) {
       throw Error('Missing Windows desktop window tracking runtime. Run npm ci with optional dependencies enabled.');
     }
-    const winapp = path.join(project, 'node_modules', '@microsoft', 'winappcli');
-    for (const file of ['LICENSE', 'bin/win-x64/winapp.exe', 'bin/win-x64/libHarfBuzzSharp.dll',
-      'bin/win-x64/libSkiaSharp.dll', 'bin/win-x64/WinApp.DevTools.Managed.dll', 'bin/win-x64/WinApp.DevTools.Native.dll']) {
-      if (!fs.existsSync(path.join(winapp, file))) throw Error(`Missing WinApp CLI build input: ${file}. Run npm ci with optional dependencies enabled.`);
-    }
     require('./desktop-engine.cjs')();
   }
   prepareInstaller();

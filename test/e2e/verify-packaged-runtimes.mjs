@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 assert.ok(process.env.HALO_PACKAGED_EXE, 'Set HALO_PACKAGED_EXE to an extracted application outside the checkout');
 const exe = path.resolve(process.env.HALO_PACKAGED_EXE), repository = path.resolve('.');
@@ -21,6 +21,87 @@ const env = {
   TEMP: dir, TMP: dir, PI_CODING_AGENT_DIR: path.join(dir, 'agent'), PI_OFFLINE: '1',
   ELECTRON_RUN_AS_NODE: '1', WRANGLER_SEND_METRICS: 'false', NO_PROXY: '*',
 };
+
+// Use the actual installer payload. A development binary or JS fallback could
+// otherwise hide a missing executable or a stale native protocol.
+function verifyPackagedEngines() {
+  const tools = path.join(path.dirname(exe), 'resources', 'desktop-tools');
+  assert.deepEqual(fs.readdirSync(tools).sort(), ['halo-desktop.exe', 'halo-workspace.exe'],
+    'Only the two native engines should ship under desktop-tools');
+  const run = (file, requests, args = []) => {
+    const output = execFileSync(path.join(tools, file), args, {
+      cwd: dir, env, windowsHide: true, encoding: 'utf8', timeout: 8000,
+      input: requests.map(request => JSON.stringify(request) + '\n').join(''),
+    });
+    return output.trim().split('\n').map(line => JSON.parse(line));
+  };
+  // A nonexistent target exercises the current read-only protocol without
+  // enumerating real windows, reading their contents or sending input.
+  const target = { hwnd: 1, processId: process.pid, className: 'HaloRuntimeFixture', depth: 2 };
+  assert.deepEqual(run('halo-desktop.exe', [
+    { id: 1, op: 'inspect', ...target },
+    { id: 2, op: 'verifyText', text: 'fixture', ...target },
+  ]), [{ id: 1, ok: false, error: 'target_changed' }, { id: 2, ok: false, error: 'target_changed' }]);
+  const rect = { x: -20, y: 0, width: 2, height: 2 };
+  const [frame] = run('halo-desktop.exe', [{ id: 1, op: 'capture', hwnd: 1, processId: process.pid,
+    className: target.className, window: rect, rect }], ['--frames']);
+  assert.ok(frame?.id === 1 && frame.ok === false && frame.error === 'target_changed', 'Missing frame reader protocol');
+  const [background] = run('halo-desktop.exe', [{ id: 1, op: 'captureWindow', hwnd: 1,
+    processId: process.pid, className: target.className, window: rect, rect }], ['--frames']);
+  assert.ok(background?.id === 1 && background.ok === false && background.error === 'target_changed',
+    'Missing native background capture protocol');
+  // No valid window and no commit. Verify support for foreground and background targets.
+  const controls = run('halo-desktop.exe', [
+    { id: 1, op: 'inspectFull', ...target },
+    { id: 2, op: 'invoke', hwnd: 1, processId: process.pid, className: target.className,
+      selector: 'Fixture', pattern: 'invoke' },
+    { id: 3, op: 'fill', hwnd: 1, processId: process.pid, className: target.className,
+      selector: 'Fixture', text: '--literal', background: true },
+  ], ['--uia']);
+  assert.ok(controls.length === 3 && controls.every((row, index) =>
+    row.id === index + 1 && row.ok === false && row.error === 'target_changed'), 'Missing UI Automation protocol');
+  // Probe only the shape. Never include PATH or proxy values in an assertion or log.
+  const [paths] = run('halo-desktop.exe', [{id: 1, op: 'path'}], ['--system']);
+  assert.ok(paths?.id === 1 && paths.ok === true && typeof paths.data?.machineExpand === 'boolean' &&
+    typeof paths.data?.userExpand === 'boolean', 'Missing system reader protocol');
+  console.log('PASS packaged frame, system and UI Automation protocols');
+
+  const root = path.join(dir, 'workspace');
+  const name = '匹配内容.txt';
+  fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(root, name), '');
+  fs.writeFileSync(path.join(root, 'node_modules', name), '');
+  const request = { op: 'searchWatched', root, query: '匹配内容', ignore: ['node_modules'], revision: 0, changes: [] };
+  const replies = run('halo-workspace.exe', [
+    { id: 1, ...request }, { id: 2, ...request }, { id: 3, ...request, changes: [name] },
+  ]);
+  assert.deepEqual(replies.map(r => [r.id, r.ok, r.cached, r.watching, r.refreshed]),
+    [[1, true, false, true, 1], [2, true, true, true, 0], [3, true, true, true, 1]]);
+  for (const reply of replies) {
+    assert.deepEqual(reply.tree, [{ name, path: path.join(root, name), dir: false }]);
+    assert.ok(Number.isSafeInteger(reply.scanned) && reply.scanned > 0);
+  }
+  console.log('PASS packaged desktop and workspace engines, JSONL, UTF-8, ignores and watched index refresh');
+  const files = ['测试会话.jsonl'];
+  const session = path.join(root, files[0]);
+  const original = [
+    { type: 'session', id: 'fixture', cwd: root },
+    { type: 'message', message: { role: 'user', timestamp: 100, content: '中文标题' } },
+    { type: 'message', message: { role: 'assistant', timestamp: 120, content: 'private body', usage: { input: 42 } } },
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n';
+  fs.writeFileSync(session, original);
+  const [summary, cached, usage] = run('halo-workspace.exe',
+    ['summaries', 'summaries', 'usage'].map((op, i) => ({ id: i + 1, op, root, files })), ['--sessions']);
+  assert.ok([summary, cached, usage].every(reply => reply?.ok === true && reply.rows?.length === 1), 'Missing session reader protocol');
+  assert.equal(summary.rows[0].data.first, '中文标题');
+  assert.equal(summary.rows[0].data.messageCount, 2);
+  assert.equal(cached.rows[0].mode, 'hit');
+  assert.equal(usage.rows[0].data.find(row => row.message?.role === 'assistant').message.usage.input, 42);
+  assert.ok(!JSON.stringify([summary, cached, usage]).includes('private body'));
+  assert.equal(fs.readFileSync(session, 'utf8'), original);
+  console.log('PASS packaged session reader, read-only summaries, usage and cache');
+}
+
 fs.writeFileSync(script, String.raw`
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -148,6 +229,7 @@ globalThis.fetch = async () => { throw Error('Runtime smoke must stay offline');
 });
 `);
 try {
+  verifyPackagedEngines();
   const code = await new Promise((resolve, reject) => {
     const child = spawn(exe, [script], { cwd: dir, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const timeout = setTimeout(() => { child.kill(); reject(Error('Packaged runtime smoke timed out')); }, 65000);

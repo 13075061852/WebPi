@@ -1,9 +1,12 @@
-//! Private, read-only JSONL helper. No listeners, commands, input injection
-//! or persisted window metadata. The Electron owner enforces operation timeouts
-//! and rechecks the live HWND before acting on any result.
+//! Private pipe helper. The default protocol is read-only. Only --uia accepts
+//! control actions, with an explicit prepare/commit handshake on the same pipe.
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
+#[cfg(any(windows, test))]
+mod pixels;
+#[cfg(windows)]
+mod system;
 #[cfg(windows)]
 mod win;
 
@@ -25,6 +28,8 @@ enum Request<'a> {
     State(Target<'a>),
     HasText(Target<'a>, &'a str),
     FocusedText(Target<'a>, &'a str),
+    VerifyText(Target<'a>, &'a str, usize),
+    Inspect(Target<'a>, usize),
 }
 
 fn positive(n: &Value) -> Option<u64> {
@@ -37,14 +42,7 @@ fn trim(s: &str) -> &str {
     s.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
 }
 
-fn parse(input: &Value) -> Option<Request<'_>> {
-    let fields = input.as_object()?.len();
-    let op = input["op"].as_str()?;
-    match (op, fields) {
-        ("list", 2) => return Some(Request::List),
-        ("taskbars", 2) => return Some(Request::Taskbars),
-        _ => {}
-    }
+fn parse_target(input: &Value) -> Option<Target<'_>> {
     let target = Target {
         hwnd: positive(&input["hwnd"])?.try_into().ok()?,
         pid: positive(&input["processId"])?.try_into().ok()?,
@@ -56,8 +54,32 @@ fn parse(input: &Value) -> Option<Request<'_>> {
     {
         return None;
     }
+    Some(target)
+}
+
+fn parse(input: &Value) -> Option<Request<'_>> {
+    let fields = input.as_object()?.len();
+    let op = input["op"].as_str()?;
+    match (op, fields) {
+        ("list", 2) => return Some(Request::List),
+        ("taskbars", 2) => return Some(Request::Taskbars),
+        _ => {}
+    }
+    let target = parse_target(input)?;
+    let depth = || {
+        let n = input["depth"].as_u64()?;
+        (1..=30).contains(&n).then_some(n as usize)
+    };
     match (op, fields) {
         ("state", 5) => Some(Request::State(target)),
+        ("inspect", 6) => Some(Request::Inspect(target, depth()?)),
+        ("verifyText", 7) => {
+            let s = input["text"].as_str()?;
+            if trim(s).is_empty() || s.contains('\0') || s.encode_utf16().count() > 200 {
+                return None;
+            }
+            Some(Request::VerifyText(target, s, depth()?))
+        }
         ("hasText", 6) => {
             let s = input["text"].as_str()?;
             if trim(s).is_empty() || s.contains('\0') || s.encode_utf16().count() > 150 {
@@ -77,42 +99,61 @@ fn parse(input: &Value) -> Option<Request<'_>> {
     }
 }
 
+fn message(input: &mut impl BufRead, limit: usize) -> io::Result<Option<Value>> {
+    let mut line = Vec::new();
+    let bytes = input
+        .by_ref()
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut line)?;
+    if bytes == 0 || bytes > limit || !line.ends_with(b"\n") {
+        // Don't interpret the remainder of a partial request as a new one.
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&line).unwrap_or(Value::Null)))
+}
+
+fn reply(output: &mut impl Write, id: u64, result: Reply) -> io::Result<()> {
+    let mut response = match result {
+        Ok(data) => json!({ "id": id, "ok": true, "data": data }),
+        Err(error) => json!({ "id": id, "ok": false, "error": error }),
+    }
+    .to_string();
+    if response.len() + 1 > MAX_REPLY {
+        response = json!({ "id": id, "ok": false, "error": "response_limit" }).to_string();
+    }
+    writeln!(output, "{response}")?;
+    output.flush()
+}
+
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
     mut run: impl FnMut(Request) -> Reply,
 ) -> io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let bytes = input
-            .by_ref()
-            .take(MAX_LINE as u64 + 1)
-            .read_until(b'\n', &mut line)?;
-        if bytes == 0 || bytes > MAX_LINE || !line.ends_with(b"\n") {
-            // Don't interpret the remainder of a partial request as a new one.
-            return Ok(());
-        }
-        let message: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
+    while let Some(message) = message(&mut input, MAX_LINE)? {
         let id = positive(&message["id"]).unwrap_or(0);
         let result = match (id, parse(&message)) {
             (1.., Some(request)) => run(request),
             _ => Err("invalid_request"),
         };
-        let mut response = match result {
-            Ok(data) => json!({ "id": id, "ok": true, "data": data }),
-            Err(error) => json!({ "id": id, "ok": false, "error": error }),
-        }
-        .to_string();
-        if response.len() + 1 > MAX_REPLY {
-            response = json!({ "id": id, "ok": false, "error": "response_limit" }).to_string();
-        }
-        writeln!(output, "{response}")?;
-        output.flush()?;
+        reply(&mut output, id, result)?;
     }
+    Ok(())
 }
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    if let Some(mode) = std::env::args_os().nth(1) {
+        if mode == "--uia" {
+            return win::controls::serve(io::stdin().lock(), io::stdout().lock());
+        }
+        if mode == "--system" {
+            return system::serve(io::stdin().lock(), io::stdout().lock());
+        }
+        if mode == "--frames" {
+            return win::frames::serve(io::stdin().lock(), io::stdout().lock());
+        }
+    }
     #[cfg(windows)]
     let mut desktop = win::Desktop::new();
     serve(io::stdin().lock(), io::stdout().lock(), |request| {
@@ -129,6 +170,32 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_depth_and_literal_drop_text() {
+        let mut input =
+            json!({"id":1,"op":"inspect","hwnd":7,"processId":11,"className":"Test","depth":30});
+        assert!(matches!(parse(&input), Some(Request::Inspect(_, 30))));
+        input["selector"] = json!("Button");
+        assert!(parse(&input).is_none());
+        input.as_object_mut().unwrap().remove("selector");
+        input["op"] = json!("verifyText");
+        assert!(parse(&input).is_none());
+        input["text"] = json!(" 结果 🐱 ");
+        assert!(matches!(
+            parse(&input),
+            Some(Request::VerifyText(_, " 结果 🐱 ", 30))
+        ));
+        for depth in [json!(31), json!(0), json!(1.4), json!("12")] {
+            input["depth"] = depth;
+            assert!(parse(&input).is_none());
+        }
+        input["depth"] = json!(1);
+        for text in [" ", "a\0", &"🐱".repeat(101)] {
+            input["text"] = json!(text);
+            assert!(parse(&input).is_none());
+        }
+    }
 
     #[test]
     fn taskbars_has_no_caller_supplied_target_or_selector() {

@@ -2,7 +2,7 @@ use super::{Reply, Request, Target};
 use serde_json::{json, Value};
 use windows::core::PWSTR;
 use windows::Win32::{
-    Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT},
+    Foundation::{CloseHandle, BOOL, E_ACCESSDENIED, HWND, LPARAM, RECT},
     Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
     System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -18,7 +18,17 @@ use windows::Win32::{
 };
 
 mod automation;
+pub(super) mod controls;
+pub(super) mod frames;
 mod taskbars;
+
+fn observation_error(error: windows::core::Error) -> &'static str {
+    if error.code() == E_ACCESSDENIED {
+        "observation_blocked"
+    } else {
+        "uia_unavailable"
+    }
+}
 
 pub struct Desktop {
     // Only initialized on a UIA request. Never retain an element,
@@ -42,8 +52,14 @@ impl Desktop {
             Request::State(target) => {
                 Ok(snapshot(HWND(target.hwnd as _), Some(&target)).unwrap_or(Value::Null))
             }
+            Request::VerifyText(target, text, depth) => self.observe(&target, |reader, hwnd| {
+                reader.verify_text(hwnd, text, depth).map(Value::Bool)
+            }),
+            Request::Inspect(target, depth) => self.observe(&target, |reader, hwnd| {
+                reader.inspect(hwnd, depth).map(Value::Array)
+            }),
             Request::HasText(target, text) => self.read_text(&target, |reader, hwnd| {
-                reader.contains(hwnd, text).map_err(|_| "uia_unavailable")
+                reader.contains(hwnd, text).map_err(observation_error)
             }),
             Request::FocusedText(target, text) => self.read_text(&target, |reader, hwnd| {
                 reader
@@ -60,6 +76,31 @@ impl Desktop {
         self.automation.as_ref().ok_or("uia_unavailable")
     }
 
+    // A drop target may be behind its source. Never focus it, and never
+    // report an observation from a replaced, hidden or moved window.
+    fn observe(
+        &mut self,
+        target: &Target,
+        read: impl FnOnce(&automation::Reader, HWND) -> windows::core::Result<Value>,
+    ) -> Reply {
+        let hwnd = HWND(target.hwnd as _);
+        let bounds = || {
+            let row = snapshot(hwnd, Some(target)).ok_or("target_changed")?;
+            if row["isMinimized"] != false {
+                return Err("target_changed");
+            }
+            Ok(["x", "y", "width", "height"].map(|key| row[key].as_i64()))
+        };
+        let before = bounds()?;
+        let reader = self.reader()?;
+        reader.check_paint(target)?;
+        let result = read(reader, hwnd);
+        if before != bounds()? {
+            return Err("target_changed");
+        }
+        result.map_err(observation_error)
+    }
+
     fn read_text(
         &mut self,
         target: &Target,
@@ -70,6 +111,7 @@ impl Desktop {
         }
         let reader = self.reader()?;
         let hwnd = foreground(target)?;
+        reader.check_paint(target)?;
         let found = check(reader, hwnd);
         foreground(target)?;
         found.map(Value::Bool)
@@ -130,7 +172,9 @@ fn identity(hwnd: HWND) -> Option<(u32, String)> {
     }
 }
 
-fn snapshot(hwnd: HWND, target: Option<&Target>) -> Option<Value> {
+// Frame probes need the identity and physical rectangle, never the title or
+// executable name. Keep the visibility checks shared with window discovery.
+fn geometry(hwnd: HWND, target: Option<&Target>) -> Option<(u32, String, RECT, bool)> {
     let (pid, class) = identity(hwnd)?;
     if class == "Windows.Internal.Shell.TabProxyWindow"
         || target.is_some_and(|t| t.pid != pid || t.class != class)
@@ -138,9 +182,8 @@ fn snapshot(hwnd: HWND, target: Option<&Target>) -> Option<Value> {
         return None;
     }
     let mut rect = RECT::default();
-    let mut title = [0u16; 2048];
     let mut cloaked = 0u32;
-    let (minimized, len) = unsafe {
+    let minimized = unsafe {
         let minimized = IsIconic(hwnd).as_bool();
         // Keep minimized applications (they can be restored), unlike hidden
         // shell surfaces or applications on another virtual desktop.
@@ -157,8 +200,15 @@ fn snapshot(hwnd: HWND, target: Option<&Target>) -> Option<Value> {
             return None;
         }
         GetWindowRect(hwnd, &mut rect).ok()?;
-        (minimized, GetWindowTextW(hwnd, &mut title))
+        minimized
     };
+    Some((pid, class, rect, minimized))
+}
+
+fn snapshot(hwnd: HWND, target: Option<&Target>) -> Option<Value> {
+    let (pid, class, rect, minimized) = geometry(hwnd, target)?;
+    let mut title = [0u16; 2048];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title) };
     if len <= 0 && target.is_none() {
         return None;
     }
@@ -213,6 +263,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn observation_denial_is_not_provider_failure() {
+        assert_eq!(
+            observation_error(E_ACCESSDENIED.into()),
+            "observation_blocked"
+        );
+        assert_eq!(
+            observation_error(windows::Win32::Foundation::E_ABORT.into()),
+            "uia_unavailable"
+        );
+    }
+
+    #[test]
     fn image_is_a_basename_without_exe_suffix() {
         let name = process_name(std::process::id()).expect("query test executable");
         assert!(!name.contains(['\\', '/']));
@@ -229,6 +291,14 @@ mod tests {
             class: "Missing",
         };
         assert_eq!(engine.run(Request::State(target())), Ok(Value::Null));
+        assert_eq!(
+            engine.run(Request::Inspect(target(), 5)),
+            Err("target_changed")
+        );
+        assert_eq!(
+            engine.run(Request::VerifyText(target(), "x", 12)),
+            Err("target_changed")
+        );
         assert!(engine.automation.is_none());
         assert_eq!(
             engine.run(Request::HasText(target(), "Ready")),

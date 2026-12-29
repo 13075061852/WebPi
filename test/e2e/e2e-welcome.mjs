@@ -166,11 +166,9 @@ try {
   await mouse('#btnPreviewToggle', true);
   await until('chat.clientWidth <= 480 && !chat.inert && !center.inert', 'Split chat and preview');
   await pause(400);
-  await ui('btnDigitalHuman.hidden = false');
   await checkShortcuts();
-  assert.ok(await ui('input.clientWidth > 240 && btnModel.clientWidth > 60 && btnDigitalHuman.getBoundingClientRect().right < btnSend.getBoundingClientRect().left'));
+  assert.ok(await ui('input.clientWidth > 240 && btnModel.clientWidth > 60 && btnModel.getBoundingClientRect().right < btnSend.getBoundingClientRect().left'));
   await shot('split');
-  await ui('btnDigitalHuman.hidden = true');
   await mouse('#btnPreviewToggle', true);
   await until('chat.clientWidth > 900 && center.inert', 'Collapsed preview');
   await pause(400);

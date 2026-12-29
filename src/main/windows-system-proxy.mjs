@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readWindowsSystem } from './windows-system-reader.mjs';
 
 export function windowsProxyState(config) {
   return config.mode === 'proxy'
@@ -8,11 +9,21 @@ export function windowsProxyState(config) {
     : { flags:1, server:'', bypass:'', script:'' };
 }
 export class WindowsSystemProxy {
-  /** @param {{run?: (input: {action:string, state?:object}) => Promise<ReturnType<typeof windowsProxyState>>, platform?: NodeJS.Platform}} [options] */
-  constructor({ run, platform = process.platform } = {}) { this.runner = run; this.platform = platform; }
+  /** @param {{run?: (input: {action:string, state?:object}) => Promise<ReturnType<typeof windowsProxyState>>,
+   * platform?: NodeJS.Platform, arch?: NodeJS.Architecture, readSystem?: typeof readWindowsSystem}} [options] */
+  constructor({ run, platform = process.platform, arch = process.arch, readSystem = readWindowsSystem } = {}) {
+    this.runner = run;
+    this.platform = platform;
+    this.arch = arch;
+    this.readSystem = readSystem;
+  }
   async run(action, state) {
     if (this.runner) return this.runner({action, state});
     if (this.platform !== 'win32') throw Error('系统代理切换目前仅支持 Windows');
+    if (action === 'read') {
+      const snapshot = await this.readSystem('proxy', {platform:this.platform, arch:this.arch});
+      if (snapshot) return snapshot;
+    }
     return new Promise((resolve, reject) => {
       const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',

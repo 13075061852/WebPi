@@ -1,11 +1,15 @@
 import { createRequire } from 'node:module';
 
+const require = createRequire(import.meta.url);
+export function encodeCapture({ pixels, rect: { width, height } }) {
+  const sharp = require('sharp');
+  return sharp(pixels, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
+}
+
 // Only for an identity-checked, foreground window. Coordinates are physical
 // screen pixels, including negative origins on multi-monitor desktops.
 export function createDesktopCapture() {
-  const require = createRequire(import.meta.url);
   const koffi = require('koffi');
-  const sharp = require('sharp');
   const user = koffi.load('user32.dll'), gdi = koffi.load('gdi32.dll');
   const metric = user.func('int GetSystemMetrics(int)');
   const get = user.func('uintptr_t GetDC(uintptr_t)');
@@ -70,8 +74,5 @@ export function createDesktopCapture() {
   }
   // Only screenshots sent to the model need PNG. Local guards compare RGB
   // directly, including the second, smaller sample taken before mouse-down.
-  return Object.assign(async rect => {
-    const { pixels, rect: { width, height } } = raw(rect);
-    return sharp(pixels, { raw: { width, height, channels: 3 } }).png({ compressionLevel: 1 }).toBuffer();
-  }, { raw });
+  return Object.assign(async rect => encodeCapture(raw(rect)), { raw });
 }

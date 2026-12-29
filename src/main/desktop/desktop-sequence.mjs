@@ -63,6 +63,7 @@ function plan(args, frame, resolve) {
 // A plan is validated before any input. Never replay a step that may have
 // already reached an app. All observations and control refs are single-use.
 export async function runSequence({ args, frame, hwnd, pointer, input, signal, validate, resolve, capture, hasText, focus, onStep,
+  sampleLive = undefined,
   isGrid = undefined, onFocus = undefined, handoff = undefined, recover = undefined, focusedText = undefined }) {
   const steps = plan(args, frame, resolve);
   const timingsMs = [];
@@ -79,6 +80,15 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
     guard(point);
     const actual = pointer.checkpoint(handoff ? undefined : cursor);
     if (handoff) cursor = actual;
+  }
+  async function observe(patch, point) {
+    if (sampleLive) {
+      const result = await sampleLive(patch);
+      if (result) return result;
+      guard(point);
+    }
+    const live = await capture(patch.rect);
+    return { live, ...await comparePatch(patch, live) };
   }
   async function waitFor(text) {
     const until = performance.now() + 2000;
@@ -141,8 +151,8 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
           // again, and fail closed if the appearance is still different.
           for (let attempt = 0; attempt < 2; attempt++) {
             check(point);
-            live = await capture(patch.rect);
-            const diff = await comparePatch(patch, live);
+            const diff = await observe(patch, point);
+            live = diff.live;
             check(point);
             if (!diff.changed) break;
             if (attempt) throw Error('目标区域发生变化，请重新观察');
@@ -161,7 +171,7 @@ export async function runSequence({ args, frame, hwnd, pointer, input, signal, v
               // transition already checked above doesn't invalidate the crop.
               const center = (await createFrameSampler(live, patch.rect))(point, true);
               guard(point);
-              if ((await comparePatch(center, await capture(center.rect))).changed) {
+              if ((await observe(center, point)).changed) {
                 throw Error('瞄准时目标发生变化，请重新观察');
               }
             } });

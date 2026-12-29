@@ -3,23 +3,37 @@ const artifactExtension = /\.(?:pdf|docx?|xlsx?|pptx?|png|jpe?g|webp|gif|bmp|ico
 const artifactEnd = new RegExp(artifactExtension + '$', 'i');
 const barePath = new RegExp(String.raw`(?:^|[\s*\`("'：])((?:[a-z]:[\\/]|\/(?!\/))[^\r\n<>|"*\`?]+?${artifactExtension})(?=$|[\s*\`"')（），。；,;])`, 'gim');
 
-export function artifactPath(value, cwd) {
+export function localFilePath(value, cwd) {
   if (typeof value !== 'string') return null;
   let p = value.trim().replace(/^<|>$/g, '').replace(/\\/g, '/');
   if (p.startsWith('halo-preview://local/')) { try { p=decodeURIComponent(p.slice(21)); } catch {return null;} }
-  else if (/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[a-z]:\//i.test(p)) return null;
-  if (!artifactEnd.test(p)) return null;
-  if (!/^(?:[a-z]:\/|\/)/i.test(p)) p = cwd.replace(/\\/g,'/').replace(/\/$/,'')+'/'+p;
-  const parts=[];
-  for(const part of p.split('/')) {if(part==='..')parts.pop();else if(part!=='.')parts.push(part);}
-  return parts.join('/');
-}
-export function replyArtifacts(text, cwd) {
-  const files = new Map();
-  for (const match of text.matchAll(/!?\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\n]+?))\s*\)/g)) {
-    const p=artifactPath(match[1]||match[2],cwd);
-    if(p)files.set(p.toLowerCase(),p);
+  p = p.replace(/^file:\/\/(?=\/[^/])/i, '').replace(/^\/(?=[a-z]:\/)/i, '');
+  if (!p || p.includes('\0') || p.startsWith('//') || (/^[a-z][a-z0-9+.-]*:/i.test(p) && !/^[a-z]:\//i.test(p))) return null;
+  if (!/^(?:[a-z]:\/|\/)/i.test(p)) {
+    if (!cwd) return null;
+    p = cwd.replace(/\\/g,'/').replace(/\/$/,'')+'/'+p;
   }
+  const [root, ...segments] = p.split('/'), parts = [];
+  for (const part of segments) {
+    if (part === '..') parts.pop();
+    else if (part && part !== '.') parts.push(part);
+  }
+  return root + '/' + parts.join('/');
+}
+export function artifactPath(value, cwd) {
+  const file = localFilePath(value, cwd);
+  return file && artifactEnd.test(file) ? file : null;
+}
+export function replyArtifacts(text, cwd, { renderedLinks = false } = {}) {
+  const files = new Map();
+  // The renderer already has the actual link destinations. Don't also treat
+  // part of a link (or an example in a code block) as a second bare file.
+  text = text.replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$/gm, '')
+    .replace(/!?\[[^\]\n]*\]\((?:<([^>\r\n]+)>|((?:[^()\r\n]|\([^()\r\n]*\))+))\)/g, (_, angle, bare) => {
+      const p = !renderedLinks && artifactPath(angle || bare, cwd);
+      if (p) files.set(p.toLowerCase(), p);
+      return '';
+    });
   // Final replies may deliver a path in inline code instead of a Markdown link.
   for (const match of text.matchAll(/`([^`\r\n]+)`/g)) {
     const value=match[1];

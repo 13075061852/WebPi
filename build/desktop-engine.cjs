@@ -3,9 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-function buildDesktopEngine({ test = false } = {}) {
+function buildNativeEngines({ test = false } = {}) {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
-    throw Error('The native desktop engine requires Windows x64');
+    throw Error('The native engines require Windows x64');
   }
   const cwd = path.resolve(__dirname, '..');
   const env = { ...process.env };
@@ -25,14 +25,16 @@ function buildDesktopEngine({ test = false } = {}) {
     env.PATH = path.join(sysroot, 'lib', 'rustlib', host, 'bin', 'self-contained') + path.delimiter + (env.PATH || process.env.PATH);
   }
   const target = path.join(cwd, '.cache', 'rust-build');
-  const args = ['--locked', '--manifest-path', 'native/desktop/Cargo.toml', '--target-dir', target, '--target', host];
+  const args = ['--locked', '--workspace', '--manifest-path', 'native/Cargo.toml', '--target-dir', target, '--target', host];
   const run = command => execFileSync('cargo.exe', [command, ...args, '--release'],
     { windowsHide: true, cwd, stdio: 'inherit', env });
   if (test) run('test');
   run('build');
   const dir = path.join(cwd, 'build', 'generated');
   fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(path.join(target, host, 'release', 'halo-desktop.exe'), path.join(dir, 'halo-desktop.exe'));
+  for (const file of ['halo-desktop.exe', 'halo-workspace.exe']) {
+    fs.copyFileSync(path.join(target, host, 'release', file), path.join(dir, file));
+  }
 }
-if (require.main === module) buildDesktopEngine({ test: process.argv.includes('--test') });
-module.exports = buildDesktopEngine;
+if (require.main === module) buildNativeEngines({ test: process.argv.includes('--test') });
+module.exports = buildNativeEngines;

@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createFocusReader } from './desktop-keyboard.mjs';
 import { createDesktopStatus, statusStyle } from './desktop-status.mjs';
 
-// Load only on first desktop use. All geometry, including WinApp coordinates,
+// Load only on first desktop use. All geometry, including UIA coordinates,
 // is in physical screen pixels. Never use the invisible resize margin as the
 // visible border, or the visible DWM frame as the screenshot origin.
 export function createDesktopWindow() {
@@ -11,6 +11,7 @@ export function createDesktopWindow() {
   const user = koffi.load('user32.dll');
   const dwm = koffi.load('dwmapi.dll');
   const foreground = user.func('uintptr_t GetForegroundWindow()');
+  const hung = user.func('int IsHungAppWindow(uintptr_t)');
   const setForeground = user.func('int SetForegroundWindow(uintptr_t)');
   const showAsync = user.func('int ShowWindowAsync(uintptr_t, int)');
   const enabled = user.func('int IsWindowEnabled(uintptr_t)');
@@ -21,6 +22,16 @@ export function createDesktopWindow() {
   const windowText = user.func('int GetWindowTextW(uintptr_t, void*, int)');
   const visible = user.func('int IsWindowVisible(uintptr_t)');
   const minimized = user.func('int IsIconic(uintptr_t)');
+  const affinity = user.func('int GetWindowDisplayAffinity(uintptr_t, void*)');
+  const kernel = koffi.load('kernel32.dll');
+  const lastError = kernel.func('uint GetLastError()');
+  function canCapture(hwnd) {
+    const flags = new Uint32Array(1);
+    const ok = affinity(hwnd, flags);
+    // Some window types do not support the query. A protected surface or
+    // explicit access denial must never be retried via a different backend.
+    return (ok || lastError() !== 5) && flags[0] === 0;
+  }
   const bounds = user.func('int GetWindowRect(uintptr_t, void*)');
   const attribute = dwm.func('int DwmGetWindowAttribute(uintptr_t, uint, void*, uint)');
   const atPoint = user.func('uintptr_t WindowFromPoint(int64_t)');
@@ -54,6 +65,43 @@ export function createDesktopWindow() {
     const length = windowText(hwnd, text, text.length / 2);
     return text.toString('utf16le', 0, length * 2);
   }
+  // Keep discovery available during a helper restart. Walk top-level windows
+  // only, cap the traversal and recheck each identity before returning it.
+  function list(signal) {
+    const first = user.func('uintptr_t GetTopWindow(uintptr_t)');
+    const sibling = user.func('uintptr_t GetWindow(uintptr_t, uint)');
+    const open = kernel.func('uintptr_t OpenProcess(uint, int, uint)');
+    const query = kernel.func('int QueryFullProcessImageNameW(uintptr_t, uint, void*, void*)');
+    const close = kernel.func('int CloseHandle(uintptr_t)');
+    const seen = new Set(), rows = [], image = Buffer.alloc(65536);
+    for (let hwnd = first(0); hwnd; hwnd = sibling(hwnd, 2 /* GW_HWNDNEXT */)) {
+      signal.throwIfAborted();
+      if (seen.has(hwnd) || seen.size >= 16384) throw Error('窗口列表发生变化，请重新 list');
+      seen.add(hwnd);
+      if (!visible(hwnd) || !owner(hwnd, pid) || !pid[0] || pid[0] === process.pid) continue;
+      const length = className(hwnd, name, 256);
+      if (!length) continue;
+      const win = { hwnd, processId: pid[0], className: name.toString('utf16le', 0, length * 2) };
+      if (win.className === 'Windows.Internal.Shell.TabProxyWindow') continue;
+      const caption = title(hwnd);
+      if (!caption) continue;
+      let processName = 'unknown';
+      const handle = open(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, 0, win.processId);
+      if (handle) {
+        const size = new Uint32Array([image.length / 2]);
+        try {
+          if (query(handle, 0, image, size)) processName =
+            image.toString('utf16le', 0, size[0] * 2).split('\\').at(-1).replace(/\.exe$/i, '');
+        } finally { close(handle); }
+      }
+      const current = read(win);
+      if (current && (!current.hidden || current.minimized)) {
+        rows.push({ ...win, ...current.rect, processName, title: caption,
+          isMinimized: current.minimized, isForeground: current.isForeground });
+      }
+    }
+    return rows;
+  }
   function isGrid(child) {
     const length = className(child, name, 256);
     return !!length && name.toString('utf16le', 0, length * 2) === 'EXCEL7';
@@ -62,8 +110,7 @@ export function createDesktopWindow() {
     return input(stamp) ? stamp[1] : undefined;
   }
   function activate(win, started, launched) {
-    // WinApp UI focus targets controls in an already active window. Ask
-    // Windows to switch applications instead, then verify the live HWND.
+    // Ask Windows to switch applications, then verify the live HWND.
     const state = read(win);
     const { hwnd } = win;
     if (!state || state.hidden || state.isForeground || !enabled(hwnd) ||
@@ -75,7 +122,8 @@ export function createDesktopWindow() {
       showAsync(hwnd, 9 /* SW_RESTORE */);
     }
   }
-  return { read, hit, title, activate, inputStamp, foreground, ...createInputReader(user, inputStamp),
+  return { list, read, hit, title, activate, inputStamp, foreground, canCapture, isHung: hwnd => !!hung(hwnd),
+    ...createInputReader(user, inputStamp),
     focus: createFocusReader(user), isGrid, placement: createPlacement(user, read, minimized, ancestor),
     ...createBorder(user, koffi.load('gdi32.dll')) };
 }

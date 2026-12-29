@@ -9,6 +9,7 @@ import koffi from 'koffi';
 import sharp from 'sharp';
 import { createDesktopControl } from '../../src/main/desktop/desktop-control.mjs';
 import { createDesktopEngine } from '../../src/main/desktop/desktop-engine.mjs';
+import { createDesktopFrames } from '../../src/main/desktop/desktop-frames.mjs';
 import { createDesktopWindow } from '../../src/main/desktop/desktop-window.mjs';
 import { createDesktopPointer } from '../../src/main/desktop/desktop-pointer.mjs';
 import { createDesktopKeyboard } from '../../src/main/desktop/desktop-keyboard.mjs';
@@ -26,6 +27,8 @@ const metric = user.func('int GetSystemMetrics(int)');
 const send = user.func('uint SendInput(uint, void*, int)');
 const native = createDesktopWindow();
 const engine = createDesktopEngine();
+const frameReads = [];
+const frames = process.argv.includes('--native') ? createDesktopFrames({onSample: read => frameReads.push(read)}) : null;
 const overlay = createPointerOverlay();
 const keyboard = createDesktopKeyboard();
 const clip = await createFixtureCapture();
@@ -126,10 +129,9 @@ function draw(frame) {
 }
 
 const desktop = createDesktopControl({
-  engine,
+  engine, frames,
   getSessionId: () => session,
   onEscape: id => escapes.push(id),
-  appExecutable: path.resolve('node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe'),
   createWindow: () => ({ ...native, show: observeStatus }),
   createPointer: () => createDesktopPointer(undefined, { draw, hide: overlay.hide }),
 });
@@ -365,6 +367,14 @@ try {
     for (const phase of Object.keys(colors)) assert.ok(snapshots.has(size + '-' + phase), 'Missing status ' + size + '-' + phase);
   }
   report.captures = [...snapshots.keys()];
+  if (frames) {
+    report.frameReads = Object.fromEntries(['capture','sample','checkInk'].map(op =>
+      [op, frameReads.filter(read => read.op === op && read.native).length]));
+    assert.ok(Object.values(report.frameReads).every(n => n > 0) && frameReads.every(read => read.native),
+      'Expected native capture, live target comparisons and stroke checks without fallback');
+    assert.equal(frames.running, false, 'Escape must release the frame helper');
+    console.log('PASS native frame operations', report.frameReads);
+  }
   fs.writeFileSync('test/results/desktop-handoff.json', JSON.stringify(report, null, 2));
   console.log('PASS real handoff indicators in regular and short windows');
 } finally {

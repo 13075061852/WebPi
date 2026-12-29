@@ -3,13 +3,24 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {parseArgs} from 'node:util';
 import {releaseRoot} from './release-inputs.mjs';
 
-export const packagedChecks=[['verify-packaged-runtimes.mjs'],['e2e-bundled-pi.mjs'],['verify-office-packaged.mjs'],
-  ['e2e-packaged-proxy.mjs'],['e2e-packaged-proxy.mjs','--expect-direct'],['e2e-ui-motion.mjs']];
+export function packagedChecks({full,office,proxy,motion}={}) {
+  const checks=[['verify-packaged-runtimes.mjs'],['e2e-bundled-pi.mjs']];
+  if(full || office)checks.push(['verify-office-packaged.mjs']);
+  if(full || proxy)checks.push(['e2e-packaged-proxy.mjs'],['e2e-packaged-proxy.mjs','--expect-direct']);
+  if(full || motion)checks.push(['e2e-ui-motion.mjs']);
+  return checks;
+}
 
-export async function verifyPackagedRelease({root=releaseRoot,stagedExe}={}) {
+export const packagedOptions={
+  full:{type:'boolean'},office:{type:'boolean'},proxy:{type:'boolean'},motion:{type:'boolean'},
+};
+
+export async function verifyPackagedRelease({root=releaseRoot,stagedExe,options,reportDirectory=path.join(root,'test/results')}={}) {
   if(!stagedExe)throw Error('A verified, extracted HALO_PACKAGED_EXE is required');
+  const checks=packagedChecks(options);
   const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'halo-package-checks-'));
   const system=process.env.SystemRoot||'C:/Windows';
   const env={SystemRoot:system,WINDIR:system,ComSpec:path.join(system,'System32/cmd.exe'),
@@ -24,7 +35,7 @@ export async function verifyPackagedRelease({root=releaseRoot,stagedExe}={}) {
   const results=[];
   try{
     // GUI checks intentionally stay serial: they may own the foreground window.
-    for(const [file,...args] of packagedChecks){
+    for(const [file,...args] of checks){
       const start=Date.now();console.log(`RUN ${file} ${args.join(' ')}`);
       let error;
       const code=await new Promise(resolve=>{
@@ -38,13 +49,14 @@ export async function verifyPackagedRelease({root=releaseRoot,stagedExe}={}) {
     }
     return results;
   }finally{
-    fs.mkdirSync(path.join(root,'test/results'),{recursive:true});
-    fs.writeFileSync(path.join(root,'test/results/packaged-release-checks.json'),JSON.stringify({at:new Date().toISOString(),stagedExe,isolated:true,results},null,2)+'\n');
+    fs.mkdirSync(reportDirectory,{recursive:true});
+    fs.writeFileSync(path.join(reportDirectory,'packaged-release-checks.json'),JSON.stringify({at:new Date().toISOString(),stagedExe,isolated:true,checks,results},null,2)+'\n');
     if(path.dirname(path.resolve(sandbox))!==path.resolve(os.tmpdir())||!path.basename(sandbox).startsWith('halo-package-checks-'))throw Error('Unsafe test cleanup');
     fs.rmSync(sandbox,{recursive:true,force:true,maxRetries:10,retryDelay:300});
   }
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  const report=JSON.parse(fs.readFileSync(path.join(releaseRoot,'test/results/release-artifacts.json'),'utf8'));
-  verifyPackagedRelease({stagedExe:process.env.HALO_PACKAGED_EXE||report.stagedExe}).then(()=>console.log('PACKAGED CHECKS 6/6')).catch(error=>{console.error(error.message);process.exitCode=1;});
+  const {values:options}=parseArgs({options:packagedOptions});
+  const stagedExe=process.env.HALO_PACKAGED_EXE||JSON.parse(fs.readFileSync(path.join(releaseRoot,'test/results/release-artifacts.json'),'utf8')).stagedExe;
+  verifyPackagedRelease({stagedExe,options}).then(results=>console.log(`PACKAGED CHECKS ${results.length}/${packagedChecks(options).length}`)).catch(error=>{console.error(error.message);process.exitCode=1;});
 }

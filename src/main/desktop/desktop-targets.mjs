@@ -16,7 +16,7 @@ function validWindow(win, rect) {
     rect.x + rect.width <= 2147483648 && rect.y + rect.height <= 2147483648;
 }
 
-// WinApp reports physical screen coordinates, including negative monitor origins.
+// UI Automation reports physical screen coordinates, including negative monitor origins.
 // Never clamp an inaccessible control to a different pixel at the window edge.
 function center(node, rect) {
   if (!clickable.has(node.type) && node.isInvokable !== true && node.isSelectable !== true) return;
@@ -59,7 +59,7 @@ export function createTargetCache({ now = () => performance.now() } = {}) {
     const matches = target && (target.processId == null || target.processId === win.processId) &&
       (target.className == null || target.className === win.className);
 
-    // Copy the tree without mutating the CLI response. Iterate instead of
+    // Copy the tree without mutating the provider response. Iterate instead of
     // recursing through arbitrary nested controls. Strip stale refs on replay.
     const windows = tree.windows.map(entry => {
       if (!Array.isArray(entry?.elements)) return entry;

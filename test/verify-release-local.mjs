@@ -2,11 +2,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {waitForExactCI,reusableCandidate,prepareConcurrently,assertReleaseHistoryCoverage} from '../scripts/release-local.mjs';
+import {waitForExactCI,reusableCandidate,prepareConcurrently,candidateFiles} from '../scripts/release-local.mjs';
+import {verifyNativeEngines} from '../scripts/verify-release-artifacts.mjs';
+import {releaseVersion,assertReleaseHistoryCoverage} from '../scripts/check-release-metadata.mjs';
+import {packagedChecks} from '../scripts/verify-packaged-release.mjs';
 import {fileSha256} from '../scripts/release-inputs.mjs';
+
+const pkg={version:'1.0.14'},lock={...pkg,packages:{'':pkg}};
+assert.equal(releaseVersion(pkg,lock),pkg.version);
+assert.throws(()=>releaseVersion({version:'1.0.14-beta'},lock),/stable/);
+assert.throws(()=>releaseVersion(pkg,{...lock,version:'1.0.13'}),/package-lock/);
+assert.throws(()=>releaseVersion(pkg,{...lock,packages:{}}),/root version/);
+const core=[['verify-packaged-runtimes.mjs'],['e2e-bundled-pi.mjs']];
+const proxies=[['e2e-packaged-proxy.mjs'],['e2e-packaged-proxy.mjs','--expect-direct']];
+assert.deepEqual(packagedChecks(),core);
+assert.deepEqual(packagedChecks({proxy:true}),[...core,...proxies]);
+assert.deepEqual(packagedChecks({office:true,motion:true}),[...core,['verify-office-packaged.mjs'],['e2e-ui-motion.mjs']]);
+assert.deepEqual(packagedChecks({full:true,proxy:true}),[...core,['verify-office-packaged.mjs'],...proxies,['e2e-ui-motion.mjs']]);
 
 const sha='a'.repeat(40),other='b'.repeat(40);
 const historyNotes = {version:'1.0.13',date:'2026-10-08T06:03:54Z',body:'Published notes'};
+assert.throws(() => assertReleaseHistoryCoverage([], [historyNotes,historyNotes]), /Duplicate/);
 assertReleaseHistoryCoverage([{tag_name:'v1.0.13'}, {tag_name:'v1.0.15',draft:true}, {tag_name:'v1.0.99',prerelease:true}], [historyNotes]);
 assert.throws(() => assertReleaseHistoryCoverage([{tag_name:'v1.0.13'}], []), /1.0.13.*missing/);
 assert.throws(() => assertReleaseHistoryCoverage([{tag_name:'v1.0.13'}], [{...historyNotes,body:''}]), /missing/);
@@ -47,13 +63,45 @@ assert.equal(builtAfterFailure,false,'Known CI failure must stop starting anothe
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'halo-release-local-fixture-'));
 try{
-  const files=['setup.exe','setup.exe.blockmap','latest.yml','app.asar'].map(name=>path.join(dir,name));
-  for(const file of files)fs.writeFileSync(file,path.basename(file));
+  const files=candidateFiles(dir,'1.0.0');
+  for(const file of files){
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    fs.writeFileSync(file,path.basename(file));
+  }
   const state={passed:true,shippedFingerprint:'same',files:await Promise.all(files.map(async file=>({file,sha256:await fileSha256(file)})))};
   assert.equal(await reusableCandidate(state,'same',files),true);
   assert.equal(await reusableCandidate(state,'new-shipped-input',files),false);
   assert.equal(await reusableCandidate({...state,passed:false},'same',files),false);
   assert.equal(await reusableCandidate({...state,files:state.files.slice(1)},'same',files),false);
+  const unpacked=path.join(dir,'dist','win-unpacked'), payload=path.join(dir,'payload');
+  const engines={desktopEngine:'halo-desktop.exe',workspaceEngine:'halo-workspace.exe'};
+  const tools=path.join('resources','desktop-tools');
+  fs.mkdirSync(path.join(payload,tools),{recursive:true});
+  for(const name of Object.values(engines)){
+    const file=path.join(unpacked,tools,name);
+    assert.ok(files.includes(file), 'Candidate must retain '+name);
+    fs.copyFileSync(file,path.join(payload,tools,name));
+    const old={...state,files:state.files.filter(item=>item.file!==file)};
+    assert.equal(await reusableCandidate(old,'same',files),false,'Reject older candidates missing '+name);
+  }
+  const verified=await verifyNativeEngines(payload,unpacked);
+  for(const [key,name] of Object.entries(engines)){
+    const file=path.join(unpacked,tools,name), installed=path.join(payload,tools,name);
+    assert.equal(verified[key].sha256,await fileSha256(file));
+    fs.writeFileSync(file,'stale');
+    assert.equal(await reusableCandidate(state,'same',files),false);
+    await assert.rejects(verifyNativeEngines(payload,unpacked),/stale native engine/);
+    fs.unlinkSync(file);
+    assert.equal(await reusableCandidate(state,'same',files),false);
+    await assert.rejects(verifyNativeEngines(payload,unpacked),/Missing or empty native engine/);
+    fs.copyFileSync(installed,file);
+    fs.truncateSync(installed,0);
+    await assert.rejects(verifyNativeEngines(payload,unpacked),/Missing or empty native engine/);
+    fs.unlinkSync(installed);
+    await assert.rejects(verifyNativeEngines(payload,unpacked),/Missing or empty native engine/);
+    fs.copyFileSync(file,installed);
+  }
+  assert.equal(await reusableCandidate(state,'same',files),true);
   fs.writeFileSync(files[0],'tampered');assert.equal(await reusableCandidate(state,'same',files),false);
   fs.unlinkSync(files[0]);assert.equal(await reusableCandidate(state,'same',files),false);
 }finally{

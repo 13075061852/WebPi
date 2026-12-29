@@ -2,6 +2,37 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { estimateSubscriptionCost, isSubscriptionProvider } from '../shared/subscription-cost.mjs';
 
+// Batch adjacent files without changing Pi's directory order. The order
+// matters for tied timestamps, model groups and floating-point additions.
+async function* sessionFiles(dir, engine) {
+  if (engine?.disposed) return;
+  let entries;
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+  let names = [];
+  async function* files() {
+    if (engine?.preferBatch(names.length)) {
+      for await (const { start, rows } of engine.batches('usage', dir, names)) {
+        for (let i = 0; i < rows.length; i++) {
+          if (engine.disposed) return;
+          yield { full: path.join(dir, names[start + i]), projected: rows[i]?.data };
+        }
+      }
+    } else {
+      for (const name of names) {
+        if (engine?.disposed) return;
+        yield { full: path.join(dir, name), projected: undefined };
+      }
+    }
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (names.length) { yield* files(); names = []; }
+      yield* sessionFiles(path.join(dir, entry.name), engine);
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) names.push(entry.name);
+  }
+  if (names.length) yield* files();
+}
+
 export async function usageSummary(root, days, modelRuntime, reader) {
     const since = Date.now() - days * 86400000;
     const sessionDetails = [];
@@ -25,46 +56,37 @@ export async function usageSummary(root, days, modelRuntime, reader) {
       map.set(key, a);
     };
     const files = new Set();
-    const scan = async (dir) => {
-      let entries = [];
-      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
-      for (const e of entries) {
-        const full = path.join(dir, e.name);
-        if (e.isDirectory()) { await scan(full); continue; }
-        if (!e.isFile() || !e.name.endsWith(".jsonl")) continue;
-        // 流式逐行处理：会话文件可能很大，整文件读入会撑高内存峰值
-        let cwd = "";
-        let counted = false;
-        let title = "", modified = -Infinity;
-        const usageBySession = new Map();
-        files.add(full);
-        for await (const record of reader.read(full)) {
-          if (record.type === 'session') { cwd = record.cwd || cwd; continue; }
-          if (record.type === 'title') { title = record.title; continue; }
-          if (record.type === 'user') { title ||= record.title; continue; }
-          const m = record;
-          // Session entries use ISO strings, individual child calls use epoch milliseconds.
-          const ts = new Date(m.timestamp ?? "").getTime();
-          if (!Number.isFinite(ts) || ts < since) continue;
-          if (!counted) { sessions++; counted = true; }
-          const key = `${m.provider || "?"}/${m.model || "?"}`;
-          let amount = m.usage.cost?.total || 0;
-          if (isSubscriptionProvider(m.provider)) {
-            if (!catalog.has(key)) catalog.set(key, modelRuntime?.getModel(m.provider, m.model));
-            amount = estimateSubscriptionCost(catalog.get(key), m.usage);
-          }
-          const date = localDate(ts);
-          add(byModel, key, m.usage, amount);
-          add(byDay, date, m.usage, amount);
-          add(usageBySession, "total", m.usage, amount);
-          if (date === todayKey) add(usageBySession, "today", m.usage, amount);
-          modified = Math.max(modified, ts);
-          add(byProject, cwd || "未知项目", m.usage, amount);
+    for await (const { full, projected } of sessionFiles(root, reader.engine)) {
+      let cwd = "";
+      let counted = false;
+      let title = "", modified = -Infinity;
+      const usageBySession = new Map();
+      files.add(full);
+      for await (const record of reader.read(full, projected)) {
+        if (record.type === 'session') { cwd = record.cwd || cwd; continue; }
+        if (record.type === 'title') { title = record.title; continue; }
+        if (record.type === 'user') { title ||= record.title; continue; }
+        const m = record;
+        // Session entries use ISO strings, individual child calls use epoch milliseconds.
+        const ts = new Date(m.timestamp ?? "").getTime();
+        if (!Number.isFinite(ts) || ts < since) continue;
+        if (!counted) { sessions++; counted = true; }
+        const key = `${m.provider || "?"}/${m.model || "?"}`;
+        let amount = m.usage.cost?.total || 0;
+        if (isSubscriptionProvider(m.provider)) {
+          if (!catalog.has(key)) catalog.set(key, modelRuntime?.getModel(m.provider, m.model));
+          amount = estimateSubscriptionCost(catalog.get(key), m.usage);
         }
-        if (counted) sessionDetails.push({ file: full, cwd, name: title || "未命名会话", modified: new Date(modified).toISOString(), ...usageBySession.get("total"), today: usageBySession.get("today") || emptyAgg() });
+        const date = localDate(ts);
+        add(byModel, key, m.usage, amount);
+        add(byDay, date, m.usage, amount);
+        add(usageBySession, "total", m.usage, amount);
+        if (date === todayKey) add(usageBySession, "today", m.usage, amount);
+        modified = Math.max(modified, ts);
+        add(byProject, cwd || "未知项目", m.usage, amount);
       }
-    };
-    await scan(root);
+      if (counted) sessionDetails.push({ file: full, cwd, name: title || "未命名会话", modified: new Date(modified).toISOString(), ...usageBySession.get("total"), today: usageBySession.get("today") || emptyAgg() });
+    }
     reader.prune(files);
     const r4 = (n) => Math.round(n * 10000) / 10000;
     const models = [...byModel.entries()].map(([key, a]) => ({ key, ...a, cost: r4(a.cost) }))

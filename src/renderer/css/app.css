@@ -72,7 +72,6 @@ body:not(.focus-mode):not(.preview-collapsed):not(.preview-auto-collapsed) #layo
 
 .chat-stats > * { flex: none; }
 .chat-actions { display: flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
-.settings-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 /* Scenic themes: each outer pane tints and blurs the wallpaper once. */
 :root[data-wallpaper]:not([data-wallpaper=""]) #app { background: linear-gradient(var(--veil),var(--veil)), var(--wallpaper) center / cover no-repeat; }
 :root[data-wallpaper]:not([data-wallpaper=""]) :is(#titlebar, #sidebar, #center, #chat) {
@@ -370,9 +369,6 @@ body.sb-drawer-open #chat { grid-column: 3; }
 .ws-tree.file-drop-active { outline: 1px dashed var(--txt-dim); outline-offset: -5px; background: rgba(var(--ink-rgb), .025); }
 .ws-tree .trow.file-drop-target { background: rgba(var(--ink-rgb), .1); outline: 1px solid var(--hair-2); border-radius: 6px; }
 .ws-tree[aria-busy="true"] { cursor: progress; }
-
-
-.digital-human-reading > small { font-size: 10px; color: var(--txt-faint); line-height: 1.6; }
 
 .artifact-media-info { display: block; margin-top: 4px; font-size: 11px; line-height: 1.5; color: var(--txt-dim); font-variant-numeric: tabular-nums; }
 
