@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { createLiveSpeech, previewLiveVoice } from '../src/main/live-speech.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
+import { createLiveSpeech, previewLiveVoice } from '../src/main/live/live-speech.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
 import { isLivePreferences, liveDefaults, liveReady, recognitionModels, synthesisModels,
   switchSynthesis, synthesisProvider, allLiveVoices } from '../src/shared/live-voices.mjs';
 import { Socket } from './helpers/live-socket.mjs';

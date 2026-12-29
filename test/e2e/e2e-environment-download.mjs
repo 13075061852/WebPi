@@ -10,8 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { EnvironmentManager } from '../../src/main/environment-manager.mjs';
-import { downloadVerifiedArtifact, PINNED_INSTALLERS } from '../../src/main/environment-fallback.mjs';
+import { EnvironmentManager } from '../../src/main/environment/environment-manager.mjs';
+import { downloadVerifiedArtifact, PINNED_INSTALLERS } from '../../src/main/environment/environment-fallback.mjs';
 
 async function launch() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'halo-environment-download-'));

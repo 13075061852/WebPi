@@ -5,6 +5,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { discardStartupProfile } from '../helpers/electron-app.mjs';
 
 const executableArgument = process.argv.slice(2).find(value => !value.startsWith('--'));
 const executable = path.resolve(executableArgument || 'node_modules/electron/dist/electron.exe');
@@ -98,6 +99,7 @@ try {
   assert.deepEqual(await names(),['Newer','官网 <测试>']);
   await evaluate('setTimeout(()=>window.halo.close(),30);true');
   await waitFor(()=>exitCode!==undefined,'App did not close');
+  assert.equal(exitCode, 0, 'Electron exited abnormally after the conversation checks');
   const saved=JSON.parse(fs.readFileSync(path.join(profile,'halo-settings.json'),'utf8'));
   assert.ok(Object.values(saved.conversationNames).includes('官网 <测试>'));
   console.log(JSON.stringify({ok:true,fixture,checks:['real rename IPC','cancel','literal title rendering','order preserved','reload persistence','light/dark dialog']}));
@@ -106,4 +108,5 @@ try {
   ws?.close();
   if (exitCode === undefined) child.kill();
 }
+await discardStartupProfile(fixture);
 

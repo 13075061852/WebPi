@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { TerminalPool } from '../../src/main/terminal-pool.mjs';
-import { TerminalMemory } from '../../src/main/terminal-memory.mjs';
+import { TerminalPool } from '../../src/main/terminal/terminal-pool.mjs';
+import { TerminalMemory } from '../../src/main/terminal/terminal-memory.mjs';
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-terminal-history-'));
 app.setPath('userData', path.join(directory, 'profile'));
@@ -82,7 +82,7 @@ app.whenReady().then(async () => {
     // Parser handles controls split across IPC writes and leaves alternate-screen
     // drawing/clearing alone. Use the actual renderer terminal and vendor parser.
     const parser = await evaluate(String.raw`(async()=>{
-      const {preserveTerminalHistory}=await import(${JSON.stringify(uri('src/renderer/js/terminal-history.mjs'))});
+      const {preserveTerminalHistory}=await import(${JSON.stringify(uri('src/renderer/js/terminal/terminal-history.mjs'))});
       const t=terms[0],history=preserveTerminalHistory(t),write=s=>new Promise(r=>history.write(s,r));
       await write('\r\nSPLIT_RESET_BEFORE\r\n');await write('\x1b');await write('c');
       await write('\x1b[3');await write('JAFTER_SPLIT_RESET\r\n');

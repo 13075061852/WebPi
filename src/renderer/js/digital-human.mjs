@@ -1,6 +1,6 @@
 /// <reference path="./panel-bridge.d.ts" />
-import { createVoiceRecorder } from './voice-recorder.mjs';
-import { VOICE_SAMPLE_GUIDE, encodeVoiceWav, analyzeVoiceSample, estimateSpeechSeconds, planSpeechSegments } from './voice-sample.mjs';
+import { createVoiceRecorder } from './media/voice-recorder.mjs';
+import { VOICE_SAMPLE_GUIDE, encodeVoiceWav, analyzeVoiceSample, estimateSpeechSeconds, planSpeechSegments } from './media/voice-sample.mjs';
 
 /** @param {{root?:Document, api?:MediaApi, open:()=>void, configure?:()=>void}} options */
 export function initDigitalHuman({ root = document, api = window.halo, open, configure }) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { recognitionSpec, synthesisSpec, voiceParameters } from '../src/main/live-bailian.mjs';
+import { recognitionSpec, synthesisSpec, voiceParameters } from '../src/main/live/live-bailian.mjs';
 import { liveDefaults, switchSynthesis, voicesFor } from '../src/shared/live-voices.mjs';
 
 const input = { format: 'pcm', sample_rate: 16000, heartbeat: true, max_sentence_silence: 450 };

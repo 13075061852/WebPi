@@ -5,7 +5,7 @@ import net from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { GlobalProxy, normalizeProxy } from '../src/main/global-proxy.mjs';
-import { videoDispatcher } from '../src/main/video-http.mjs';
+import { videoDispatcher } from '../src/main/video/video-http.mjs';
 
 const savedEnv = { ...process.env }, original = getGlobalDispatcher();
 const oldHttp = http.globalAgent, oldHttps = https.globalAgent;

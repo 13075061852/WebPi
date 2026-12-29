@@ -5,7 +5,7 @@ import https from 'node:https';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { WebSocketServer } from 'ws';
 import { GlobalProxy } from '../src/main/global-proxy.mjs';
-import { createLiveSpeech, previewLiveVoice } from '../src/main/live-speech.mjs';
+import { createLiveSpeech, previewLiveVoice } from '../src/main/live/live-speech.mjs';
 import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 // Keep the installed ws client, including its deferred HTTP upgrade. Redirect

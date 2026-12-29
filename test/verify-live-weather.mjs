@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { weatherEvidence } from '../src/main/live-weather.mjs';
+import { weatherEvidence } from '../src/main/live/live-weather.mjs';
 
 const station = { city: '慈溪', province: '浙江省', code: 'Az091' };
 const candidates = ['abcde|磁县|河北省|/AHE/cixian.html', 'Az091|慈溪|浙江省|/AZJ/cixi.html|121.29|30.2'];

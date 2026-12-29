@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { weatherQuery } from '../src/main/live-weather-query.mjs';
+import { weatherQuery } from '../src/main/live/live-weather-query.mjs';
 
 for (const [text, location, day] of [
   ['帮我查一下慈溪今天的天气。', '慈溪', 0],

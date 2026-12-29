@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import https from 'node:https';
 import { PassThrough } from 'node:stream';
 import { mock } from 'node:test';
-import { createDoubao } from '../src/main/live-doubao.mjs';
-import { previewLiveVoice } from '../src/main/live-speech.mjs';
+import { createDoubao } from '../src/main/live/live-doubao.mjs';
+import { previewLiveVoice } from '../src/main/live/live-speech.mjs';
 import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 import { Socket } from './helpers/live-socket.mjs';
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { initVideoHistory } from '../src/renderer/js/video-history.mjs';
+import { initVideoHistory } from '../src/renderer/js/video/video-history.mjs';
 
 // Only the DOM/media surface used by this controller is simulated. No Electron,
 // network, generated media, user profiles or billing accounts are accessed.

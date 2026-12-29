@@ -6,7 +6,7 @@ import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKIP_DIRS = new Set(["node_modules", ".git", "vendor", "dist", "out", "tmp", "results"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", ".local", ".cache", "vendor", "dist", "out", "tmp", "results"]);
 const EXTS = new Set([".js", ".mjs", ".cjs"]);
 
 const files = [];

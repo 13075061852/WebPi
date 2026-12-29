@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { batchKeys, createDesktopKeyboard, createFocusReader, validateBatchInput } from '../src/main/desktop-keyboard.mjs';
+import { batchKeys, createDesktopKeyboard, createFocusReader, validateBatchInput } from '../src/main/desktop/desktop-keyboard.mjs';
 
 // Decode only the synthetic test packets. Never load user32 or read real input.
 function fixture(counts = []) {

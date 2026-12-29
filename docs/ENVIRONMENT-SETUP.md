@@ -34,7 +34,7 @@
 
 - 官方备用安装适用于 Windows x64 和 ARM64。Python 和 Git 按当前用户安装。Node.js 位于 `%LOCALAPPDATA%\Pi Halo\environment\node-v<version>-win-<arch>`。
 - 备用下载使用应用当前配置的全局 fetch，按每一次 HTTPS 跳转核对目标域名。不要改回无法返回手动跳转响应的 Electron 会话 fetch。执行前检查大小和固定 SHA-256，失败即清理临时文件。
-- 安装包 URL 和 SHA-256 一起维护于 `src/main/environment-fallback.mjs`，更新时与官方清单或发布校验文件核对。
+- 安装包 URL 和 SHA-256 一起维护于 `src/main/environment/environment-fallback.mjs`，更新时与官方清单或发布校验文件核对。
 
 参考 [WinGet 安装参数](https://learn.microsoft.com/windows/package-manager/winget/install)、[WinGet 错误码](https://github.com/microsoft/winget-cli/blob/master/src/AppInstallerSharedLib/Public/AppInstallerErrors.h)、[Python 当前用户安装参数](https://docs.python.org/3.14/using/windows.html#installing-without-ui)和 [Git 官方静默安装](https://gitforwindows.org/silent-or-unattended-installation)。
 

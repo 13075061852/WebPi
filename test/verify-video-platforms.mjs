@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoHTTP, videoDispatcher } from '../src/main/video-http.mjs';
-import { VIDEO_PROVIDERS, createVideoProviders, validateVideoOptions } from '../src/main/video-providers.mjs';
-import { VideoSettings } from '../src/main/video-settings.mjs';
-import { VideoGeneration } from '../src/main/video-generation.mjs';
+import { VideoHTTP, videoDispatcher } from '../src/main/video/video-http.mjs';
+import { VIDEO_PROVIDERS, createVideoProviders, validateVideoOptions } from '../src/main/video/video-providers.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
+import { VideoGeneration } from '../src/main/video/video-generation.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-platforms-'));
 const key = 'fixture-private-key';

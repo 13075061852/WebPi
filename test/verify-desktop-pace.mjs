@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createDesktopPointer } from '../src/main/desktop-pointer.mjs';
+import { createDesktopPointer } from '../src/main/desktop/desktop-pointer.mjs';
 
 // All devices are virtual. Do not load user32 or send real input.
 const keys = new Set(), presses = [], hides = [], frames = [];

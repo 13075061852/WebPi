@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Socket } from './helpers/live-socket.mjs';
 import { mock } from 'node:test';
-import { createLiveSpeech, previewLiveVoice } from '../src/main/live-speech.mjs';
+import { createLiveSpeech, previewLiveVoice } from '../src/main/live/live-speech.mjs';
 import { liveDefaults, liveLanguages, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 const credentials = { workspaceId: 'llm-offline', apiKey: 'sk-fixture-secret' };

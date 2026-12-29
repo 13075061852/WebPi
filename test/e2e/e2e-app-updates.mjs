@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {createAppUpdates} from '../../src/main/app-updates.mjs';
-import {TerminalPool} from '../../src/main/terminal-pool.mjs';
+import {TerminalPool} from '../../src/main/terminal/terminal-pool.mjs';
 import {terminalUpdateTasks} from '../../src/main/update-terminal-tasks.mjs';
 app.setPath('userData',fs.mkdtempSync(path.join(os.tmpdir(),'halo-update-ui-')));
 app.on('window-all-closed',()=>{});

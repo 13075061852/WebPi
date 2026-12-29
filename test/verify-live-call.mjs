@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setImmediate as flush } from 'node:timers/promises';
-import { initLiveCall } from '../src/renderer/js/live-call.mjs';
-import { showLiveAvatar } from '../src/renderer/js/live-avatar.mjs';
+import { initLiveCall } from '../src/renderer/js/live/live-call.mjs';
+import { showLiveAvatar } from '../src/renderer/js/live/live-avatar.mjs';
 import { allLiveVoices, liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 // Decode local sprite sheets in a controlled order. Never open a real window.
@@ -672,7 +672,7 @@ assert.equal(showLiveAvatar(portraits[0], 'unrecognized'), false);
 assert.equal(portraits[0].style.backgroundImage, '');
 
 globalThis.Image = class { async decode() { throw Error('Unavailable sheet'); } };
-const fallback = await import('../src/renderer/js/live-avatar.mjs?missing-sheet');
+const fallback = await import('../src/renderer/js/live/live-avatar.mjs?missing-sheet');
 const placeholder = new Element();
 fallback.showLiveAvatar(placeholder, liveDefaults.voices.en);
 await flush();

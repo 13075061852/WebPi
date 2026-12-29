@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { captionCommand, captionReply } from '../src/main/live-caption-command.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
+import { captionCommand, captionReply } from '../src/main/live/live-caption-command.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 for (const [text, position] of [

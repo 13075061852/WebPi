@@ -3,8 +3,8 @@ import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { Socket } from './helpers/live-socket.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { voiceLevels } from '../src/main/live-reasoning.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { voiceLevels } from '../src/main/live/live-reasoning.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 const actions = ws => ws.sent.map(frame => frame.header.action);

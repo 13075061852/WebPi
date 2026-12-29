@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
-import { VIDEO_PROVIDERS } from '../../src/main/video-providers.mjs';
+import { VIDEO_PROVIDERS } from '../../src/main/video/video-providers.mjs';
 
 const directory = path.resolve('tmp/video-confirmation');
 fs.mkdirSync(directory, { recursive: true });
@@ -22,7 +22,7 @@ try {
       { model: 'seedance-2.5', resolution: '480P', available: true, currency: 'Credits', unit: 'second', rate: 0.9608 },
       { model: 'sora-2', resolution: '720P', available: false },
     ] };
-  const moduleURL = pathToFileURL(path.resolve('src/renderer/js/video-confirmation.mjs')).href;
+  const moduleURL = pathToFileURL(path.resolve('src/renderer/js/video/video-confirmation.mjs')).href;
   await win.webContents.executeJavaScript(`(async()=>{
     const {mountVideoConfirmation}=await import(${JSON.stringify(moduleURL)});
     window.responses=[]; window.estimates=[]; window.priceQueries=[];

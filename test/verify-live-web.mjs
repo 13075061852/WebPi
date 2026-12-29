@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { webRequest, needsVerification } from '../src/main/live-web-query.mjs';
-import { searchPublicWeb } from '../src/main/live-web.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
+import { webRequest, needsVerification } from '../src/main/live/live-web-query.mjs';
+import { searchPublicWeb } from '../src/main/live/live-web.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 for (const [text, query] of [

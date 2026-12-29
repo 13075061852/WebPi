@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createLiveMedia } from '../src/renderer/js/live-media.mjs';
-import { createLiveProcessor, maxPlaybackBytes } from '../src/renderer/js/live-processor.mjs';
+import { createLiveMedia } from '../src/renderer/js/live/live-media.mjs';
+import { createLiveProcessor, maxPlaybackBytes } from '../src/renderer/js/live/live-processor.mjs';
 
 function pcm(value, samples = 480) {
   const data = new DataView(new ArrayBuffer(samples * 2));
@@ -124,7 +124,7 @@ globalThis.AudioWorkletProcessor = class {
   port = { postMessage: (data, transfer) => this.send(structuredClone(data, { transfer })) };
 };
 globalThis.registerProcessor = (name, ctor) => { assert.equal(name, 'halo-live-pcm'); Worklet = ctor; };
-await import('../src/renderer/js/live-processor.mjs?worklet');
+await import('../src/renderer/js/live/live-processor.mjs?worklet');
 delete globalThis.registerProcessor;
 delete globalThis.AudioWorkletProcessor;
 

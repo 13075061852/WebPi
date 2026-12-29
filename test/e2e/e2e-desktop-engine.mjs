@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startDesktopTarget, until } from './desktop-target.mjs';
-import { createDesktopEngine } from '../../src/main/desktop-engine.mjs';
-import { createDesktopControl } from '../../src/main/desktop-control.mjs';
+import { createDesktopEngine } from '../../src/main/desktop/desktop-engine.mjs';
+import { createDesktopControl } from '../../src/main/desktop/desktop-control.mjs';
 
 assert.equal(process.platform, 'win32');
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-engine-'));

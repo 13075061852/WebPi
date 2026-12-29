@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
-import { quotaAuthExpired, quotaFailure } from '../src/main/quota-auth.mjs';
-import { fetchGoogleUltraQuota } from '../src/main/quota-google-ultra.mjs';
+import { quotaAuthExpired, quotaFailure } from '../src/main/quota/quota-auth.mjs';
+import { fetchGoogleUltraQuota } from '../src/main/quota/quota-google-ultra.mjs';
 
 const cred = {
   type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', dpopKey: { d: 'fixture-private' },

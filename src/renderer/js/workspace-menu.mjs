@@ -1,5 +1,5 @@
 import { WORKSPACE_CATEGORIES, buildWorkspaceSwitcherData, resolveSwitcherSelection } from './workspace-switcher.mjs';
-import { editingComposition, mountConversationList, navigationIndex } from './conversation-list.mjs';
+import { editingComposition, mountConversationList, navigationIndex } from './conversation/conversation-list.mjs';
 
 const WS_CATEGORY_ICONS = {
   project: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',

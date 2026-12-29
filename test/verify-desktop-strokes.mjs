@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { planStrokes } from '../src/main/desktop-strokes.mjs';
+import { planStrokes } from '../src/main/desktop/desktop-strokes.mjs';
 
 const bounds = { x: 0, y: 0, width: 800, height: 600 };
 const stroke = path => planStrokes([path], bounds)[0];

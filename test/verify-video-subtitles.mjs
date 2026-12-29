@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { listBuiltinSkills, builtinDeliveryPolicy, filterBuiltinSkills } from '../src/main/builtin-skills.mjs';
-import { videoSubtitlesTool, resolveSubtitleScript } from '../src/main/video-subtitles.mjs';
+import { videoSubtitlesTool, resolveSubtitleScript } from '../src/main/video/video-subtitles.mjs';
 import { createArtifactFileInspector } from '../src/main/artifact-files.mjs';
 import { readEditableFile } from '../src/main/text-file-editor.mjs';
 import { artifactPath, replyArtifacts } from '../src/renderer/js/artifacts.mjs';

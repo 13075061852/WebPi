@@ -5,6 +5,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { discardStartupProfile } from '../helpers/electron-app.mjs';
 
 const executableArgument = process.env.HALO_PACKAGED_EXE;
 const executable = path.resolve(executableArgument || 'node_modules/electron/dist/electron.exe');
@@ -450,9 +451,11 @@ try {
   fs.writeFileSync(path.join(fixture,'motion-report.json'),JSON.stringify(report,null,2));
   console.log(JSON.stringify({ok:true,fixture,results:results.map(r=>({name:r.name,motion:[...r.transitions,...r.live].map(t=>({frames:t.frames,maxGap:t.maxGap,duration:Math.round(t.slideEnd-t.motionStart)})),modal:r.modals.map(t=>({frames:t.frames,maxGap:t.maxGap,duration:Math.round(t.finished-t.motionStart)}))}))}));
   await evaluate('setTimeout(()=>window.halo.close(),30);true');await waitFor(()=>exitCode!==undefined,'App did not close');
+  assert.equal(exitCode, 0, 'Electron exited abnormally after the motion checks');
 
 } finally {
   fs.writeFileSync(path.join(fixture, 'process.log'), output);
   ws?.close();
   if (exitCode === undefined) child.kill();
 }
+await discardStartupProfile(fixture);

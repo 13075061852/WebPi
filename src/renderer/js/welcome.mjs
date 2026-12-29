@@ -1,7 +1,7 @@
 import { quickPrompts, starterPrompts } from './starter-prompts.mjs';
 import { initWelcomeCat } from './welcome-cat.mjs';
 
-/** @param {{input: HTMLTextAreaElement, drafts: ReturnType<typeof import('./composer-drafts.mjs').createComposerDrafts>, isReady: () => boolean, resizeComposer: () => void}} options */
+/** @param {{input: HTMLTextAreaElement, drafts: ReturnType<typeof import('./composer/composer-drafts.mjs').createComposerDrafts>, isReady: () => boolean, resizeComposer: () => void}} options */
 export function initWelcome({ input, drafts, isReady, resizeComposer }) {
   const messages = document.getElementById('messages');
   const suggestions = document.getElementById('welcomeSuggestions');

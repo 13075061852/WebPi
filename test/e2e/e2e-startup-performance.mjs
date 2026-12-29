@@ -5,6 +5,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { discardStartupProfile } from '../helpers/electron-app.mjs';
 
 const dev = process.argv.includes('--dev');
 const source = dev || process.argv.includes('--source');
@@ -12,6 +13,7 @@ const args = process.argv.slice(2).filter(arg => !['--source', '--dev'].includes
 const exe = path.resolve(args[0] || (source ? 'node_modules/electron/dist/electron.exe' : 'dist/win-unpacked/Pi Halo.exe'));
 const runs = Number(args[1] || 3);
 const label = args[2] || 'current';
+assert.ok(!/[\\/]/.test(label), 'Use a label without path separators');
 if (!dev) assert.ok(fs.existsSync(exe), `Missing executable: ${exe}`);
 const parent = path.resolve('tmp/startup-performance');
 fs.mkdirSync(parent, { recursive: true });
@@ -87,6 +89,7 @@ for (let run = 0; run < runs; run++) {
     ws?.close(); child.kill();
     await Promise.race([once(child, 'exit').catch(() => {}), sleep(4000)]);
   }
+  if (child.exitCode !== null || child.signalCode !== null) await discardStartupProfile(dir);
 }
 const median = key => results.map(r => r[key]).sort((a, b) => a - b)[Math.floor(results.length / 2)];
 const report = { label, source, executable: results[0].executable, root, results, medianMainPageMs: median('mainPageMs'), medianCoreReadyMs: median('coreReadyMs'), medianWindowShownMs: median('windowShownMs') };

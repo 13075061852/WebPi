@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseSearchResults } from '../src/main/live-search-results.mjs';
+import { parseSearchResults } from '../src/main/live/live-search-results.mjs';
 
 const ddg = (url, title = '标题', snippet = '摘要', cls = '') => `
   <div class="result results_links web-result ${cls}">

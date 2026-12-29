@@ -5,6 +5,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { discardStartupProfile } from '../helpers/electron-app.mjs';
 
 const executableArgument = process.argv.slice(2).find(value => !value.startsWith('--'));
 const executable = path.resolve(executableArgument || 'node_modules/electron/dist/electron.exe');
@@ -106,3 +107,4 @@ try {
   ws?.close();
   if (exitCode === undefined) child.kill();
 }
+await discardStartupProfile(fixture);

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoSettings } from '../src/main/video-settings.mjs';
-import { VideoGeneration } from '../src/main/video-generation.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
+import { VideoGeneration } from '../src/main/video/video-generation.mjs';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-billing-'));
 try {
   const settings = new VideoSettings(path.join(root,'settings.json'), {seal:v=>v,unseal:v=>v});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { mountHistoryPager } from '../src/renderer/js/history-pager.mjs';
+import { mountHistoryPager } from '../src/renderer/js/conversation/history-pager.mjs';
 
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8');
 const start = source.indexOf('  await new Promise((resolve, reject)', source.indexOf('async function restoreHistory('));

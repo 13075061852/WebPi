@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { quotaAuthExpired, quotaFailure } from '../src/main/quota-auth.mjs';
-import { fetchCopilotQuota } from '../src/main/quota-copilot.mjs';
+import { quotaAuthExpired, quotaFailure } from '../src/main/quota/quota-auth.mjs';
+import { fetchCopilotQuota } from '../src/main/quota/quota-copilot.mjs';
 
 const github = { type: 'oauth', refresh: 'fixture-github', access: 'fixture-inference', expires: 1 };
 const tenant = { ...github, enterpriseUrl: 'example-co.ghe.com', refresh: 'fixture-tenant' };

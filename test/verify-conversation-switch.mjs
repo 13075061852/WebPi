@@ -1,4 +1,4 @@
-import { syncConversationSelection } from '../src/renderer/js/conversation-selection.mjs';
+import { syncConversationSelection } from '../src/renderer/js/conversation/conversation-selection.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';

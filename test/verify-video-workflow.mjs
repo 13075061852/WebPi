@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoSettings } from '../src/main/video-settings.mjs';
-import { VideoGeneration, videoTool } from '../src/main/video-generation.mjs';
-import { videoModelDefaults } from '../src/main/video-providers.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
+import { VideoGeneration, videoTool } from '../src/main/video/video-generation.mjs';
+import { videoModelDefaults } from '../src/main/video/video-providers.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-workflow-'));
 const crypto = { seal: value => Buffer.from(value).toString('base64'), unseal: value => Buffer.from(value, 'base64').toString() };

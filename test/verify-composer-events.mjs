@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { userMessageParts, userMessageText } from '../src/renderer/js/user-message.mjs';
 import { fileIconFor } from '../src/renderer/js/file-icons.mjs';
 import { formatFileSize } from '../src/renderer/js/file-size.mjs';
-import { createComposerDrafts } from '../src/renderer/js/composer-drafts.mjs';
+import { createComposerAttachments, toPiImage } from '../src/renderer/js/composer/composer-attachments.mjs';
+import { createComposerDrafts } from '../src/renderer/js/composer/composer-drafts.mjs';
 
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8').replaceAll('\r\n', '\n');
 function extract(start, end) {
@@ -28,7 +29,7 @@ function harness() {
     $: selector => ({ '#input': input, '#attachRow': attachments, '#messages': messages, '#projList': node() })[selector] || node(),
     $$: () => [], document: { createElement: node },
     window: { __piDebug: { ignored: 0 }, halo: Object.fromEntries(['prompt', 'steer', 'followUp', 'projectAdd', 'projectSwitch', 'pickAttachments', 'droppedFileInfo'].map(method => [method, (...args) => invoke(method, ...args)])) },
-    currentPreviewContext: () => null, toPiImage: img => ({ type: 'image', mimeType: img.mediaType, data: img.data }),
+    currentPreviewContext: () => null, toPiImage,
     esc: x => x, trunc: x => x, fileIconFor, formatFileSize, openImagePreview() {}, closeMentions() {},
     historyRail: null,
     renderUserMsg: (text, images) => {
@@ -39,8 +40,6 @@ function harness() {
     ensureTurn: () => { order.push('turn-start'); return {}; }, collapseThink() {},
     setStreamingUI: value => { S.streaming = value; },
     applyState: state => { context.composerDrafts.activate(state); S.state = state; }, scrollDown() {},
-    IMG_DOWNSCALE: { maxBytes: 10, maxEdge: 16, quality: 0.8 },
-    downscaleImage: (...args) => invoke('downscale', ...args),
     requestAnimationFrame: callback => setImmediate(callback),
     toast: message => notices.push(message), refreshSessionsDebounced() {},
     loadTree: async () => {}, loadSessions: async () => {}, loadResources: async () => {}, loadProjects: async () => {},
@@ -48,7 +47,6 @@ function harness() {
   });
   for (const [start, end] of [
     ['async function send(', '\nfunction renderUserMsg('],
-    ['const IMAGE_SNIFF =', '\nfunction downscaleImage('],
     ['function onMessageStart(', '\nfunction onMessageUpdate('],
     ['function renderAttachments()', '\n/* ---- project'],
     ['function autoGrow()', '\nfunction scrollDown('],
@@ -59,6 +57,10 @@ function harness() {
     ['async function switchProject(cwd)', '\n/* ===='],
   ]) vm.runInContext(extract(start, end), context);
   context.composerDrafts = createComposerDrafts({ input, state: S, render() { context.renderAttachments(); context.autoGrow(); } });
+  Object.assign(context, createComposerAttachments({
+    composerDrafts: context.composerDrafts, api: context.window.halo, toast: context.toast, trunc: context.trunc,
+    createReader: () => new context.FileReader(), downscale: (...args) => invoke('downscale', ...args),
+  }));
   context.composerDrafts.activate(S.state);
   const draft = (text, images = [], files = []) => { input.value = text; S.images = images; S.files = files; context.autoGrow(); context.renderAttachments(); };
   return { context, input, messages, S, calls, rows, order, notices, draft };
@@ -172,9 +174,10 @@ for (const accepted of [false, true]) {
   const h = harness(), first = h.S.state;
   h.draft('with image');
   const picking = h.context.attachFiles();
-  h.calls[0].resolve({ ok: true, data: { files: [{ ...image, data: 'A'.repeat(24) }, { ...fileA, kind: 'file' }] } });
+  h.calls[0].resolve({ ok: true, data: { files: [{ ...image, data: 'A'.repeat(600 * 1024) }, { ...fileA, kind: 'file' }] } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.calls[1].method, 'downscale');
+  assert.deepEqual(h.calls[1].args.slice(1), ['image/png', 1600, 0.85]);
   await h.context.send();
   assert.equal(h.calls.length, 2, 'send waits for pending media');
   h.context.applyState({ ...first, serverId: 'remote' });

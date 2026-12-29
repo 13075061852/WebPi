@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SessionManager, createReadTool, buildSessionProjection, estimateTokens } from '@earendil-works/pi-coding-agent';
-import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage } from '../src/main/conversation-history.mjs';
+import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage } from '../src/main/conversation/conversation-history.mjs';
 
 const sdk = { buildSessionProjection, estimateTokens };
 const estimate = messages => messages.reduce((sum, message) => sum + estimateTokens(message), 0);

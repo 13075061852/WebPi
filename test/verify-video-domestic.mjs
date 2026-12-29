@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { DOMESTIC_VIDEO_SPECS, createDomesticProviders } from '../src/main/video-domestic.mjs';
+import { DOMESTIC_VIDEO_SPECS, createDomesticProviders } from '../src/main/video/video-domestic.mjs';
 
 const key = 'fixture-video-key-never-real';
 const image = 'data:image/png;base64,aGVsbG8=';

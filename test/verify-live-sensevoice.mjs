@@ -6,10 +6,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createLiveInput } from '../src/main/live-input.mjs';
-import { createLiveVad } from '../src/main/live-vad.mjs';
-import { createSenseVoice, installSenseVoice, senseVoiceReady } from '../src/main/live-sensevoice.mjs';
-import { resolveUtterance } from '../src/main/live-sensevoice-turn.mjs';
+import { createLiveInput } from '../src/main/live/live-input.mjs';
+import { createLiveVad } from '../src/main/live/live-vad.mjs';
+import { createSenseVoice, installSenseVoice, senseVoiceReady } from '../src/main/live/live-sensevoice.mjs';
+import { resolveUtterance } from '../src/main/live/live-sensevoice-turn.mjs';
 
 const require = createRequire(import.meta.url);
 const sherpa = require('sherpa-onnx-node');
@@ -23,8 +23,8 @@ const root = process.cwd(), config = require('../package.json').build;
 const unpack = new FileMatcher(root, root, value => value, runtimeUnpackPatterns(root)).createFilter();
 const keep = getNodeModuleFileMatcher(root, root, value => value, {}, { config, debugLogger: {} }).createFilter();
 const matches = (filter, file) => filter(path.resolve(file), { moduleFullFilePath: path.normalize(file), isDirectory: () => false });
-assert.ok(matches(unpack, 'src/main/live-sensevoice-worker.mjs'));
-assert.ok(matches(unpack, 'src/main/live-sensevoice-turn.mjs'));
+assert.ok(matches(unpack, 'src/main/live/live-sensevoice-worker.mjs'));
+assert.ok(matches(unpack, 'src/main/live/live-sensevoice-turn.mjs'));
 for (const pkg of ['sherpa-onnx-node', native]) {
   const dir = 'node_modules/' + pkg;
   const files = await readdir(dir);

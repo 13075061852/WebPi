@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { quotaAuthExpired } from '../src/main/quota-auth.mjs';
-import { fetchProviderQuota } from '../src/main/quota-providers.mjs';
+import { quotaAuthExpired } from '../src/main/quota/quota-auth.mjs';
+import { fetchProviderQuota } from '../src/main/quota/quota-providers.mjs';
 
 const key = value => ({ type: 'api_key', key: value });
 const reply = (url, body, status = 200) => ({ url, body, status });

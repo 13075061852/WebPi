@@ -75,7 +75,7 @@ interface TerminalWidget {
   focus(): void;
   dispose(): void;
   loadAddon(addon: TerminalFit): void;
-  registerLinkProvider(provider: ReturnType<typeof import('./terminal-links.mjs').createTerminalLinkProvider>): void;
+  registerLinkProvider(provider: ReturnType<typeof import('./terminal/terminal-links.mjs').createTerminalLinkProvider>): void;
   onData(callback: (data: string) => void): void;
   attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void;
 }

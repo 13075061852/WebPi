@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isolatePi } from './helpers/isolated-pi.mjs';
-import { quotaAuthExpired, quotaResponseError } from '../src/main/quota-auth.mjs';
+import { quotaAuthExpired, quotaResponseError } from '../src/main/quota/quota-auth.mjs';
 
 for (const status of [401, 403, 429, 500, 503]) {
   const plain = quotaResponseError({ status }, { error: 'request rejected' }, 'usage');

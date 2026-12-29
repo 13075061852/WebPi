@@ -103,7 +103,7 @@ await evalJS(`
 
 try {
 if (await evalJS(`typeof window.Terminal !== 'undefined'`)) throw Error('Terminal runtime must not block app startup');
-await evalJS(`import('./js/terminal-runtime.mjs').then(m => m.loadTerminalRuntime())`);
+await evalJS(`import('./js/terminal/terminal-runtime.mjs').then(m => m.loadTerminalRuntime())`);
 await evalJS(`window.testTerminalRefs=[];const OriginalTerminal=window.Terminal;window.Terminal=class extends OriginalTerminal{constructor(options){super(options);window.testTerminalRefs.push(this)}}`);
 // The preview now starts folded; reveal the pane before testing terminal geometry.
 await evalJS(`if(document.body.classList.contains('preview-collapsed'))document.querySelector('#btnPreviewToggle').click();`);
@@ -170,7 +170,7 @@ await evalJS('window.halo.ptyWrite('+JSON.stringify({id:ids[1],data:`echo ${term
 await sleep(400);
 const linkPoint=await evalJS(`(async()=>{
   const term=window.testTerminalRefs[1],buffer=term.buffer.active;
-  const {createTerminalLinkProvider}=await import('./js/terminal-links.mjs');
+  const {createTerminalLinkProvider}=await import('./js/terminal/terminal-links.mjs');
   const provider=createTerminalLinkProvider(term,()=>{});
   for(let y=buffer.viewportY+1;y<=buffer.viewportY+term.rows;y++) {
     const links=await new Promise(resolve=>provider.provideLinks(y,resolve));

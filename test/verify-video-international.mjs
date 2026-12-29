@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { GoogleGenAI } from '@google/genai';
-import { VideoHTTP } from '../src/main/video-http.mjs';
-import { createInternationalProviders, INTERNATIONAL_VIDEO_SPECS } from '../src/main/video-international.mjs';
+import { VideoHTTP } from '../src/main/video/video-http.mjs';
+import { createInternationalProviders, INTERNATIONAL_VIDEO_SPECS } from '../src/main/video/video-international.mjs';
 
 const key = 'fixture-only-video-key';
 const firstFrame = 'data:image/png;base64,aGVsbG8=';

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { isolatePi } from './helpers/isolated-pi.mjs';
-import { ConversationIndex } from '../src/main/conversation-index.mjs';
-import { conversationTitle, forgetConversation } from '../src/main/conversation-meta.mjs';
+import { ConversationIndex } from '../src/main/conversation/conversation-index.mjs';
+import { conversationTitle, forgetConversation } from '../src/main/conversation/conversation-meta.mjs';
 
 // Real bundled Pi 1.10, private synthetic histories, no model or user account.
 const fixture = isolatePi('halo-session-index-');

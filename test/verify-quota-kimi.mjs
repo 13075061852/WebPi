@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { quotaAuthExpired, quotaFailure } from '../src/main/quota-auth.mjs';
-import { fetchKimiQuota } from '../src/main/quota-kimi.mjs';
+import { quotaAuthExpired, quotaFailure } from '../src/main/quota/quota-auth.mjs';
+import { fetchKimiQuota } from '../src/main/quota/quota-kimi.mjs';
 
 const oauth = { type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh' };
 const apiKey = { type: 'api_key', key: 'fixture-key' };

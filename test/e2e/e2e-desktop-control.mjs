@@ -7,10 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createDesktopCapture } from '../../src/main/desktop-capture.mjs';
-import { createDesktopControl } from '../../src/main/desktop-control.mjs';
-import { createDesktopPointer } from '../../src/main/desktop-pointer.mjs';
-import { createPointerOverlay } from '../../src/main/desktop-pointer-overlay.mjs';
+import { createDesktopCapture } from '../../src/main/desktop/desktop-capture.mjs';
+import { createDesktopControl } from '../../src/main/desktop/desktop-control.mjs';
+import { createDesktopPointer } from '../../src/main/desktop/desktop-pointer.mjs';
+import { createPointerOverlay } from '../../src/main/desktop/desktop-pointer-overlay.mjs';
 import { createFixtureCapture, startDesktopTarget, until } from './desktop-target.mjs';
 
 if (!process.versions.electron) {

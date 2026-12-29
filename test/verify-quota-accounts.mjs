@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
 import { keyLinks, usageLink } from '../src/renderer/js/provider-portals.mjs';
 import { formatQuotaShort } from '../src/renderer/js/quota-ui.mjs';
-import { quotaRoute } from '../src/main/quota-platforms.mjs';
+import { quotaRoute } from '../src/main/quota/quota-platforms.mjs';
 
 const fixture = isolatePi('account-platforms');
 const alternate = path.join(fixture.fixture, 'alternate');

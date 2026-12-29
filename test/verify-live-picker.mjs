@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { createVoiceChoices } from '../src/main/live-choices.mjs';
-import { createLivePicker } from '../src/main/live-picker.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { createVoiceChoices } from '../src/main/live/live-choices.mjs';
+import { createLivePicker } from '../src/main/live/live-picker.mjs';
 import { liveDefaults, liveVoices, switchSynthesis, voicesFor } from '../src/shared/live-voices.mjs';
 
 // Simulate a provider that delivers a late frame after its request was aborted.

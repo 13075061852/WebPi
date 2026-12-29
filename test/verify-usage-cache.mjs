@@ -5,7 +5,7 @@ import path from 'node:path';
 import { UsageSessionReader } from '../src/main/usage-session-reader.mjs';
 import { usageSummary } from '../src/main/usage-summary.mjs';
 import { nextPromptUsages, recordNextPromptUsage } from '../src/main/next-prompt-usage.mjs';
-import { conversationHistory } from '../src/main/conversation-history.mjs';
+import { conversationHistory } from '../src/main/conversation/conversation-history.mjs';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-usage-cache-'));
 const reader = new UsageSessionReader();

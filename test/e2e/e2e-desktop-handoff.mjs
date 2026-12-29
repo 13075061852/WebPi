@@ -7,12 +7,12 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import koffi from 'koffi';
 import sharp from 'sharp';
-import { createDesktopControl } from '../../src/main/desktop-control.mjs';
-import { createDesktopEngine } from '../../src/main/desktop-engine.mjs';
-import { createDesktopWindow } from '../../src/main/desktop-window.mjs';
-import { createDesktopPointer } from '../../src/main/desktop-pointer.mjs';
-import { createDesktopKeyboard } from '../../src/main/desktop-keyboard.mjs';
-import { createPointerOverlay } from '../../src/main/desktop-pointer-overlay.mjs';
+import { createDesktopControl } from '../../src/main/desktop/desktop-control.mjs';
+import { createDesktopEngine } from '../../src/main/desktop/desktop-engine.mjs';
+import { createDesktopWindow } from '../../src/main/desktop/desktop-window.mjs';
+import { createDesktopPointer } from '../../src/main/desktop/desktop-pointer.mjs';
+import { createDesktopKeyboard } from '../../src/main/desktop/desktop-keyboard.mjs';
+import { createPointerOverlay } from '../../src/main/desktop/desktop-pointer-overlay.mjs';
 import { createFixtureCapture, startDesktopTarget, until } from './desktop-target.mjs';
 
 assert.equal(process.platform, 'win32');

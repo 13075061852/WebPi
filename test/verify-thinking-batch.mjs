@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { OutputRate } from '../src/renderer/js/output-rate.mjs';
+import { OutputRate } from '../src/shared/output-rate.mjs';
 const source = fs.readFileSync('src/renderer/js/app.js', 'utf8');
 const updateStart = source.indexOf('function onMessageUpdate(');
 const updateEnd = source.indexOf('\nfunction onMessageEnd(', updateStart);

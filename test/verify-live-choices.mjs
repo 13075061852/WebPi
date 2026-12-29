@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createVoiceChoices } from '../src/main/live-choices.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { createInterruptionFilter } from '../src/main/live-interruption.mjs';
+import { createVoiceChoices } from '../src/main/live/live-choices.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { createInterruptionFilter } from '../src/main/live/live-interruption.mjs';
 import { liveLanguages, liveDefaults, liveVoices, isLivePreferences, languagesFor, voicesFor, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 let now = 100;

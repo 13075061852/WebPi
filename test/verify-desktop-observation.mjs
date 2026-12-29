@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { comparePatch, createFrameSampler, cropPng, decodePatch, regionRect } from '../src/main/desktop-observation.mjs';
+import { comparePatch, createFrameSampler, cropPng, decodePatch, regionRect } from '../src/main/desktop/desktop-observation.mjs';
 
 const win = { x: -112, y: -26, width: 96, height: 72 };
 const region = { x: 26, y: 19, width: 54, height: 38 };

@@ -3,7 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { isolatePi } from './helpers/isolated-pi.mjs';
 import { PiBridge, HaloStore } from '../src/main/pi-bridge.mjs';
-import { presentConversations } from '../src/main/conversation-meta.mjs';
+import { presentConversations } from '../src/main/conversation/conversation-meta.mjs';
 
 const fixture = isolatePi('halo-conversation-meta-');
 const settings = path.join(fixture.dir, 'settings.json');

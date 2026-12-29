@@ -1,17 +1,17 @@
 import { createFileEditor } from './file-editor.mjs';
 import { initChatScroll } from './chat-scroll.mjs';
-import { mountHistoryPager } from './history-pager.mjs';
-import { initHistoryRail } from './history-rail.mjs';
+import { mountHistoryPager } from './conversation/history-pager.mjs';
+import { initHistoryRail } from './conversation/history-rail.mjs';
 import { initTooltips } from './tooltips.mjs';
 import { createThemeMotion } from './theme-motion.mjs';
 import { fileIconFor } from './file-icons.mjs';
 import { formatFileSize } from './file-size.mjs';
 import { createSessionPreviewState } from './session-preview-state.mjs';
-import { createComposerDrafts } from './composer-drafts.mjs';
-import { createQueueOrder } from './queue-order.mjs';
-import { syncConversationSelection } from './conversation-selection.mjs';
-import { mountConversationList, mountRunningIndicator } from './conversation-list.mjs';
-import { createConversationMotion } from './conversation-motion.mjs';
+import { createComposerDrafts } from './composer/composer-drafts.mjs';
+import { createQueueOrder } from './composer/queue-order.mjs';
+import { syncConversationSelection } from './conversation/conversation-selection.mjs';
+import { mountConversationList, mountRunningIndicator } from './conversation/conversation-list.mjs';
+import { createConversationMotion } from './conversation/conversation-motion.mjs';
 import { resolvePreviewPath } from './preview-path.mjs';
 import { mountPDFPreview } from './pdf-preview.mjs';
 import { modelIcon } from './model-icon.mjs';
@@ -30,17 +30,17 @@ import { createModalMotion } from './modal-motion.mjs';
 import { websiteURL, websiteAddress, renderWebsiteCards, mountWebsiteBrowser } from './website-preview.mjs';
 import { userMessageFiles, userMessageParts } from "./user-message.mjs";
 import { initEnvironmentSettings } from "./environment-settings.mjs";
-import { initVideoSettings } from "./video-settings.mjs";
-import { initLiveSettings } from './live-settings.mjs';
-import { initLiveCall } from './live-call.mjs';
-import { mountVideoConfirmation } from "./video-confirmation.mjs";
-import { initVideoHistory } from './video-history.mjs';
+import { initVideoSettings } from "./video/video-settings.mjs";
+import { initLiveSettings } from './live/live-settings.mjs';
+import { initLiveCall } from './live/live-call.mjs';
+import { mountVideoConfirmation } from "./video/video-confirmation.mjs";
+import { initVideoHistory } from './video/video-history.mjs';
 import { initDigitalHuman } from './digital-human.mjs';
 import { initSidebarHeight } from './sidebar-height.mjs';
 import { initResponsiveLayout } from './responsive-layout.mjs';
 import { initGitRepositories, renderGitStatusBadges } from './git-repositories.mjs';
 import { createWorkspaceMemory } from './workspace-memory.mjs';
-import { OutputRate } from './output-rate.mjs';
+import { OutputRate } from '../../shared/output-rate.mjs';
 import { createQuotaRefreshQueue } from './quota-refresh.mjs';
 import { toolIcon, thinkingIcon, turnChevron } from './tool-icons.mjs';
 import { attachCompactionSummary, formatCompactionStats } from './compaction-summary.mjs';
@@ -48,8 +48,8 @@ import { wireToolDetails, setToolDetailsOpen, updateToolDetailsArgs, renderToolR
 import { TurnCost } from './turn-cost.mjs';
 import { mountSubagentPanel } from './subagent-panel.mjs';
 import { subagentUsageMessages } from '../../shared/subagent-usage.mjs';
-import { mountImageProgress } from './image-progress.mjs';
-import { mountVideoProgress } from './video-progress.mjs';
+import { mountImageProgress } from './media/image-progress.mjs';
+import { mountVideoProgress } from './video/video-progress.mjs';
 import { initWelcome } from './welcome.mjs';
 import { initNextPrompt } from './next-prompt.mjs';
 import { createServerUI } from './server-ui.mjs';
@@ -63,7 +63,9 @@ import { matchesSkillQuery } from '../../shared/builtin-skill-info.mjs';
 import { desktopActivity } from '../../shared/desktop-activity.mjs';
 import { createUsagePanel } from './usage-panel.mjs';
 import { createWorkspaceMenu } from './workspace-menu.mjs';
-import { collectConversationImages, earlierConversationImages } from './image-gallery.mjs';
+import { createImageViewer } from './media/image-viewer.mjs';
+import { createComposerAttachments, toPiImage } from './composer/composer-attachments.mjs';
+import { addConversationFold } from './conversation/conversation-fold.mjs';
 /* ============================================================
    Pi Halo — app orchestration (v2, hardened)
    Maps pi SDK session events onto the celestial UI.
@@ -106,7 +108,6 @@ let serverConversations = [];
 /* ---- 渲染层常量（与主进程 LIMITS 对应，收敛魔法数字） ---- */
 const CONFIRM_RESET_MS = 2600;        // 两步删除确认：未二次确认时恢复的毫秒数
 const TRUNC_TOOL_ARG = 240;           // 工具参数展示截断长度（由 CSS text-overflow 负责视口裁剪）
-const IMG_DOWNSCALE = { maxBytes: 400 * 1024, maxEdge: 1600, quality: 0.85 }; // 附件图片降采样阈值
 
 // 预览帧触摸脚本回报滚动位置（仅接受当前活动预览 iframe 的消息）
 window.addEventListener("message", (e) => {
@@ -157,9 +158,13 @@ const S = {
   historyPager: null,
   switchingSession: false,   // 切换期间由历史快照接管，避免旧会话事件串入新视图
 };
+const trunc = (s, n) => (s && s.length > n ? s.slice(0, n) + "…" : s || "");
 const composerDrafts = createComposerDrafts({
   input: $("#input"), state: S,
   render() { renderAttachments(); autoGrow(); },
+});
+const { attachFiles, attachNativeFiles, addFileAttachment, addImageFile } = createComposerAttachments({
+  composerDrafts, api: window.halo, toast, trunc,
 });
 
 /* ---------- theme: 黑 / 白 ---------- */
@@ -1654,7 +1659,6 @@ function applyToolDiffStat(card, diff, toolName, args) {
   slot.hidden = false;
   slot.innerHTML = `<span class="diff-add">+${stats.add}</span><span class="diff-del">-${stats.del}</span>`;
 }
-const trunc = (s, n) => (s && s.length > n ? s.slice(0, n) + "…" : s || "");
 function debounce(fn, ms) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
@@ -2158,15 +2162,6 @@ function renderQueue() {
 /* ============================================================
    user input / sending
    ============================================================ */
-/** @param {AppImage} i @returns {AppPiImage} */
-const toPiImage = (i) => ({
-  // pi SDK 的规范图片形状是扁平的 {type, mimeType, data}（与 CLI 附件一致）。
-  // 千万不能用 {source:{mediaType,data}} 嵌套形状 —— 适配器读 item.mimeType 会拿到 undefined。
-  type: "image",
-  mimeType: normImageMime(i.mediaType) || sniffImageMime(i.data) || "image/png",
-  data: i.data,
-});
-
 let mentionItems = [], mentionIndex = 0, mentionStart = 0;
 let mentionSearch = 0;
 function closeMentions() {
@@ -4017,224 +4012,6 @@ async function setPreview(p, force, { reveal = true, attachment, queueCard } = {
 }
 
 /* ---- attachments ---- */
-/* 图片 MIME 三重兑底：dataURL 头 → file.type → base64 魔数；永不让 undefined 出门 */
-const IMAGE_SNIFF = [
-  ["iVBORw0KGgo", "image/png"],
-  ["/9j/", "image/jpeg"],
-  ["R0lGOD", "image/gif"],
-  ["UklGR", "image/webp"],
-];
-function sniffImageMime(b64 = "") {
-  for (const [p, m] of IMAGE_SNIFF) if (b64.startsWith(p)) return m;
-  return "";
-}
-const normImageMime = (m) => (m === "image/jpg" ? "image/jpeg" : m);
-
-async function attachFiles() {
-  try {
-    await composerDrafts.prepare(async owner => {
-      const r = await window.halo.pickAttachments();
-      if (r?.ok === false) throw new Error(r.error);
-      const d = r?.data || { files: [], skipped: [] };
-      for (const item of d.files || []) {
-        if (item.kind === "file") addFileAttachment(item, owner);
-        else await attachPrepared({ ...item, mediaType: normImageMime(item.mediaType) || sniffImageMime(item.data) || "image/png" }, owner);
-      }
-      if (d.skipped?.length) toast(`无法添加：${d.skipped.join("、")}（图片上限 25MB）`, "err");
-    });
-  } catch (error) { toast(`添加失败：${error.message}`, "err"); }
-}
-
-async function attachNativeFiles(files) {
-  await composerDrafts.prepare(async owner => {
-    for (const file of files) {
-      try {
-        if (file.type.startsWith("image/")) { await addImageFile(file, owner); continue; }
-        const info = (await window.halo.droppedFileInfo(file))?.data;
-        if (!info?.path || info.directory) {
-          toast(info?.directory ? "请将文件夹拖到项目栏" : `无法读取文件：${file.name}`, "err");
-          continue;
-        }
-        addFileAttachment({ name: file.name, path: info.path, size: file.size }, owner);
-      } catch { toast(`无法添加文件：${file.name}`, "err"); }
-    }
-  });
-}
-
-function addFileAttachment(file, owner = composerDrafts.current()) {
-  if (!file.path) return;
-  const key = value => value.replace(/\\/g, "/");
-  composerDrafts.edit(owner, draft => {
-    if (draft.files.some(existing => key(existing.path) === key(file.path))) return false;
-    draft.files.push({ name: file.name, path: file.path, size: file.size });
-  });
-}
-
-function addImageFile(file, owner) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onabort = reader.onerror = () => reject(Error('无法读取图片'));
-    reader.readAsDataURL(file);
-  }).then(url => {
-    const data = url.split(",")[1] || "";
-    const fromUrl = (url.match(/^data:([^;,]+)/) || [])[1] || "";
-    const mediaType = normImageMime(fromUrl || file.type || sniffImageMime(data));
-    if (!mediaType.startsWith("image/")) return toast(`不支持的图片：${trunc(file.name, 24)}`, "err");
-    return attachPrepared({ name: file.name, mediaType, data }, owner);
-  });
-}
-
-/* 入队前准备：超大图自动压缩（限制最大边长 + 转 JPEG），避免多图历史撑爆请求体 */
-async function attachPrepared(img, owner) {
-  const enqueue = prepared => {
-    // Check at insertion time as compression of two rapid pastes can overlap.
-    // Names are deliberately ignored: clipboard images commonly share image.png.
-    return composerDrafts.edit(owner, draft => {
-      if (draft.images.some(existing => existing.data === prepared.data)) {
-        if (composerDrafts.visible(owner)) toast("已跳过重复图片", "");
-        return false;
-      }
-      draft.images.push(prepared);
-    });
-  };
-  if (owner.images.some(existing => existing.data === img.data)) {
-    if (composerDrafts.visible(owner)) toast("已跳过重复图片", "");
-    return;
-  }
-  try {
-    const bytes = Math.floor((img.data.length * 3) / 4);
-    if (bytes > IMG_DOWNSCALE.maxBytes) {
-      const small = await downscaleImage(img.data, img.mediaType, IMG_DOWNSCALE.maxEdge, IMG_DOWNSCALE.quality);
-      if (small && small.data.length < img.data.length) {
-        if (enqueue({ name: img.name.replace(/\.png$/i, ".jpg"), mediaType: small.mediaType, data: small.data }) && composerDrafts.visible(owner)) toast("大图已自动压缩", "ok");
-        return;
-      }
-    }
-  } catch {}
-  enqueue(img);
-}
-
-function downscaleImage(b64, srcMime, maxSide, quality) {
-  return new Promise((resolve) => {
-    const im = new Image();
-    im.onload = () => {
-      const scale = Math.min(1, maxSide / Math.max(im.width, im.height));
-      if (scale >= 1) return resolve(null);
-      const c = document.createElement("canvas");
-      c.width = Math.round(im.width * scale);
-      c.height = Math.round(im.height * scale);
-      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
-      resolve({ mediaType: "image/jpeg", data: c.toDataURL("image/jpeg", quality).split(",")[1] });
-    };
-    im.onerror = () => resolve(null);
-    im.src = `data:${srcMime};base64,${b64}`;
-  });
-}
-
-async function openConversationImagePreview(img) {
-  if (!img?.src) return;
-  const { gallery, initialIndex, nodes } = collectConversationImages(img, $("#messages"));
-  if (!gallery.length) return;
-  const current = gallery[initialIndex] || gallery[0];
-  const prepend = openImagePreview(current.src, current.name, gallery, initialIndex);
-  const before = S.historyPager?.before;
-  if (!before) return;
-  // Snapshot the holes in this gallery before another page can be mounted.
-  const missing = S.historyPager.gaps.map(({ start, end, button }) => ({
-    start, end, position: nodes.filter(node => node.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).length,
-  }));
-  const seq = S.sessionSwitchSeq, sessionId = S.state.sessionId;
-  const reply = await window.halo.historyImages(sessionId, before).catch(() => null);
-  if (reply?.ok && seq === S.sessionSwitchSeq && S.state?.sessionId === sessionId) {
-    for (const { start, end, position } of missing.reverse()) {
-      prepend(reply.data.filter(part => part.message >= start && part.message < end), position);
-    }
-  }
-}
-
-/** @param {{src?:string, name:string, ref?:{message:number,part:number,inline?:number}, queued?:AppQueueImage}[]} [gallery] */
-function openImagePreview(src, name = "截图", gallery = [{ src, name }], initialIndex = 0) {
-  /** @type {typeof gallery} */
-  const items = Array.isArray(gallery) && gallery.length ? gallery : [{ src, name }];
-  let index = Math.max(0, Math.min(items.length - 1, Number(initialIndex) || 0));
-  let displayed = index, request = 0;
-  const seq = S.sessionSwitchSeq, sessionId = S.state?.sessionId;
-  const dialog = document.createElement("dialog");
-  dialog.className = "image-viewer";
-  dialog.setAttribute("aria-label", "截图预览");
-  dialog.innerHTML = '<header><span></span><button type="button" autofocus aria-label="关闭预览">×</button></header><div class="image-viewer-body"><div class="image-viewer-stage"><img alt="" /></div><button class="image-side-nav image-side-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><button class="image-side-nav image-side-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></div><footer><button class="image-prev" type="button" aria-label="上一张" title="上一张 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg></button><span class="image-counter" aria-live="polite"></span><button class="image-next" type="button" aria-label="下一张" title="下一张 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 7 5 5-5 5"/></svg></button></footer>';
-  $("header span", dialog).textContent = name || "截图";
-  const image = $("img", dialog);
-  const show = async (next) => {
-    const ticket = ++request;
-    index = (next + items.length) % items.length;
-    const item = items[index];
-    let source = item.src;
-    if (item.ref || item.queued) {
-      if (seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
-      const reply = await (item.queued ? window.halo.queueImage(item.queued)
-        : window.halo.historyImage(sessionId, item.ref)).catch(() => null);
-      if (ticket !== request || !dialog.isConnected || seq !== S.sessionSwitchSeq || sessionId !== S.state?.sessionId) return;
-      if (!reply?.ok || !reply.data) {
-        index = displayed;
-        if (item.queued && !image.hasAttribute('src')) modalMotion.close(dialog);
-        toast(item.queued ? "图片暂不可用，请重新查看队列" : "读取历史图片失败，请重试", "err");
-        return;
-      }
-      // Don't cache the bytes in the gallery. Only the visible image owns them.
-      source = reply.data;
-    }
-    image.src = source;
-    displayed = index;
-    image.alt = item.name || "截图";
-    $("header span", dialog).textContent = item.name || "截图";
-    $(".image-counter", dialog).textContent = (index + 1) + " / " + items.length;
-    dialog.classList.remove("actual-size");
-    $(".image-viewer-stage", dialog).scrollTo(0, 0);
-  };
-  $(".image-prev", dialog).addEventListener("click", () => show(index - 1));
-  $(".image-next", dialog).addEventListener("click", () => show(index + 1));
-  $(".image-side-prev", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index - 1); });
-  $(".image-side-next", dialog).addEventListener("click", (e) => { e.stopPropagation(); show(index + 1); });
-  const updateControls = () => {
-    const single = items.length < 2;
-    $(".image-prev", dialog).disabled = $(".image-next", dialog).disabled = single;
-    $(".image-side-prev", dialog).hidden = $(".image-side-next", dialog).hidden = single;
-  };
-  updateControls();
-  show(index);
-  image.addEventListener("click", () => dialog.classList.toggle("actual-size"));
-  const closeImagePreview = () => modalMotion.close(dialog);
-  $("header button", dialog).addEventListener("click", closeImagePreview);
-  dialog.addEventListener("click", (e) => {
-    if (!(e.target instanceof Element)) return;
-    if (e.target === dialog || e.target.classList.contains("image-viewer-stage") || e.target.classList.contains("image-viewer-body")) {
-      closeImagePreview();
-    }
-  });
-  dialog.addEventListener('cancel', e => { e.preventDefault(); closeImagePreview(); });
-  dialog.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeImagePreview(); }
-    if (items.length >= 2 && ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
-      e.preventDefault(); e.stopPropagation();
-      show(index + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1));
-    }
-  });
-  dialog.addEventListener("close", () => { dialog.remove(); syncPreviewMotion(); }, { once: true });
-  document.body.appendChild(dialog);
-  modalMotion.open(dialog);
-  return (parts, position = 0) => {
-    if (!dialog.isConnected || !parts.length) return;
-    const earlier = earlierConversationImages(parts, rich);
-    items.splice(position, 0, ...earlier);
-    if (index >= position) index += earlier.length;
-    if (displayed >= position) displayed += earlier.length;
-    updateControls();
-    $(".image-counter", dialog).textContent = (index + 1) + " / " + items.length;
-  };
-}
-
 function renderAttachments() {
   S.nextPrompt?.dismiss();
   S.composerRevision++;
@@ -4319,53 +4096,6 @@ async function openGitProject(cwd) {
 }
 
 /* ---- 项目：一个项目 = 一个文件夹，各自记住上一个对话 ---- */
-function addConversationFold(toggle, children, collapsed, key, name, onChange = () => {}) {
-  const fold = document.createElement('button');
-  fold.className = 'conversation-fold';
-  fold.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>';
-  let animation = null;
-  const sync = () => {
-    const expanded = !collapsed.has(key);
-    fold.setAttribute('aria-expanded', String(expanded));
-    toggle.setAttribute('aria-expanded', String(expanded));
-    fold.setAttribute('aria-label', (expanded ? '收起' : '展开') + name + '的会话');
-    fold.title = expanded ? '收起会话' : '展开会话';
-  };
-  sync();
-  const toggleExpanded = e => {
-    e.stopPropagation();
-    const expand = collapsed.has(key);
-    const fromHeight = children.getBoundingClientRect().height;
-    const style = getComputedStyle(children);
-    const fromOpacity = children.hidden ? 0 : Number(style.opacity);
-    const fromMargin = children.hidden ? '0px' : style.marginTop;
-    animation?.cancel();
-    if (expand) collapsed.delete(key); else collapsed.add(key);
-    onChange();
-    sync();
-    children.hidden = false;
-    children.inert = !expand;
-    const finish = () => {
-      children.hidden = !expand;
-      children.style.overflow = '';
-      animation = null;
-    };
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
-    const targetHeight = expand ? children.scrollHeight : 0;
-    const targetMargin = expand ? getComputedStyle(children).marginTop : '0px';
-    children.style.overflow = 'hidden';
-    animation = children.animate([
-      { height: fromHeight + 'px', opacity: fromOpacity, marginTop: fromMargin },
-      { height: targetHeight + 'px', opacity: expand ? 1 : 0, marginTop: targetMargin },
-    ], { duration: 200, easing: 'cubic-bezier(.2,.7,.2,1)' });
-    animation.onfinish = finish;
-  };
-  fold.addEventListener('click', toggleExpanded);
-  toggle.addEventListener('click', toggleExpanded);
-  toggle.before(fold);
-  return sync;
-}
-
 const collapsedProjects = new Set();
 try {
   const saved = JSON.parse(localStorage.getItem('halo-collapsed-projects') || '[]');
@@ -4596,6 +4326,9 @@ async function switchProject(cwd) {
    modals / toast / misc
    ============================================================ */
 const modalMotion = createModalMotion({ syncPreview: syncPreviewMotion });
+const { openConversationImagePreview, openImagePreview } = createImageViewer({
+  $, S, modalMotion, syncPreviewMotion, toast,
+});
 const thinking = createThinkingSlider({ openModal, closeModal, applyState, toast });
 let renameTarget = null;
 let projectRenameTarget = null;

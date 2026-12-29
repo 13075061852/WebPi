@@ -6,10 +6,10 @@
   },
   "include": [
     "src/shared/**/*.mjs",
-    "src/main/conversation-meta.mjs",
+    "src/main/conversation/conversation-meta.mjs",
     "src/main/private-json.mjs",
-    "src/main/terminal-vault.mjs",
+    "src/main/terminal/terminal-vault.mjs",
     "src/main/halo-store.mjs",
-    "src/renderer/js/composer-drafts.mjs"
+    "src/renderer/js/composer/composer-drafts.mjs"
   ]
 }

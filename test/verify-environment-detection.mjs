@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { detectEnvironment, refreshProcessPath } from '../src/main/environment-detection.mjs';
-import { EnvironmentManager } from '../src/main/environment-manager.mjs';
+import { detectEnvironment, refreshProcessPath } from '../src/main/environment/environment-detection.mjs';
+import { EnvironmentManager } from '../src/main/environment/environment-manager.mjs';
 
 const powershell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
 const windowsKey = (value) => value.replace(/\//g, '\\').toLowerCase();

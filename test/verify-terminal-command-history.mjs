@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createTerminalCommandHistory } from '../src/renderer/js/terminal-command-history.mjs';
+import { createTerminalCommandHistory } from '../src/renderer/js/terminal/terminal-command-history.mjs';
 
 const subscriptions = {}, writes = [], commands = [];
 let lines = [], cursorX = 5, cursorY = 0;

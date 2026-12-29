@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import { setImmediate as flush } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
-import { createLiveCaptionWindow } from '../src/main/live-caption-window.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
+import { createLiveCaptionWindow } from '../src/main/live/live-caption-window.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
 import { HaloStore } from '../src/main/halo-store.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
-import { adjustCaptionBounds, dragCaptionBounds, restoreCaptionBounds } from '../src/main/live-caption-bounds.mjs';
-import { captionSlots } from '../src/main/live-caption-dock.mjs';
+import { adjustCaptionBounds, dragCaptionBounds, restoreCaptionBounds } from '../src/main/live/live-caption-bounds.mjs';
+import { captionSlots } from '../src/main/live/live-caption-dock.mjs';
 
 const windows = [];
 class BrowserWindow extends EventEmitter {

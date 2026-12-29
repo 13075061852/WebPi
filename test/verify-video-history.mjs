@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { VideoHistory, videoHistoryLocation } from '../src/main/video-history.mjs';
-import { VideoGeneration } from '../src/main/video-generation.mjs';
-import { VideoSettings } from '../src/main/video-settings.mjs';
+import { VideoHistory, videoHistoryLocation } from '../src/main/video/video-history.mjs';
+import { VideoGeneration } from '../src/main/video/video-generation.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-history-'));
 try {

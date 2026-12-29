@@ -16,7 +16,7 @@
 | Luma | Ray 3.2 | [Luma API Platform](https://platform.lumalabs.ai/) | [Ray 3.2 视频生成](https://docs.agents.lumalabs.ai/guides/videos/generation/) |
 | Grok | Grok Imagine Video 1.5 | [xAI API Keys](https://console.x.ai/team/default/api-keys) | [视频生成](https://docs.x.ai/developers/model-capabilities/video/generation) |
 
-模型 ID 与可选参数的唯一来源是 `src/main/video-providers.mjs` 及对应的平台模块。界面按当前模型约束展示可用选项；这份文档记录 2026-09-14 接入时的范围。
+模型 ID 与可选参数的唯一来源是 `src/main/video/video-providers.mjs` 及对应的平台模块。界面按当前模型约束展示可用选项；这份文档记录 2026-09-14 接入时的范围。
 
 ## 连接测试的含义
 

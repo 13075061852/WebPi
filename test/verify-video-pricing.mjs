@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { VideoPricing, estimateApimart, parseApimartPricing } from '../src/main/video-pricing.mjs';
-import { videoModelDefaults } from '../src/main/video-providers.mjs';
+import { VideoPricing, estimateApimart, parseApimartPricing } from '../src/main/video/video-pricing.mjs';
+import { videoModelDefaults } from '../src/main/video/video-providers.mjs';
 const fixture = JSON.parse(fs.readFileSync(new URL('./fixtures/apimart-video-pricing.json', import.meta.url), 'utf8'));
 const model = id => fixture.models.find(x => x.id === id);
 const options = (id, resolution, duration = 5) => ({ provider: 'apimart', ...videoModelDefaults('apimart', id), resolution, duration });

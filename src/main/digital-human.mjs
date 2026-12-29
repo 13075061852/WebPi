@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { videoResponse } from './video-preview.mjs';
-import { writeVideoJSON } from './video-settings.mjs';
+import { videoResponse } from './video/video-preview.mjs';
+import { writeVideoJSON } from './video/video-settings.mjs';
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;

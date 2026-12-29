@@ -5,7 +5,7 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { crc32 } from 'node:zlib';
-import { downloadVerifiedArtifact, ensureUserPath, installOfficialTool, officialInstallAvailable, PINNED_INSTALLERS } from '../src/main/environment-fallback.mjs';
+import { downloadVerifiedArtifact, ensureUserPath, installOfficialTool, officialInstallAvailable, PINNED_INSTALLERS } from '../src/main/environment/environment-fallback.mjs';
 
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'halo-environment-fallback-'));
 const calls = [];

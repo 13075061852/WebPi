@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createLiveInput } from '../src/main/live-input.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
+import { createLiveInput } from '../src/main/live/live-input.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
 
 // One synthetic 20 ms PCM16LE packet. The first sample identifies the packet.
 function frame(value = 0) {

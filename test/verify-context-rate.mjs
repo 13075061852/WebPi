@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { OutputRate } from '../src/renderer/js/output-rate.mjs';
+import { OutputRate } from '../src/shared/output-rate.mjs';
 
 const source = fs.readFileSync('src/main/pi-bridge.mjs', 'utf8');
 const method = source.match(/^  publicState\(\) \{[\s\S]*?^  \}/m)?.[0];

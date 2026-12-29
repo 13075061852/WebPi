@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { projectQueryTools, runProjectQuery } from '../src/main/live-project-query.mjs';
+import { projectQueryTools, runProjectQuery } from '../src/main/live/live-project-query.mjs';
 
 const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'halo-project-query-'));
 const root = path.join(fixture, 'workspace');

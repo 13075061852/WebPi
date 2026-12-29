@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createDesktopAppOpener, desktopApps } from '../src/main/desktop-app.mjs';
+import { createDesktopAppOpener, desktopApps } from '../src/main/desktop/desktop-app.mjs';
 
 // Only synthetic rows and mock process dispatch. No real launcher or DLL.
 const paint = { hwnd: 12, processId: process.pid + 1, processName: 'mspaint', className: 'MSPaintApp',

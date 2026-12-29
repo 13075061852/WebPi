@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import { mock } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import sharp from 'sharp';
-import { createDesktopControl, desktopControlTool } from '../src/main/desktop-control.mjs';
-import { createDesktopAppOpener } from '../src/main/desktop-app.mjs';
-import { createDesktopPointer, pointerActions } from '../src/main/desktop-pointer.mjs';
+import { createDesktopControl, desktopControlTool } from '../src/main/desktop/desktop-control.mjs';
+import { createDesktopAppOpener } from '../src/main/desktop/desktop-app.mjs';
+import { createDesktopPointer, pointerActions } from '../src/main/desktop/desktop-pointer.mjs';
 import { desktopActivity } from '../src/shared/desktop-activity.mjs';
 
 const editor = { hwnd: 1001, title: 'Notepad - secret.txt', processName: 'notepad', processId: process.pid + 1,

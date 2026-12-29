@@ -6,7 +6,7 @@
 
 本次未从 [CosyVoice](https://help.aliyun.com/zh/model-studio/cosyvoice-voice-list)、[Qwen-Audio](https://help.aliyun.com/zh/model-studio/qwen-audio-tts-voice-list)、[MiniMax](https://platform.minimax.cn/docs/guides/speech-voice-management) 和 [豆包](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh) 的公开音色目录中取得可直接配对使用的头像。火山引擎另有需要额外鉴权的 [ListSpeakers 接口](https://docs.volcengine.com/docs/doubao-voice/list-speakers-large-model-sound-list-new-interface?lang=zh)。应用只加载本地图片。
 
-每张图按四列三行保存为 JPEG。通话栏、音色与语言选择窗口、语音设置共用 [音色 ID 和头像位置表](../src/renderer/js/live-avatar.mjs)。角色顺序从左到右、从上到下，以位置表为准。图一第 8 格分配给 Kyong，图二第 10 格分配给龙天。
+每张图按四列三行保存为 JPEG。通话栏、音色与语言选择窗口、语音设置共用 [音色 ID 和头像位置表](../src/renderer/js/live/live-avatar.mjs)。角色顺序从左到右、从上到下，以位置表为准。图一第 8 格分配给 Kyong，图二第 10 格分配给龙天。
 
 ## 生成提示词
 

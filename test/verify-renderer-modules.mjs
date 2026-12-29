@@ -5,7 +5,7 @@ import { portKey } from '../src/renderer/js/server-ui.mjs';
 import { fmtSize, findNodeByPath, findParentDirPath } from '../src/renderer/js/file-tree.mjs';
 import { createFileEditor } from '../src/renderer/js/file-editor.mjs';
 import { parseDelimited, renderDelimitedTable } from '../src/renderer/js/csv-preview.mjs';
-import { collectConversationImages } from '../src/renderer/js/image-gallery.mjs';
+import { collectConversationImages } from '../src/renderer/js/media/image-gallery.mjs';
 
 // 1. quota-ui formatQuotaShort
 assert.equal(formatQuotaShort({ authExpired: true }), '账户过期');

@@ -9,11 +9,14 @@ const run = promisify(execFile);
 const root = path.resolve(import.meta.dirname, '..');
 const manifest = JSON.parse(await fs.readFile(path.join(root, 'assets/theme-images.json'), 'utf8'));
 const refs = new Set();
-for (const file of ['app.css', 'theme-collection.css']) {
-  const css = await fs.readFile(path.join(root, 'src/renderer/css', file), 'utf8');
+const cssDir = path.join(root, 'src/renderer/css');
+for (const file of await fs.readdir(cssDir, { recursive: true })) {
+  if (!file.endsWith('.css')) continue;
+  const css = await fs.readFile(path.join(cssDir, file), 'utf8');
   assert.ok(!css.includes('../../../assets/themes/'));
   for (const match of css.matchAll(/halo-theme:\/\/images\/([^'"\s)]+)/g)) refs.add(match[1]);
 }
+assert.ok(refs.size, 'Expected theme images in renderer stylesheets');
 for (const ref of refs) assert.ok(manifest[ref]?.url.startsWith('https://'), `Missing image: ${ref}`);
 const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
 assert.ok(pkg.build.files.includes('!assets/themes/**/*'));

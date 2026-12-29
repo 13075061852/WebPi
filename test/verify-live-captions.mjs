@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createCaptionTiming } from '../src/main/live-caption-timing.mjs';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { createLiveSpeech } from '../src/main/live-speech.mjs';
-import { createCaptionPlayback } from '../src/renderer/js/live-caption-playback.mjs';
-import { createLiveProcessor } from '../src/renderer/js/live-processor.mjs';
+import { createCaptionTiming } from '../src/main/live/live-caption-timing.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { createLiveSpeech } from '../src/main/live/live-speech.mjs';
+import { createCaptionPlayback } from '../src/renderer/js/live/live-caption-playback.mjs';
+import { createLiveProcessor } from '../src/renderer/js/live/live-processor.mjs';
 import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 import { Socket } from './helpers/live-socket.mjs';
 

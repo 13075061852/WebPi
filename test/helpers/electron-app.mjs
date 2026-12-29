@@ -4,6 +4,17 @@ import fs from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 
+// Called only after a successful run, once Electron has released its fresh
+// fixture. Keep screenshots, process logs and failed runs for diagnosis.
+export async function discardStartupProfile(fixture) {
+  const relative = path.relative(path.resolve('tmp'), fixture).split(path.sep).join('/');
+  if (!/^startup-(?:recovery\/run-\w{6}|performance\/[^/]+-\w{6}\/\d+)$/.test(relative)) {
+    throw Error('Unexpected startup fixture directory');
+  }
+  await fs.promises.rm(path.join(fixture, 'profile'), { recursive: true, force: true, maxRetries: 4 })
+    .catch(error => console.warn('Retained locked test profile:', relative, error.code));
+}
+
 export async function waitUntil(fn, message) {
   const end = Date.now() + 30000;
   while (Date.now() < end) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 80)); }

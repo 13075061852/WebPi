@@ -3,7 +3,7 @@
    Pi Halo — 远程 SSH 服务器列表、延迟探测与端口预览界面
    ============================================================ */
 
-import { mountConversationList, mountRunningIndicator } from './conversation-list.mjs';
+import { mountConversationList, mountRunningIndicator } from './conversation/conversation-list.mjs';
 
 export const portKey = (id, item) => JSON.stringify([id, item.protocol, item.address, item.port]);
 

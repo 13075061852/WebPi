@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { fixturePortabilityMessages } from '../scripts/check-fixture-portability.mjs';
-import { officialInstallAvailable } from '../src/main/environment-fallback.mjs';
+import { officialInstallAvailable } from '../src/main/environment/environment-fallback.mjs';
 
 const prefix = "import assert from 'node:assert/strict';\n";
 const invalid = [

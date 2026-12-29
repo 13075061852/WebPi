@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isolatePi } from './helpers/isolated-pi.mjs';
-import { renameConversation } from '../src/main/conversation-meta.mjs';
+import { renameConversation } from '../src/main/conversation/conversation-meta.mjs';
 
 const fixture = isolatePi('halo-secure-persistence-');
 const { PiBridge, HaloStore, HaloAuthVault } = await import('../src/main/pi-bridge.mjs');

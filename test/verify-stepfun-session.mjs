@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerStepfunProvider } from '../src/main/stepfun-provider.mjs';
-import { fetchProviderQuota, quotaKindFor } from '../src/main/quota-providers.mjs';
-import { quotaAuthExpired } from '../src/main/quota-auth.mjs';
+import { fetchProviderQuota, quotaKindFor } from '../src/main/quota/quota-providers.mjs';
+import { quotaAuthExpired } from '../src/main/quota/quota-auth.mjs';
 import { TurnCost } from '../src/renderer/js/turn-cost.mjs';
 
 const EXPECTED_IDS = [

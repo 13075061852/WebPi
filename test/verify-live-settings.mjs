@@ -7,8 +7,8 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocketServer } from 'ws';
-import { createLiveSettings } from '../src/main/live-settings.mjs';
-import { createLiveSocket } from '../src/main/live-socket.mjs';
+import { createLiveSettings } from '../src/main/live/live-settings.mjs';
+import { createLiveSocket } from '../src/main/live/live-socket.mjs';
 import { liveDefaults, localRecognitionLanguage, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-live-settings-'));

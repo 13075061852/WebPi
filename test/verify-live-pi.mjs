@@ -72,9 +72,9 @@ try {
         { id: 'voice', name: 'Voice', reasoning: false, contextWindow: 32000, maxTokens: 1024 }] },
   } }), 'utf8');
   const { PiBridge, HaloStore } = await import('../src/main/pi-bridge.mjs');
-  const { desktopControlTool } = await import('../src/main/desktop-control.mjs');
-  const { createLiveSession } = await import('../src/main/live-session.mjs');
-  const { decideVoiceTurn } = await import('../src/main/live-turn.mjs');
+  const { desktopControlTool } = await import('../src/main/desktop/desktop-control.mjs');
+  const { createLiveSession } = await import('../src/main/live/live-session.mjs');
+  const { decideVoiceTurn } = await import('../src/main/live/live-turn.mjs');
   const { createAssistantMessageEventStream } = await import('@earendil-works/pi-ai');
   const store = new HaloStore(path.join(fixture, 'halo.json'));
   store.set('defaultModel', 'fixture/local');

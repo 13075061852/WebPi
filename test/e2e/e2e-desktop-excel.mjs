@@ -8,11 +8,11 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
 import koffi from 'koffi';
-import { createDesktopCapture } from '../../src/main/desktop-capture.mjs';
-import { createDesktopControl, desktopControlTool } from '../../src/main/desktop-control.mjs';
-import { createDesktopEngine } from '../../src/main/desktop-engine.mjs';
-import { createDesktopKeyboard } from '../../src/main/desktop-keyboard.mjs';
-import { createDesktopWindow } from '../../src/main/desktop-window.mjs';
+import { createDesktopCapture } from '../../src/main/desktop/desktop-capture.mjs';
+import { createDesktopControl, desktopControlTool } from '../../src/main/desktop/desktop-control.mjs';
+import { createDesktopEngine } from '../../src/main/desktop/desktop-engine.mjs';
+import { createDesktopKeyboard } from '../../src/main/desktop/desktop-keyboard.mjs';
+import { createDesktopWindow } from '../../src/main/desktop/desktop-window.mjs';
 
 assert.equal(process.platform, 'win32');
 const engine = createDesktopEngine();

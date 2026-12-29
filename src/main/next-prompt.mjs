@@ -1,6 +1,6 @@
 import { userMessageFiles } from '../shared/message-files.mjs';
 import { redactDiagnostics } from '../shared/environment-diagnostics.mjs';
-import { visibleText } from './live-turn.mjs';
+import { visibleText } from './live/live-turn.mjs';
 
 const instruction = [
   '根据最近的对话，预测用户下一步最可能亲自输入的请求。只写用户会说的那一句，沿用用户的语言、语气和详略。',

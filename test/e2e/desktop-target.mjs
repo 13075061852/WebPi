@@ -59,8 +59,8 @@ export async function startDesktopTarget(dir) {
     if (foreground() !== state()[0].hwnd) {
       // Form.ContainsFocus can be true while Windows still has another
       // foreground process. Click only the test window's empty text field.
-      const { createDesktopPointer } = await import('../../src/main/desktop-pointer.mjs');
-      const { createDesktopWindow } = await import('../../src/main/desktop-window.mjs');
+      const { createDesktopPointer } = await import('../../src/main/desktop/desktop-pointer.mjs');
+      const { createDesktopWindow } = await import('../../src/main/desktop/desktop-window.mjs');
       const native = createDesktopWindow();
       const win = state()[0], pid = new Uint32Array(1);
       const from = { x: win.x + win.buttonX, y: win.y + win.buttonY - 46 };

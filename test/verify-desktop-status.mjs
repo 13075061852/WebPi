@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createStatusLayer, renderStatus, statusStyle } from '../src/main/desktop-status.mjs';
-import { createInputReader } from '../src/main/desktop-window.mjs';
+import { createStatusLayer, renderStatus, statusStyle } from '../src/main/desktop/desktop-status.mjs';
+import { createInputReader } from '../src/main/desktop/desktop-window.mjs';
 import { desktopActivity, prepareDesktopActivity } from '../src/shared/desktop-activity.mjs';
 
 // A value from the last step must never appear in any earlier public caption.

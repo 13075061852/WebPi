@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { createInterruptionFilter } from '../src/main/live-interruption.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { createInterruptionFilter } from '../src/main/live/live-interruption.mjs';
 
 {
   let now = 100;

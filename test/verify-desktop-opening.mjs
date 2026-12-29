@@ -1,8 +1,8 @@
 // Offline Windows desktop contract: synthetic HWNDs and input snapshots only.
 import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createDesktopControl, desktopControlTool } from '../src/main/desktop-control.mjs';
-import { createDesktopAppOpener } from '../src/main/desktop-app.mjs';
+import { createDesktopControl, desktopControlTool } from '../src/main/desktop/desktop-control.mjs';
+import { createDesktopAppOpener } from '../src/main/desktop/desktop-app.mjs';
 
 const paint = { hwnd: 801, className: 'MSPaintApp', processName: 'mspaint', processId: process.pid + 1,
   title: 'Untitled', width: 400, height: 300 };

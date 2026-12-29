@@ -7,9 +7,9 @@ import { pathToFileURL } from 'node:url';
 import { setTimeout as wait } from 'node:timers/promises';
 import koffi from 'koffi';
 import sharp from 'sharp';
-import { createDesktopEngine } from '../../src/main/desktop-engine.mjs';
-import { createDesktopWindow } from '../../src/main/desktop-window.mjs';
-import { planStrokes } from '../../src/main/desktop-strokes.mjs';
+import { createDesktopEngine } from '../../src/main/desktop/desktop-engine.mjs';
+import { createDesktopWindow } from '../../src/main/desktop/desktop-window.mjs';
+import { planStrokes } from '../../src/main/desktop/desktop-strokes.mjs';
 
 assert.equal(process.platform, 'win32');
 const elephant = [
@@ -46,7 +46,10 @@ const session = 'paint-performance';
 let hwnd, processId, region, strokes, samples, blank, last, reference;
 const appExecutable = path.resolve('node_modules/@microsoft/winappcli/bin/win-x64/winapp.exe');
 async function loadVersion(folder) {
-  const load = name => import(pathToFileURL(path.resolve(folder, 'src/main/desktop-' + name + '.mjs')).href);
+  // Historical A/B snapshots kept the desktop modules directly under main.
+  const main = path.resolve(folder, 'src/main');
+  const dir = fs.existsSync(path.join(main, 'desktop')) ? path.join(main, 'desktop') : main;
+  const load = name => import(pathToFileURL(path.join(dir, 'desktop-' + name + '.mjs')).href);
   const { createDesktopControl } = await load('control');
   const { createDesktopCapture } = await load('capture');
   const { createDesktopPointer } = await load('pointer');

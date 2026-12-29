@@ -310,7 +310,7 @@ try {
   assert.equal(await evaluate('document.querySelector("#videoKeyLink").href'), 'https://apimart.ai/keys');
   assert.equal(await evaluate('document.querySelector("#videoModel").options.length'), 18);
   const pricingUI = await evaluate(`(async () => {
-    const { initVideoSettings } = await import('./js/video-settings.mjs');
+    const { initVideoSettings } = await import('./js/video/video-settings.mjs');
     const root = document.querySelector('#setPane-video').cloneNode(true);
     const data = (await window.halo.videoSettings()).data;
     data.provider = 'apimart'; data.defaultModel = 'MiniMax-H3';
@@ -333,7 +333,7 @@ try {
   assert.match(pricingUI.detail, /0\.5712 积分 \/ 秒 × 10 秒/);
   assert.equal(pricingUI.secretSent, false);
   const balanceUI = await evaluate(`(async () => {
-    const { initVideoSettings } = await import('./js/video-settings.mjs');
+    const { initVideoSettings } = await import('./js/video/video-settings.mjs');
     const root = document.querySelector('#setPane-video').cloneNode(true);
     const data = (await window.halo.videoSettings()).data;
     data.provider = 'apimart';

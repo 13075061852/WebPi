@@ -16,34 +16,34 @@ import { registerStepfunProvider } from './stepfun-provider.mjs';
 import { createDynamicModelManager } from './dynamic-models.mjs';
 import { installImmediateSteering, promoteQueuedMessage, queuedImage, removeQueuedMessage, reorderQueuedMessage } from './queue-promotion.mjs';
 import { startCompactionQueue } from './compaction-queue.mjs';
-import { OutputRate } from '../shared/output-rate.mjs';
+import { SessionTurn } from './conversation/session-turn.mjs';
 import { refreshBillingFx } from './billing-fx.mjs';
-import { forgetConversation, renameConversation } from './conversation-meta.mjs';
-import { ConversationIndex } from './conversation-index.mjs';
-import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage, isReadImagePart } from './conversation-history.mjs';
+import { forgetConversation, renameConversation } from './conversation/conversation-meta.mjs';
+import { ConversationIndex } from './conversation/conversation-index.mjs';
+import { conversationHistory, historyCompactions, historyPage, historyIndex, earlierImages, historyImage, isReadImagePart } from './conversation/conversation-history.mjs';
 import { imageTool, resolveImageCredential } from "./image-generation.mjs";
-import { videoTool } from "./video-generation.mjs";
-import { videoSubtitlesTool } from "./video-subtitles.mjs";
+import { videoTool } from "./video/video-generation.mjs";
+import { videoSubtitlesTool } from "./video/video-subtitles.mjs";
 import { cloudflareTool } from './cloudflare.mjs';
 import { officeSkillsRoot, officeTool } from "./office/tools.mjs";
 import { iconLibraryTool } from './icon-library.mjs';
 import { filterBuiltinSkills, builtinDeliveryPolicy, isBuiltinSkillEnabled } from './builtin-skills.mjs';
 import { previewControlTool } from './preview-control.mjs';
-import { desktopControlTool } from './desktop-control.mjs';
+import { desktopControlTool } from './desktop/desktop-control.mjs';
 import { UsageSessionReader } from "./usage-session-reader.mjs";
 import { usageSummary } from "./usage-summary.mjs";
-import { quotaAuthError, quotaFailure } from './quota-auth.mjs';
-import { ClaudeQuotaCache } from './quota-claude.mjs';
-import { ownsUltraGrant, registerGoogleUltra, ultraClientId } from './quota-google-ultra.mjs';
-import { resolveSessionFile } from './session-files.mjs';
+import { quotaAuthError, quotaFailure } from './quota/quota-auth.mjs';
+import { ClaudeQuotaCache } from './quota/quota-claude.mjs';
+import { ownsUltraGrant, registerGoogleUltra, ultraClientId } from './quota/quota-google-ultra.mjs';
+import { resolveSessionFile } from './conversation/session-files.mjs';
 import { affectedByMove } from './workspace-path.mjs';
 import { loadPi as loadPiModule } from "./pi-loader.mjs";
 import { scanAgents } from "./agent-scanner.mjs";
 import { HaloStore } from "./halo-store.mjs";
 import { HaloAuthVault } from "./auth-vault.mjs";
 import { isRecord, writePrivateJson } from "./private-json.mjs";
-import { quotaKindFor, fetchProviderQuota } from "./quota-providers.mjs";
-import { indirectKey, platformQuotaKind, quotaRoute, stepPlanQuota } from './quota-platforms.mjs';
+import { quotaKindFor, fetchProviderQuota } from "./quota/quota-providers.mjs";
+import { indirectKey, platformQuotaKind, quotaRoute, stepPlanQuota } from './quota/quota-platforms.mjs';
 import { createFileSnapshotHooks } from "./file-snapshot.mjs";
 import { SubagentCoordinator, delegationPolicy } from './subagents.mjs';
 import { subagentRole } from '../shared/subagent-roles.mjs';
@@ -146,11 +146,11 @@ export class PiBridge {
   // such as environment repair can run without a window or server manager.
   /** @type {{ list(): ServerInfo[], remove(id: string): ServerInfo[] } | undefined} */
   servers;
-  /** @type {import('./video-generation.mjs').VideoGeneration | undefined} */
+  /** @type {import('./video/video-generation.mjs').VideoGeneration | undefined} */
   video;
   /** @type {import('./cloudflare.mjs').CloudflareService | undefined} */
   cloudflare;
-  /** @type {ReturnType<typeof import('./desktop-control.mjs').createDesktopControl>['control'] | undefined} */
+  /** @type {ReturnType<typeof import('./desktop/desktop-control.mjs').createDesktopControl>['control'] | undefined} */
   controlDesktop;
   /** @type {ReturnType<typeof import('./preview-control.mjs').createPreviewControl> | undefined} */
   controlPreview;
@@ -744,6 +744,7 @@ async _doStart() {
     const ctx = {
       key: PiBridge.normPath(runtime.session.sessionFile || file || cwd),
       runtime,
+      turn: new SessionTurn(),
       interruptForSteering: installImmediateSteering(runtime.session),
       cwd,
       createdAt: Date.now(),
@@ -778,20 +779,7 @@ async _doStart() {
   /* 每会话事件订阅：事件带 sessionId 转发；只有焦点会话触发状态推送 */
   #bindCtx(ctx) {
     const session = ctx.runtime.session;
-    // Tool IDs come from the model. Keep even prototype names as ordinary keys.
-    const resetLiveTurn = () => {
-      ctx.partial = null;
-      ctx.thinking = null;
-      ctx.thinkParts = new Map();
-      ctx.thoughtsByMessage = new WeakMap();
-      ctx.activeTools = Object.create(null);
-      ctx.toolTimings = Object.create(null);
-      ctx.pendingToolResults = new Map();
-      ctx.imageProgress = Object.create(null);
-      ctx.videoProgress = Object.create(null);
-      ctx.subagentProgress = Object.create(null);
-    };
-    resetLiveTurn();
+    const turn = ctx.turn;
     return session.subscribe((event) => {
       // 新会话落盘后 sessionFile 会变化（生成时间戳文件）：池 key 跟随，
       // 否则列表的 running 匹配（按文件路径）会失配，徽标永远不亮
@@ -808,110 +796,16 @@ async _doStart() {
       if (['agent_start', 'compaction_start', 'agent_settled'].includes(event.type)) clearPrediction(ctx);
       if (event.type === 'compaction_start') ctx.compactionReason = event.reason;
       if (event.type === 'compaction_end') ctx.compactionReason = undefined;
-      if (event.type === "agent_start") {
-        ctx.startedAt = Date.now();
-        takeQueueLabels(session.sessionId, 'followUp');
-        resetLiveTurn();
-      }
-      if (event.type === 'message_start' && event.message?.role === 'user') {
-        ctx.outputRate = new OutputRate();
-        ctx.rateUserTimestamp = event.message.timestamp;
-      }
-      if (event.type === 'message_start' && event.message?.role === 'assistant') {
-        (ctx.outputRate ||= new OutputRate()).start();
-        ctx.partial = event.message;
-        ctx.thinking = null;
-        ctx.thinkParts = new Map();
-      }
-      const update = event.type === 'message_update' && event.assistantMessageEvent;
-      if (update?.partial) ctx.partial = update.partial;
-      if (update && ['text_delta', 'thinking_delta', 'toolcall_delta'].includes(update.type)) {
-        (ctx.outputRate ||= new OutputRate()).delta(update.delta);
-      }
-      // Match the renderer's thinking boundaries even while this session is in the background.
-      const assistantEnd = event.type === 'message_end' && event.message?.role === 'assistant';
-      const toolEvent = event.type === 'tool_execution_start' || event.type === 'tool_execution_end';
-      const closeThink = ctx.thinking && (update?.type === 'text_delta' || event.type === 'tool_execution_start' || assistantEnd);
-      let forwardedEvent = event;
-      if (toolEvent || closeThink || (update?.type === 'thinking_delta' && !ctx.thinking)) {
-        forwardedEvent = { ...event, stepAt: Date.now() };
-      }
-      if (update?.type === 'thinking_delta') {
-        ctx.thinking ||= { start: forwardedEvent.stepAt };
-        ctx.thinkParts.set(update.contentIndex ?? 0, ctx.thinking);
-      } else if (closeThink) {
-        ctx.thinking.end = forwardedEvent.stepAt;
-        ctx.thinking = null;
-      }
-      if (event.type === 'message_end') {
-        ctx.partial = null;
-        if (event.message?.role === 'toolResult') ctx.pendingToolResults.delete(event.message.toolCallId);
-      }
-      if (assistantEnd) {
-        if (ctx.thinkParts.size) ctx.thoughtsByMessage.set(event.message, ctx.thinkParts);
-        ctx.outputRate?.end(event.message.usage);
-        const userTimestamp = ctx.rateUserTimestamp || [...(session.messages || [])].reverse().find(message => message.role === 'user')?.timestamp;
-        if (userTimestamp && ctx.outputRate?.ms > 0) {
+      if (event.type === 'agent_start') takeQueueLabels(session.sessionId, 'followUp');
+      let forwardedEvent = turn.update(event);
+      if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        const userTimestamp = turn.rateUserTimestamp || [...(session.messages || [])].reverse().find(message => message.role === 'user')?.timestamp;
+        if (userTimestamp && turn.outputRate?.ms > 0) {
           const timings = this.store.data.turnTimings || {};
           const turns = timings[session.sessionId] ||= {};
-          turns[String(userTimestamp)] = { ...turns[String(userTimestamp)], outputRate: ctx.outputRate.snapshot() };
+          turns[String(userTimestamp)] = { ...turns[String(userTimestamp)], outputRate: turn.outputRate.snapshot() };
           this.store.set('turnTimings', timings, { defer: true });
         }
-      }
-      if (toolEvent) {
-        const id = event.toolCallId, stepAt = forwardedEvent.stepAt;
-        if (typeof id === 'string' && id) {
-          if (event.type === 'tool_execution_start') {
-            if (!Object.hasOwn(ctx.activeTools, id)) ctx.toolTimings[id] = { start: stepAt };
-            ctx.pendingToolResults.delete(id);
-            ctx.activeTools[id] = event.toolName;
-          } else {
-            // Keep completed tools until settlement so a live restore can time the entire group.
-            const timing = ctx.toolTimings[id];
-            if (timing && timing.end === undefined) {
-              timing.end = stepAt;
-              // Parallel calls finish independently, but Pi publishes their messages together.
-              ctx.pendingToolResults.set(id, {
-                role: 'toolResult', toolCallId: id, toolName: ctx.activeTools[id], isError: !!event.isError,
-                content: event.result?.content, durationMs: event.durationMs, timestamp: stepAt,
-                ...(ctx.activeTools[id] === 'delegate_tasks' && { details: event.result?.details }),
-              });
-            }
-            delete ctx.activeTools[id];
-            delete ctx.imageProgress[id];
-            delete ctx.videoProgress[id];
-            delete ctx.subagentProgress[id];
-          }
-        }
-      }
-      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'delegate_tasks') {
-        const tasks = (event.partialResult || event.partial || event.result)?.details?.subagents;
-        if (Array.isArray(tasks)) ctx.subagentProgress[event.toolCallId] = tasks;
-      }
-      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'image_generate') {
-        const progress = (event.partialResult || event.partial || event.result)?.details?.imageProgress;
-        if (progress) ctx.imageProgress[event.toolCallId] = { stage: progress.stage, startedAt: progress.startedAt };
-      }
-      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'video_generate') {
-        const details = (event.partialResult || event.partial || event.result)?.details;
-        if (details && details.model && details.provider && !details.confirmation && details.status !== 'awaiting_confirmation') {
-          ctx.videoProgress[event.toolCallId] = {
-            status: details.status, provider: details.provider, provider_name: details.provider_name,
-            model: details.model, duration: details.duration, resolution: details.resolution, ratio: details.ratio,
-            prompt: details.prompt, hasFirstFrame: details.hasFirstFrame, task_id: details.task_id,
-            progress: details.progress, estimate: details.estimate || details.billing?.estimate || null,
-            startedAt: details.startedAt || ctx.videoProgress?.[event.toolCallId]?.startedAt || Date.now(),
-          };
-        } else if (details?.confirmation || details?.status === 'awaiting_confirmation') {
-          delete ctx.videoProgress[event.toolCallId];
-        }
-      }
-      if (event.type === 'tool_execution_update' && ctx.activeTools?.[event.toolCallId] === 'desktop_control') {
-        const message = (event.partialResult || event.partial || event.result)?.details?.desktopProgress;
-        if (typeof message === 'string') forwardedEvent = { type: 'desktop_progress', toolCallId: event.toolCallId, message };
-      }
-      if (assistantEnd && ctx.outputRate?.ms > 0) {
-        forwardedEvent = { ...forwardedEvent, outputRate: ctx.outputRate.snapshot() };
       }
       if (event.type === "queue_update") {
         ctx.queueRevision = (ctx.queueRevision || 0) + 1;
@@ -925,15 +819,14 @@ async _doStart() {
           followUpAttachments: queued.followUp.map((names) => [...names]) };
       }
       if (event.type === "agent_settled") {
-        resetLiveTurn();
         if (!event.aborted && ctx === this.#focusedCtx() && session.model) {
           ctx.prediction = { seq: ctx.eventSeq, model: session.model, leaf: session.sessionManager?.getLeafId?.() };
         }
         const user = [...(session.messages || [])].reverse().find(m => m.role === 'user');
-        if (ctx.startedAt && user?.timestamp) {
+        if (turn.startedAt && user?.timestamp) {
           const timings = this.store.data.turnTimings || {};
           const turns = timings[session.sessionId] ||= {};
-          turns[String(user.timestamp)] = { ...turns[String(user.timestamp)], start: ctx.startedAt, end: Date.now() };
+          turns[String(user.timestamp)] = { ...turns[String(user.timestamp)], start: turn.startedAt, end: Date.now() };
           this.store.set('turnTimings', timings, { defer: true });
         }
       }
@@ -2229,18 +2122,13 @@ async _doStart() {
   snapshotView(recent = false) {
     const ctx = this.#pool.get(this.#focusedKey);
     const page = this.#snapshotHistory(recent && !!this.session?.sessionId);
-    const partial = ctx?.partial ? structuredClone(ctx.partial) : null;
-    if (partial?.role === 'assistant') {
-      for (const [part, timing] of ctx.thinkParts) {
-        if (partial.content?.[part]?.type === 'thinking') partial.content[part].stepTiming = { ...timing };
-      }
-    }
-    if (ctx?.pendingToolResults.size) {
+    const turn = ctx?.turn ?? new SessionTurn();
+    if (turn.pendingToolResults.size) {
       // Restrict matching to the current batch. Pi commits parallel results in call order.
       const last = page.messages.findLastIndex(m => m.role === 'assistant' || m.role === 'user');
       const calls = page.messages[last]?.content.filter(c => c.type === 'toolCall') || [];
       const published = new Set(page.messages.slice(last + 1).filter(m => m.role === 'toolResult').map(m => m.toolCallId));
-      for (const [id, row] of ctx.pendingToolResults) {
+      for (const [id, row] of turn.pendingToolResults) {
         if (published.has(id)) continue;
         const [result] = this.snapshotMessages([row]);
         if (result.content.some(c => c.type === 'image')) {
@@ -2257,10 +2145,7 @@ async _doStart() {
     return {
       state: this.publicState(), ...page, compactionSaved, seq: ctx?.eventSeq || 0,
       queued: queueSnapshot(this.session, ctx),
-      partial,
-      startedAt: ctx?.startedAt || null, activeTools: { ...ctx?.activeTools }, toolTimings: structuredClone(ctx?.toolTimings || {}),
-      imageProgress: structuredClone(ctx?.imageProgress || {}), videoProgress: structuredClone(ctx?.videoProgress || {}),
-      subagentProgress: structuredClone(ctx?.subagentProgress || {}),
+      ...turn.snapshot(),
     };
   }
 
@@ -2283,7 +2168,7 @@ async _doStart() {
 
   historyImage(sessionId, ref) {
     const messages = this.#focusedHistory(sessionId);
-    const pending = this.#focusedCtx()?.pendingToolResults.get(ref.toolCallId);
+    const pending = this.#focusedCtx()?.turn.pendingToolResults.get(ref.toolCallId);
     if (pending && ref.message >= messages.length && pending.imageMessage === ref.message) {
       return historyImage([pending], { ...ref, message: 0 });
     }
@@ -2313,7 +2198,7 @@ async _doStart() {
   snapshotMessages(msgs = conversationHistory(this.session)) {
     // shallow, UI-safe copy of history for restoring chat view
     // 包含 thinking / toolCall / toolResult，恢复后思考与工具调用记录才能完整回放
-    const thoughts = this.#focusedCtx()?.thoughtsByMessage;
+    const thoughts = this.#focusedCtx()?.turn.thoughtsByMessage;
     return msgs.map((m) => ({
       role: m.role,
       toolCallId: m.toolCallId || null,

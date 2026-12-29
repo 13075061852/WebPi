@@ -108,13 +108,13 @@ window.initTerminals = (getCwd, toast, openPreview) => {
   async function createTerminal(saved = null, requestEpoch = historyEpoch) {
     if (current().length >= 8) return toast("每个项目最多开启 8 个终端", "err");
     const requestedProject = key();
-    const { loadTerminalRuntime } = await import('./terminal-runtime.mjs');
+    const { loadTerminalRuntime } = await import('./terminal/terminal-runtime.mjs');
     await loadTerminalRuntime();
-    const { createTerminalLinkProvider } = await import('./terminal-links.mjs');
-    const { createTerminalKeyHandler } = await import('./terminal-keys.mjs');
-    const { preserveTerminalHistory } = await import('./terminal-history.mjs');
+    const { createTerminalLinkProvider } = await import('./terminal/terminal-links.mjs');
+    const { createTerminalKeyHandler } = await import('./terminal/terminal-keys.mjs');
+    const { preserveTerminalHistory } = await import('./terminal/terminal-history.mjs');
     const { waitForStartupFrame } = await import('./startup.mjs');
-    const { createTerminalCommandHistory } = await import('./terminal-command-history.mjs');
+    const { createTerminalCommandHistory } = await import('./terminal/terminal-command-history.mjs');
     if (key() !== requestedProject || (!saved && !pane.classList.contains('term-open'))) return;
     if (saved && (!recording || requestEpoch !== historyEpoch)) saved = { ...saved, commands: [], output: '' };
     const openLink = (event, url) => {

@@ -8,17 +8,24 @@ Windows x64 构建机需有稳定版 Rust 和 Cargo。修改桌面引擎后先�
 
 ## 默认流程：本地准备与 CI 并行，再上传 GitHub
 
-新窗口先按根目录 `AGENTS.md` 的“快速发布”执行；本文保留详细门禁和恢复说明。
-先在源码阶段通过本次新增功能的真实交互/重启/迁移测试，再进入完整预检和构建。
-不要在首个安装包完成后才首次验证新增功能；GUI 始终串行。
+开始或恢复时先看 `git status`、`package.json`、远端正式版和 `test/results/release-{preflight,candidate,local,publication}.json`。保留未提交改动，优先续跑已有阶段。先验证新功能的真实交互、重启和迁移，GUI 串行。
 
-1. 按最新正式 Release 确定新版本。先用 `scripts/Invoke-GitHub.ps1 -GhArguments @('api','repos/13075061852/WebPi','--jq','.full_name')` 确认 CLI、认证和仓库访问；可用 `HALO_GH_PATH` 指定 CLI。凭据只在子进程内存使用，不写日志或文件。
+使用 `scripts/Invoke-GitHub.ps1` 包装所有 gh 命令。支持 `HALO_GH_PATH`、系统 PATH 和便携版 `.local/gh/bin/gh.exe`。先验证仓库及 CI 查询。
+
+```powershell
+& ./scripts/Invoke-GitHub.ps1 -GhArguments @('api','repos/13075061852/WebPi','--jq','.full_name')
+& ./scripts/Invoke-GitHub.ps1 -GhArguments @('run','list','--repo','13075061852/WebPi','--workflow','ci.yml','--limit','1')
+```
+
+遇到 EOF 或 TLS 错误，实测本机代理端口，仅为发布子进程设置 `HTTPS_PROXY`。不修改系统代理，不记录凭据。CLI 连通不能证明更新器直连可用。若上次 `release-publication.json` 的 `previousUpdater.networkMode` 使用代理且本次实测有效，第 7 步直接指定 `--proxy`。
+
+1. 按最新正式 Release 确定新版本，用 `npm version <版本> --no-git-tag-version` 更新版本并准备说明。涉及移动或删除时，在预检前核对并暂存本次获准发布的文件，使预检与提交的文件清单一致。
    同步 `src/renderer/js/release-history-data.mjs`，覆盖全部已公开正式版本的日期和说明。`release:local` 在打包前核对快照覆盖，防止 API 限流切换备用入口后漏显示上一版本。
 2. 源码功能测试通过、版本和更新历史定稿后，运行一次 `npm run release:preflight`，通过后提交并推送 main。不要再单独重复其内部的静态、全量回归和 GUI 检查。预检使用隔离账户，静态语法、ESLint、跨平台夹具与 TypeScript 检查并行，功能及 GUI 回归串行。源码检查清除 `HALO_PACKAGED_EXE` 等残留控制变量，防止误测旧包。
 3. 执行 `npm run release:local`。它检查干净且已推送的 main、版本一致性、GitHub 访问，并行等待**当前完整提交 SHA 的 CI**与本地准备。相同输入且不足 24 小时的成功预检直接复用；否则重跑预检。然后本机打包（不发布）、仓库外解包校验、6 项打包版测试，全部通过才输出 `READY`。
 4. 成功构建的候选包按应用/构建输入指纹和本地文件 SHA-256 留存；CI、测试或网络失败后重跑同一入口。应用/构建输入不变且产物哈希一致时复用 EXE；测试变化会重跑验证。该入口不提交、不打标签、不上传、不正式发布。安装器界面有变更时仍须完成真实原生安装向导检查。
-5. 核对 `test/results/release-local.json` 为当前提交且 `passed: true` 后，创建并推送新的版本标签。设置 `RELEASE_TAG=v<版本>`、`GITHUB_REPOSITORY=13075061852/WebPi`，执行 `scripts/Invoke-GitHub.ps1 -ScriptPath scripts/upload-release.ps1`。它用同一 CLI/认证入口上传草稿：匹配 SHA-256、大小和 uploaded 状态的远端资产跳过，缺失/不符项才传；断线先查远端，单项最多尝试三次。
-6. 上传脚本成功确认三个资产的哈希、大小、状态后，使用同一 CLI 包装入口为草稿设置更新说明并正式发布为 latest。保留本地 EXE、blockmap、latest.yml；下载匿名 `releases/latest/download/latest.yml` 并与本地哈希比较。
+5. 核对 `test/results/release-local.json` 的 `commit` 等于 HEAD 且 `passed: true`。用 `artifacts.stagedExe` 设置 `HALO_PACKAGED_EXE`，串行补测受影响功能，结束后清除变量。全部通过才创建并推送新标签。设置 `RELEASE_TAG=v<版本>`、`GITHUB_REPOSITORY=13075061852/WebPi`，执行 `scripts/Invoke-GitHub.ps1 -ScriptPath scripts/upload-release.ps1`。已匹配 SHA-256、大小及 uploaded 状态的资产会跳过。断线先查远端，单项最多尝试三次。
+6. 三件资产核对通过后，用同一包装入口执行 `gh release edit <标签> --repo 13075061852/WebPi --notes-file <说明文件> --draft=false --latest`。保留本地 EXE、blockmap、latest.yml，匿名下载 `releases/latest/download/latest.yml` 并与本地哈希比较。
 7. 运行 `node scripts/verify-public-update.mjs --installer dist/Pi-Halo-Setup-<上一版>.exe --from <上一版> --to <新版本> --manifest dist/latest.yml`。它使用真实旧安装包和旧 updater 匿名查询正式源，禁止下载/安装，核对新版本、SHA-512 和大小。报告本地绝对路径、版本、Release URL、提交与阶段耗时。
 8. 正式发布、公开清单校验和旧版更新发现全部成功后，本地 `dist` 只保留最新版安装包、对应 `.exe.blockmap` 和 `latest.yml`，删除更旧版本的安装包及其 blockmap。上一版安装包必须保留到第 7 步完成；失败时保留候选产物供重试。仅清理本地顶层版本文件，保留 GitHub 历史版本和其它构建目录。
 
@@ -30,6 +37,7 @@ Windows x64 构建机需有稳定版 Rust 和 Cargo。修改桌面引擎后先�
 
 ### 单阶段恢复与证据
 
+- `test/results/release-publication.json`：记录版本、完整提交、下载地址、旧更新器网络模式和各阶段实测耗时。区分本机构建、CI 等待、上传传输与远端核对，并行时段不重复计时。
 - `test/results/release-preflight.json`：完整预检结果、前后输入指纹与逐项时间。源码、测试、脚本、工作流、构建配置、运行时或本地依赖变化即失效；超过 24 小时也重跑。
 - `test/results/release-candidate.json`：成功构建的应用/构建输入指纹和 EXE、blockmap、latest.yml、ASAR 哈希。文件名含同一个版本不代表内容相同。
 - `test/results/release-local.json`：当前提交 CI、本地阶段结果、真实进程/阶段耗时和复用情况。失败重试会覆盖旧成功标记。全部 gates 成功后才允许标签/发布。

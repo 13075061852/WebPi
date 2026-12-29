@@ -37,7 +37,7 @@ const keep = getNodeModuleFileMatcher(root, root, expand, {}, { config, debugLog
 const unpack = new FileMatcher(root, root, expand, runtimeUnpackPatterns(root)).createFilter();
 const matches = (filter, file) => filter(path.resolve(file), { moduleFullFilePath: path.normalize(file), isDirectory: () => false });
 for (const file of [
-  'src/main/live-vad-worker.mjs',
+  'src/main/live/live-vad-worker.mjs',
   'node_modules/onnxruntime-web/package.json',
   'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs',
   'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',

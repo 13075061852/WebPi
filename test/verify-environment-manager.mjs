@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EnvironmentManager, installArguments, installerFailure, supportsWinGetProxy, runEnvironmentInstaller } from '../src/main/environment-manager.mjs';
+import { EnvironmentManager, installArguments, installerFailure, supportsWinGetProxy, runEnvironmentInstaller } from '../src/main/environment/environment-manager.mjs';
 
 const ids = ['python', 'node', 'git'];
 function fixture(initial = [], installerAvailable = true, extra = {}) {

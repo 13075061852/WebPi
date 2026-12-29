@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { VideoSettings } from '../src/main/video-settings.mjs';
-import { MiniMaxVideoProvider, validateVideoOptions } from '../src/main/video-providers.mjs';
-import { VideoGeneration, videoTool } from '../src/main/video-generation.mjs';
-import { videoResponse } from '../src/main/video-preview.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
+import { MiniMaxVideoProvider, validateVideoOptions } from '../src/main/video/video-providers.mjs';
+import { VideoGeneration, videoTool } from '../src/main/video/video-generation.mjs';
+import { videoResponse } from '../src/main/video/video-preview.mjs';
 import { artifactPath } from '../src/renderer/js/artifacts.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-video-test-'));

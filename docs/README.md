@@ -30,12 +30,12 @@
 
 ## 版本记录
 
-正式版本与安装器见 [GitHub Releases](https://github.com/13075061852/WebPi/releases)。以下是仓库内留存的部分版本说明，并非完整更新历史。
+在 [GitHub Releases](https://github.com/13075061852/WebPi/releases) 查看正式版本和安装器。离线可查阅[应用内置的版本记录](../src/renderer/js/release-history-data.mjs)，其中 1.0.8 和 1.0.9 的发布说明还包含当时的验证结果。
 
-- [1.0.15](RELEASE_NOTES_1.0.15.md)
-- [1.0.9](RELEASE-1.0.9.md)
-- [1.0.8](RELEASE-1.0.8.md)
-- [1.0.3](RELEASE-1.0.3.md)
+早期版本的发布说明可直接查阅以下记录。
+
+- [1.0.22](https://github.com/13075061852/WebPi/releases/tag/v1.0.22) · [1.0.21](https://github.com/13075061852/WebPi/releases/tag/v1.0.21) · [1.0.20](https://github.com/13075061852/WebPi/releases/tag/v1.0.20) · [1.0.18](https://github.com/13075061852/WebPi/releases/tag/v1.0.18)
+- [1.0.15](https://github.com/13075061852/WebPi/releases/tag/v1.0.15) · [1.0.9](https://github.com/13075061852/WebPi/releases/tag/v1.0.9) · [1.0.8](https://github.com/13075061852/WebPi/releases/tag/v1.0.8) · [1.0.3](https://github.com/13075061852/WebPi/releases/tag/v1.0.3)
 
 ## 历史审查与验证
 

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { mock } from 'node:test';
-import { VoiceSocket } from '../src/main/live-network.mjs';
-import { createLiveSpeech } from '../src/main/live-speech.mjs';
+import { VoiceSocket } from '../src/main/live/live-network.mjs';
+import { createLiveSpeech } from '../src/main/live/live-speech.mjs';
 import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 import { Socket } from './helpers/live-socket.mjs';
 

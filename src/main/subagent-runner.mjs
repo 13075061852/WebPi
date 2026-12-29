@@ -1,4 +1,4 @@
-import { visibleText } from './live-turn.mjs';
+import { visibleText } from './live/live-turn.mjs';
 import { prepareProject, ProjectError } from './subagent-files.mjs';
 import { redactDiagnostics } from '../shared/environment-diagnostics.mjs';
 

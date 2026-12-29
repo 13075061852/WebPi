@@ -1,7 +1,7 @@
 // Real Electron renderer + artifactFiles IPC. All videos and account state are
 // temporary; no model, video provider, or external network is used.
 import assert from 'node:assert/strict';
-import { videoTool } from '../../src/main/video-generation.mjs';
+import { videoTool } from '../../src/main/video/video-generation.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

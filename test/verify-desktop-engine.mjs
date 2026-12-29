@@ -4,8 +4,8 @@ import { PassThrough } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { createDesktopEngine } from '../src/main/desktop-engine.mjs';
-import { createDesktopControl } from '../src/main/desktop-control.mjs';
+import { createDesktopEngine } from '../src/main/desktop/desktop-engine.mjs';
+import { createDesktopControl } from '../src/main/desktop/desktop-control.mjs';
 
 const row = { hwnd: 165, processId: process.pid + 1, title: '窗口名称', className: 'test',
   processName: 'test', x: -200, y: 10, width: 200, height: 160, isForeground: true, isMinimized: false };

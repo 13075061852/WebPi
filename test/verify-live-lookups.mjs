@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createLiveSession } from '../src/main/live-session.mjs';
-import { createLiveLookups } from '../src/main/live-lookups.mjs';
-import { localClock } from '../src/main/live-turn.mjs';
+import { createLiveSession } from '../src/main/live/live-session.mjs';
+import { createLiveLookups } from '../src/main/live/live-lookups.mjs';
+import { localClock } from '../src/main/live/live-turn.mjs';
 import { liveDefaults } from '../src/shared/live-voices.mjs';
 
 const answer = text => ({ stopReason: 'stop', content: [{ type: 'text', text }] });

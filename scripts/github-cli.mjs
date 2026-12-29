@@ -7,7 +7,12 @@ const run=promisify(execFile);
 
 // Credentials are held only in child-process environments, never in reports.
 export async function createGitHubCli({root=releaseRoot,env=process.env}={}) {
-  const candidates=[env.HALO_GH_PATH,'gh',path.join(root,'tmp/tools/gh/bin/gh.exe'),path.join(env.ProgramFiles||'C:/Program Files','GitHub CLI/gh.exe')].filter(Boolean);
+  const candidates = [
+    env.HALO_GH_PATH, 'gh',
+    path.join(root, '.local/gh/bin/gh.exe'),
+    path.join(root, 'tmp/tools/gh/bin/gh.exe'),
+    path.join(env.ProgramFiles || 'C:/Program Files', 'GitHub CLI/gh.exe'),
+  ].filter(Boolean);
   let executable;
   for(const file of candidates){
     if(file!=='gh' && !fs.existsSync(file))continue;

@@ -1,7 +1,9 @@
 # dependencies
 node_modules/
 
-# build output
+# Portable toolchains, rebuildable caches and build output
+/.local/
+/.cache/
 dist/
 out/
 tmp/

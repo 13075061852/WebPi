@@ -19,7 +19,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
-$portableGh = Join-Path $repoRoot 'tmp\tools\gh\bin\gh.exe'
+$portableGh = Join-Path $repoRoot '.local\gh\bin\gh.exe'
+if (-not (Test-Path -LiteralPath $portableGh -PathType Leaf)) {
+    $portableGh = Join-Path $repoRoot 'tmp\tools\gh\bin\gh.exe'
+}
 $installedGh = Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe'
 $ghExecutable = if ($env:HALO_GH_PATH) { $env:HALO_GH_PATH } elseif ($ghCommand) { $ghCommand.Source } elseif (Test-Path -LiteralPath $portableGh) { $portableGh } else { $installedGh }
 $savedEnvironment = @{}

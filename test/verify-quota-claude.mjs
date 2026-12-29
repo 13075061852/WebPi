@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseClaudeQuotaHeaders } from '../src/main/quota-claude.mjs';
+import { parseClaudeQuotaHeaders } from '../src/main/quota/quota-claude.mjs';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
 
 const hour = 'anthropic-ratelimit-unified-5h-utilization';

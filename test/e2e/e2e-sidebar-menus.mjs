@@ -108,7 +108,7 @@ async function checkInlineStatus(name) {
   await waitUntil(() => evaluate("!document.querySelector('#gitRepositoryList .project-conversations:not([hidden])')"), 'Repositories folded');
   const metrics = await evaluate(`(async()=>{
     const {renderGitStatusBadges}=await import(new URL('js/git-repositories.mjs',location.href));
-    const {mountRunningIndicator}=await import(new URL('js/conversation-list.mjs',location.href));
+    const {mountRunningIndicator}=await import(new URL('js/conversation/conversation-list.mjs',location.href));
     const list=document.querySelector('#gitRepositoryList');
     list.scrollTop=0;
     const cases=[{filesCount:10},{filesCount:99},{ahead:1},{behind:3},{conflicts:2},

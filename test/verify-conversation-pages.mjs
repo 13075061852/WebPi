@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 import { isolatePi } from './helpers/isolated-pi.mjs';
-import { conversationPage, mountConversationList, navigationIndex } from '../src/renderer/js/conversation-list.mjs';
+import { conversationPage, mountConversationList, navigationIndex } from '../src/renderer/js/conversation/conversation-list.mjs';
 import { PiBridge, HaloStore } from '../src/main/pi-bridge.mjs';
 import { SessionManager } from './fixtures/pi-sdk.js';
 

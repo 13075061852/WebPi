@@ -15,6 +15,16 @@ npm start
 
 已有 Pi 用户共用 `~/.pi/agent/` 下的认证、模型、技能和扩展。测试应使用隔离配置，避免改动个人账户及真实项目。
 
+### 本机文件
+
+| 目录 | 用途与清理范围 |
+| --- | --- |
+| `.local/` | 可选的便携 Rust（`rust/cargo`、`rust/rustup`）和 GitHub CLI（`gh/bin/gh.exe`）。未安装系统工具时请保留。 |
+| `.cache/rust-build/` | Cargo 编译缓存，停止构建后可清理。 |
+| `tmp/` | 测试、基准和实验文件。清理前检查是否有原稿或旧工具链。旧路径 `tmp/rust-local`、`tmp/tools/gh` 仍兼容。 |
+| `build/generated/` | 原生引擎和安装器生成物。保留 `build/` 中的源码、配置与受校验的 DLL。 |
+| `dist/`、`test/results/` | 安装包、解包产物、验证及发布报告，按[发布流程](RELEASING.md)管理。 |
+
 ### Windows 桌面观察引擎
 
 Windows x64 开发机可用稳定版 Rust 工具链（MSVC 或 GNU）执行 `npm run build:desktop`。Cargo 按 `native/desktop/Cargo.lock` 构建，输出到 `build/generated/halo-desktop.exe`。修改 Rust 后需要重新构建。开发启动不会自动下载工具链或等待编译。没有生成物时沿用 WinApp CLI。Windows 安装包构建会自动编译该组件。
@@ -84,7 +94,7 @@ npm run test:workspace # 真实链路：agent 创建页面 → 自动预览 + �
 ```
 
 - `test/e2e/`：维护中的端到端/单元验证套件（npm scripts 入口）
-- `test/tools/`：历史探针与一次性调试脚本（`verify-*` / `shot-*` / `dbg-*` 等）
+- `test/tools/`：手动诊断、性能基准与安装器预览。先阅读[测试说明](../test/README.md)，使用隔离环境。
 - 截图输出到 `test/shot-*.png`，测试日志输出到 `test/results/`；这些可再生成的文件不纳入版本管理。CI（GitHub Actions）执行源码检查及离线回归；具体范围以 `.github/workflows/ci.yml` 为准。
 
 离线回归不需要个人模型账户。标注「真实模型」或「需已登录模型」的检查可能产生模型用量。源码 GUI 测试前清除 `HALO_PACKAGED_EXE`，按顺序执行，避免窗口抢占焦点。Windows CI 还会从干净依赖初始化 Electron，并用隔离配置串行运行工作区安全、重启恢复和并发切换检查。
@@ -101,20 +111,24 @@ npm run test:workspace # 真实链路：agent 创建页面 → 自动预览 + �
 
 ```
 src/
-  main/main.mjs              Electron 主进程：启动动画调度、窗口、核心会话与工作区路由、文件树 watcher
-  main/ipc/                  按领域拆分的 IPC 注册模块（packages / git-and-env / media-and-workspace）
-  main/pi-bridge.mjs         pi SDK 桥接与会话调度；外提 pi-loader / halo-store / auth-vault / agent-scanner / quota-providers / logger
-  main/conversation-index.mjs  会话摘要缓存、并发读取与失效处理
-  main/terminal-memory.mjs   终端保留、恢复与清理，terminal-vault.mjs 负责本机加密
-  main/inject/               预览帧注入脚本（触摸模拟 / 滚动条美化，独立文件便于 lint）
-  shared/ipc-channels.mjs    主进程与预加载共享的 IPC 通道清单（单向/事件通道）
-  shared/ipc-contracts.mjs   工作区、消息与设置等关键 IPC 的运行时参数和部分返回值检查
-  preload/preload.cjs        contextBridge 受控 API
-  renderer/                  三栏 UI（原生 HTML/CSS/JS，零框架依赖）
-    js/theme.js              首帧前主题绘制（防闪色）
-    js/markdown.js           markdown-lite 渲染 / 语法高亮 / 流式增量渲染
-    js/app.js                pi 事件流 → UI 主编排；拆分 server-ui / quota-ui / file-tree / auth-modal / settings-models / usage-panel 等 ES 模块
-    splash.html/css/js       启动动画
+  main/
+    main.mjs             应用启动、窗口与工作区路由
+    pi-bridge.mjs        Pi SDK、会话调度和事件广播
+    conversation/        会话索引、元数据、流式进度与快照
+    desktop/             原生引擎接入与桌面控制
+    environment/         环境检测、安装与修复
+    live/                实时语音、字幕和本地识别 Worker
+    office/              文档工具
+    quota/               账户额度查询
+    terminal/            终端进程、恢复与加密存储
+    video/               视频服务、计费与历史
+    ipc/、inject/         IPC 注册与预览帧注入
+  shared/                IPC 契约及跨进程共用逻辑
+  preload/               contextBridge 受控 API
+  renderer/
+    js/app.js            界面入口与事件调度
+    js/                  composer、conversation、live、media、terminal、video 等功能目录
+    css/app.css          按顺序载入功能样式并定义响应式规则
 ```
 
 渲染层使用原生 HTML/CSS/JavaScript，无需前端框架构建步骤。主进程通过 Pi SDK 管理会话，并经受控 IPC 向界面转发事件。`tsconfig.json` 检查 `src/` 中的自有 JavaScript 和声明文件，排除第三方 vendor。`tsconfig.strict.json` 对共享模块、配置与会话元数据存储、终端加密、输入草稿等另外启用严格模式。两者均检查依赖的声明文件。离线回归（`npm run test:regressions`）按每测试独立沙盒目录并发执行，GitHub Actions 同时运行 Ubuntu 全量回归与 Windows 冒烟检查（`.github/workflows/ci.yml`）。

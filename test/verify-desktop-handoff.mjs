@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHandoff, Handoff } from '../src/main/desktop-handoff.mjs';
-import { createDesktopControl } from '../src/main/desktop-control.mjs';
-import { createDesktopAppOpener } from '../src/main/desktop-app.mjs';
-import { runSequence } from '../src/main/desktop-sequence.mjs';
+import { createHandoff, Handoff } from '../src/main/desktop/desktop-handoff.mjs';
+import { createDesktopControl } from '../src/main/desktop/desktop-control.mjs';
+import { createDesktopAppOpener } from '../src/main/desktop/desktop-app.mjs';
+import { runSequence } from '../src/main/desktop/desktop-sequence.mjs';
 
 function fixture() {
   let time = 0, state = { stamp: 1, point: { x: 0, y: 0 } };

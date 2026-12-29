@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import { mock } from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
-import { createMiniMax } from '../src/main/live-minimax.mjs';
+import { createMiniMax } from '../src/main/live/live-minimax.mjs';
 import { liveDefaults, switchSynthesis } from '../src/shared/live-voices.mjs';
 
 const apiKey = 'sk-fixture-private';

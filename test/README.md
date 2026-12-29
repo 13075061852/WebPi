@@ -1,6 +1,7 @@
 # Validation tiers
 
-`npm run check:source` runs syntax, lint and fixture portability checks.
+`npm run check:source` checks syntax, lint, fixture portability and both
+TypeScript configurations.
 `npm run test:regressions` is the daily offline gate used by Linux CI. It
 isolates HOME, Pi credentials and application data. Network behavior uses local
 servers or injected responses; no personal account or paid model is required.
@@ -27,4 +28,18 @@ links, hide/reopen and process cleanup. Screenshots go to
 
 `npm run test:audit` is a broader, environment-dependent diagnostic runner;
 it is not the isolated daily gate. A local Windows pass does not establish a
-Linux CI pass. Packaging/release validation remains in `docs/RELEASING.md`.
+Linux CI pass. See the [release guide](../docs/RELEASING.md) for packaging
+and publication checks.
+
+## Manual diagnostics
+
+Use the [development guide](../docs/DEVELOPMENT.md) to select a maintained
+regression or Electron test. For example, `npm run test:workspace-memory`
+checks the active project and conversation across application restarts.
+
+`test/tools/` contains standalone diagnostics. The [streaming benchmark](tools/bench-stream-render.mjs)
+measures simulated DOM writes. The [installer preview](tools/build-installer-ui-preview.mjs)
+requires [NSIS](../build/README.md). Other probes may attach to a running
+window, modify the open project, change settings or rewrite session files.
+Inspect each script first and use disposable profiles, projects and session
+copies. Keep probes out of batch runs against a personal workspace.

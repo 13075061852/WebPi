@@ -1,7 +1,7 @@
 // Build the static, credential-free video demo catalog from the desktop sources.
 import { readFile, writeFile } from 'node:fs/promises';
-import { VIDEO_PROVIDERS, validateVideoOptions } from '../src/main/video-providers.mjs';
-import { estimateApimart } from '../src/main/video-pricing.mjs';
+import { VIDEO_PROVIDERS, validateVideoOptions } from '../src/main/video/video-providers.mjs';
+import { estimateApimart } from '../src/main/video/video-pricing.mjs';
 
 const file = new URL('../website/features/studio/catalog.generated.js', import.meta.url);
 const sample = JSON.parse(await readFile(new URL('../test/fixtures/apimart-video-pricing.json', import.meta.url), 'utf8'));

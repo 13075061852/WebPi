@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createTargetCache } from '../src/main/desktop-targets.mjs';
+import { createTargetCache } from '../src/main/desktop/desktop-targets.mjs';
 
 const win = { hwnd: 120, processId: 450, className: 'Editor' };
 const rect = { x: -800, y: -20, width: 640, height: 480 };

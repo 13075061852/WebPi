@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { EnvironmentManager } from '../src/main/environment-manager.mjs';
-import { EnvironmentRepair } from '../src/main/environment-repair.mjs';
+import { EnvironmentManager } from '../src/main/environment/environment-manager.mjs';
+import { EnvironmentRepair } from '../src/main/environment/environment-repair.mjs';
 import { registerGitAndEnvIpc } from '../src/main/ipc/git-and-env.mjs';
 import { redactDiagnostics } from '../src/shared/environment-diagnostics.mjs';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';

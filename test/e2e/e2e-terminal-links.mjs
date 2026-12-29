@@ -16,9 +16,9 @@ app.whenReady().then(async () => {
     fs.writeFileSync(fixture, `<link rel="stylesheet" href="${uri('src/renderer/vendor/xterm.css')}"><script src="${uri('src/renderer/vendor/xterm.js')}"></script><div id="terminal"></div>`);
     await win.loadFile(fixture);
     const point = await win.webContents.executeJavaScript(`(async()=>{
-      const {createTerminalLinkProvider}=await import(${JSON.stringify(uri('src/renderer/js/terminal-links.mjs'))});
+      const {createTerminalLinkProvider}=await import(${JSON.stringify(uri('src/renderer/js/terminal/terminal-links.mjs'))});
       const term=new Terminal({cols:70,rows:10});term.open(document.querySelector('#terminal'));
-      const {createTerminalKeyHandler}=await import(${JSON.stringify(uri('src/renderer/js/terminal-keys.mjs'))});
+      const {createTerminalKeyHandler}=await import(${JSON.stringify(uri('src/renderer/js/terminal/terminal-keys.mjs'))});
       window.testTerminal=term;window.copied=[];window.terminalInput=[];window.pasteText='';window.pasteReads=0;
       term.onData(data=>window.terminalInput.push(data));
       term.attachCustomKeyEventHandler(createTerminalKeyHandler(term,()=>{}, {writeText:async text=>window.copied.push(text),readText:async()=>{window.pasteReads++;return window.pasteText}}));

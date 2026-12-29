@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setImmediate as nextTick } from 'node:timers/promises';
-import { initLiveSettings } from '../src/renderer/js/live-settings.mjs';
+import { initLiveSettings } from '../src/renderer/js/live/live-settings.mjs';
 import { isLivePreferences, liveDefaults, liveLanguages, liveVoices, voicesFor } from '../src/shared/live-voices.mjs';
 
 const html = await readFile(new URL('../src/renderer/index.html', import.meta.url), 'utf8');

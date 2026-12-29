@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { VOICE_SAMPLE_GUIDE, encodeVoiceWav, analyzeVoiceSample, estimateSpeechSeconds, planSpeechSegments } from '../src/renderer/js/voice-sample.mjs';
+import { VOICE_SAMPLE_GUIDE, encodeVoiceWav, analyzeVoiceSample, estimateSpeechSeconds, planSpeechSegments } from '../src/renderer/js/media/voice-sample.mjs';
 
 function sample(duration, value = index => .2 * Math.sin(index / 8), channels = 1) {
   const sampleRate = 8000, length = Math.round(duration * sampleRate);

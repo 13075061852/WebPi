@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createVideoProviders, VIDEO_PROVIDERS, videoModelDefaults, validateVideoOptions } from '../src/main/video-providers.mjs';
-import { VideoSettings } from '../src/main/video-settings.mjs';
-import { VideoGeneration } from '../src/main/video-generation.mjs';
+import { createVideoProviders, VIDEO_PROVIDERS, videoModelDefaults, validateVideoOptions } from '../src/main/video/video-providers.mjs';
+import { VideoSettings } from '../src/main/video/video-settings.mjs';
+import { VideoGeneration } from '../src/main/video/video-generation.mjs';
 
 const key = 'fixture-apimart-secret', calls = [], image = 'data:image/png;base64,YWJj';
 let credits = 2.75;

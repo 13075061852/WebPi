@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { TerminalMemory } from '../src/main/terminal-memory.mjs';
-import { preserveTerminalHistory } from '../src/renderer/js/terminal-history.mjs';
+import { TerminalMemory } from '../src/main/terminal/terminal-memory.mjs';
+import { preserveTerminalHistory } from '../src/renderer/js/terminal/terminal-history.mjs';
 import { transcriptBytes, restoreBytes, commandBytes, commandLimit } from '../src/shared/terminal-retention.mjs';
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-terminal-memory-'));

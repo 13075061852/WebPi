@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createLiveDesktopHistory } from '../src/main/live-desktop.mjs';
+import { createLiveDesktopHistory } from '../src/main/live/live-desktop.mjs';
 
 const toolName = 'desktop_control';
 const start = (toolCallId, action, args = {}) => ({

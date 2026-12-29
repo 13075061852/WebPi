@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createLocalTranscriber } from '../src/main/live-sensevoice-turn.mjs';
+import { createLocalTranscriber } from '../src/main/live/live-sensevoice-turn.mjs';
 
 // Drive the actual frame, pre-roll and endpoint code with a scripted Silero
 // clock. As in the SDK, a segment's start is relative to the last reset,

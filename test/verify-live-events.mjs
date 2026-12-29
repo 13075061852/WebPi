@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isolatePi } from './helpers/isolated-real-pi.mjs';
-import { decideVoiceTurn, speakable } from '../src/main/live-turn.mjs';
-import { createLiveTasks } from '../src/main/live-tasks.mjs';
+import { decideVoiceTurn, speakable } from '../src/main/live/live-turn.mjs';
+import { createLiveTasks } from '../src/main/live/live-tasks.mjs';
 
 const input = {
   text: '能听见吗？', status: { running: true, phase: '正在查看文件。' },

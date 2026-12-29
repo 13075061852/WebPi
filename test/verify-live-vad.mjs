@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { createLiveInput } from '../src/main/live-input.mjs';
-import { createLocalTranscriber, localVadOptions } from '../src/main/live-sensevoice-turn.mjs';
-import { createLiveProcessor } from '../src/renderer/js/live-processor.mjs';
+import { createLiveInput } from '../src/main/live/live-input.mjs';
+import { createLocalTranscriber, localVadOptions } from '../src/main/live/live-sensevoice-turn.mjs';
+import { createLiveProcessor } from '../src/renderer/js/live/live-processor.mjs';
 
 // A synthetic voiced sound with two moving formants. The changing pitch and
 // vocal tract resonances exercise the model instead of a volume threshold.
@@ -97,7 +97,7 @@ async function stage(folder, file) {
 }
 
 try {
-  const { createLiveVad } = await import(await stage('app.asar', 'src/main/live-vad.mjs'));
+  const { createLiveVad } = await import(await stage('app.asar', 'src/main/live/live-vad.mjs'));
   const errors = [], scores = [];
   let starts = 0, confirmed = 0, gaps = 0;
   const callbacks = {
@@ -113,7 +113,7 @@ try {
 
   // Reproduce the minimal unpacked runtime without access to repo node_modules.
   for (const file of [
-    'src/main/live-vad-worker.mjs',
+    'src/main/live/live-vad-worker.mjs',
     'node_modules/onnxruntime-web/package.json',
     'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs',
     'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
