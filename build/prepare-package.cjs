@@ -78,9 +78,9 @@ function runtimeUnpackPatterns(project) {
   return [
     ...patterns,
     // Local voice workers run without Electron ASAR hooks.
-    'src/main/live-vad-worker.mjs',
-    'src/main/live-sensevoice-worker.mjs',
-    'src/main/live-sensevoice-turn.mjs',
+    'src/main/live/live-vad-worker.mjs',
+    'src/main/live/live-sensevoice-worker.mjs',
+    'src/main/live/live-sensevoice-turn.mjs',
     'node_modules/onnxruntime-web/package.json',
     'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs',
     'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',

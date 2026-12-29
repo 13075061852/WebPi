@@ -8,14 +8,14 @@ function buildDesktopEngine({ test = false } = {}) {
     throw Error('The native desktop engine requires Windows x64');
   }
   const cwd = path.resolve(__dirname, '..');
-  const local = path.join(cwd, 'tmp', 'rust-local');
   const env = { ...process.env };
-  // Support an isolated Rust toolchain without changing the user's PATH.
-  const cargo = path.join(local, 'cargo', 'bin', 'cargo.exe');
-  if (!env.CARGO_HOME && !env.RUSTUP_HOME && fs.existsSync(cargo)) {
+  // Keep portable tools outside disposable test runs. Older checkouts used tmp.
+  const local = [path.join(cwd, '.local', 'rust'), path.join(cwd, 'tmp', 'rust-local')]
+    .find(dir => fs.existsSync(path.join(dir, 'cargo', 'bin', 'cargo.exe')));
+  if (local && !env.CARGO_HOME && !env.RUSTUP_HOME) {
     env.CARGO_HOME = path.join(local, 'cargo');
     env.RUSTUP_HOME = path.join(local, 'rustup');
-    env.PATH = path.dirname(cargo) + path.delimiter + process.env.PATH;
+    env.PATH = path.join(env.CARGO_HOME, 'bin') + path.delimiter + process.env.PATH;
   }
   const rustc = flag => execFileSync('rustc.exe', [flag], { cwd, env, encoding: 'utf8', windowsHide: true }).trim();
   const host = /^host: (.+)$/m.exec(rustc('-vV'))?.[1].trim();
@@ -24,7 +24,7 @@ function buildDesktopEngine({ test = false } = {}) {
     const sysroot = execFileSync('rustc.exe', ['--print', 'sysroot'], { cwd, env, encoding: 'utf8', windowsHide: true }).trim();
     env.PATH = path.join(sysroot, 'lib', 'rustlib', host, 'bin', 'self-contained') + path.delimiter + (env.PATH || process.env.PATH);
   }
-  const target = path.join(cwd, 'tmp', 'rust-build');
+  const target = path.join(cwd, '.cache', 'rust-build');
   const args = ['--locked', '--manifest-path', 'native/desktop/Cargo.toml', '--target-dir', target, '--target', host];
   const run = command => execFileSync('cargo.exe', [command, ...args, '--release'],
     { windowsHide: true, cwd, stdio: 'inherit', env });
