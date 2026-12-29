@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
+import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import { desktopExecutable } from '../src/main/desktop/desktop-engine.mjs';
@@ -96,6 +97,15 @@ async function integration() {
 async function native() {
   assert.equal(process.platform,'win32');
   assert.equal(process.arch,'x64');
+  // Cold Windows runners can spend the entire 8s fallback budget initializing
+  // Windows PowerShell. Prime only the JSON cmdlet in the isolated environment.
+  // The two real readers below still use their production limits and inputs.
+  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const started = Date.now();
+  const ready = execFileSync(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    '@{ready=$true} | ConvertTo-Json -Compress'], { encoding:'utf8', timeout:90000, windowsHide:true });
+  assert.equal(JSON.parse(ready.trim()).ready, true);
+  console.log('Isolated Windows PowerShell ready in ' + (Date.now() - started) + 'ms');
   const ask = input => execFileSync(desktopExecutable,['--system'],{input,encoding:'utf8',timeout:5000,windowsHide:true,stdio:['pipe','pipe','ignore']});
   for (const request of [{op:'write'}, {op:'proxy',server:'private'}, {op:'path',key:'private'}]) {
     const reply = ask(JSON.stringify({id:1,...request})+'\n');
