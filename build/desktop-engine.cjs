@@ -33,7 +33,12 @@ function buildNativeEngines({ test = false } = {}) {
   const dir = path.join(cwd, 'build', 'generated');
   fs.mkdirSync(dir, { recursive: true });
   for (const file of ['halo-desktop.exe', 'halo-workspace.exe']) {
-    fs.copyFileSync(path.join(target, host, 'release', file), path.join(dir, file));
+    const source = path.join(target, host, 'release', file);
+    const destination = path.join(dir, file);
+    // Windows locks a running dev engine. Only reuse an identical binary.
+    if (fs.lstatSync(destination, { throwIfNoEntry: false })?.isFile() &&
+        fs.readFileSync(source).equals(fs.readFileSync(destination))) continue;
+    fs.copyFileSync(source, destination);
   }
 }
 if (require.main === module) buildNativeEngines({ test: process.argv.includes('--test') });
