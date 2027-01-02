@@ -5,9 +5,15 @@
 }
 #settingsModal .settings-panel { width: min(980px, 94vw); height: min(780px, 88vh); }
 #authModal .modal-panel, #modelModal .modal-panel { width: min(680px, 92vw); max-height: 84vh; }
-.set-side { width: 188px; padding: 24px 12px; gap: 6px; background: var(--bg0); }
-.set-brand { gap: 10px; padding: 0 10px 24px; font-size: 15px; }
+.set-side { width: 188px; padding: 24px 12px; gap: 20px; background: var(--bg0); }
+.set-brand { gap: 10px; padding: 0 10px; font-size: 15px; }
 .set-mark { width: 26px; height: 26px; border-radius: 7px; background: none; }
+.set-nav-group { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.set-nav-group h3 {
+  display: flex; align-items: center; gap: 10px; padding: 0 12px;
+  color: var(--txt-faint); font-size: 12px; line-height: 18px; font-weight: 600;
+}
+.set-nav-group h3::after { content: ""; flex: 1; height: 1px; background: var(--hair); }
 .set-nav { min-height: 40px; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
 .set-nav.active { background: var(--panel); box-shadow: 0 1px 4px #0001, inset 0 0 0 1px var(--hair); }
 .set-close { top: 18px; right: 18px; }
@@ -83,6 +89,7 @@
 #settingsModal button:focus-visible, #authModal button:focus-visible, #modelModal button:focus-visible { outline: 2px solid var(--txt-dim); outline-offset: 2px; }
 @media (max-width: 680px) {
   .set-side { width: 138px; padding: 20px 8px; }
+  .set-nav-group h3 { padding-inline: 8px; }
   .set-nav { padding: 10px 8px; font-size: 12px; gap: 6px; }
   .settings-title { padding-left: 18px; }
   #settingsModal .set-head, .set-body { padding-left: 18px; padding-right: 18px; }
@@ -91,6 +98,11 @@
   .model-item { flex-wrap: wrap; }
   .model-item .mi-meta { margin-left: 30px; }
   .set-pager { flex-wrap: wrap; }
+}
+@media (max-height: 680px) {
+  .set-side { padding-block: 14px; gap: 12px; }
+  .set-nav-group { gap: 2px; }
+  .set-nav { min-height: 34px; padding-block: 6px; }
 }
 #usageContent { gap: 16px; padding-top: 12px; min-width: 0; container-type: inline-size; }
 #usageContent > * { flex-shrink: 0; }

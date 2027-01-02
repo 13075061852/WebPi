@@ -54,6 +54,9 @@ for (const [file, text] of documents) {
   if (file.endsWith('.html')) {
     for (const [, tag, attrs] of text.matchAll(/<([a-z][\w-]*)\b([^>]*)>/gi)) {
       // Includes the alternate movie, posters and sample clips selected by JS.
+      for (const [, targets] of attrs.matchAll(/\saria-(?:controls|labelledby|describedby)="([^"]+)"/gi)) {
+        for (const target of targets.split(/\s+/)) checkLink(file, '#' + target);
+      }
       const links = attrs.matchAll(/\s((?:data-[\w-]+-)?(?:src|poster|href))\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi);
       let src;
       for (const [, name, double, single, bare] of links) {
@@ -73,5 +76,21 @@ for (const [file, text] of documents) {
 for (const file of files) {
   if (file.endsWith('.js')) assert.ok(scripts.has(file), `Unreferenced website script: ${file}`);
 }
+
+// The scene buttons and the desktop project shortcuts share a selected index.
+const home = documents.get('index.html');
+const scenes = [...home.matchAll(/class="scene" id="([^"]+)"/g)].map(match => match[1]);
+const controls = [...home.matchAll(/aria-controls="([^"]+-scene)"/g)].map(match => match[1]);
+assert.ok(scenes.length > 0, 'Missing interactive demo');
+assert.deepEqual(controls, [...scenes, ...scenes], 'Scene controls, projects and panes must agree');
+for (const [, brand] of home.matchAll(/data-brand="([^"]+)"/g)) {
+  assert.ok(home.includes(`data-service="${brand}"`), `Missing model for ${brand}`);
+}
+const versions = [...home.matchAll(/data-version>v([\d.]+)</g)].map(match => match[1]);
+assert.ok(versions.length && new Set(versions).size === 1, 'Expected a consistent offline release');
+const downloads = [...home.matchAll(/data-download href="([^"]+)"/g)].map(match => match[1]);
+const installer = `https://github.com/13075061852/WebPi/releases/download/v${versions[0]}/Pi-Halo-Setup-${versions[0]}.exe`;
+assert.ok(downloads.length && downloads.every(url => url === installer), 'Inconsistent installer links');
+
 execFileSync(process.execPath, [path.resolve(root, '../scripts/sync-website-video.mjs'), '--check'], { stdio: 'inherit' });
 console.log(`PASS website links, fragments, styles, ${scripts.size} classic scripts, Pulse dashboard and generated video catalog`);

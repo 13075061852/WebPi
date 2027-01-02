@@ -1,9 +1,8 @@
 #git-lab {
-  --gl-accent: #acbfff;
-  --gl-dim: #9cabc6;
-  --gl-rule: 1px solid #ffffff17;
-  --gl-tint: #879fff20;
-  color: #e8ecfb;
+  --gl-accent: var(--blue);
+  --gl-dim: var(--muted);
+  --gl-rule: var(--rule);
+  --gl-tint: #ffffff14;
   text-align: left;
   font-size: .875rem;
   line-height: 1.55;
@@ -26,8 +25,8 @@
   width: 100%;
   justify-content: space-between;
   padding: .5rem;
-  min-height: 2.65rem;
-  color: #d3dbef;
+  min-height: 2.75rem;
+  color: #d2d4db;
   border-radius: .48rem;
 }
 #git-lab .gl-repos svg { color: var(--gl-dim); }
@@ -59,7 +58,7 @@
   flex: 1;
   text-align: left;
   padding: .56rem .12rem;
-  color: #c6d1eb;
+  color: #caccd4;
   font-size: .85rem;
   overflow-wrap: anywhere;
 }
@@ -73,11 +72,12 @@
   accent-color: var(--gl-accent);
 }
 #git-lab .gl-files [aria-pressed=true] { color: white; }
-#git-lab .gl-files > div:hover, #git-lab .gl-repos button:not(:disabled):hover { background: #ffffff12; }
+#git-lab .gl-files > div:hover, #git-lab .gl-repos button[aria-pressed=false]:hover { background: #ffffff0d; }
 
 #git-lab .lab-main { display: flex; flex-direction: column; }
 #git-lab .gl-toolbar {
-  min-height: 3.22rem;
+  min-height: 2.75rem;
+  background: var(--panel);
   justify-content: space-between;
   padding-inline: 1.1rem;
   border-bottom: var(--gl-rule);
@@ -98,7 +98,7 @@
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: .875rem;
   line-height: 1.8;
-  color: #d4e0f5;
+  color: #d9dae1;
   padding-bottom: .875rem;
 }
 #git-lab .gl-diff > div {
@@ -134,7 +134,7 @@
   padding: .58rem .8rem;
   font: inherit;
   color: white;
-  background: #03061066;
+  background: var(--raised);
   border: 1px solid #ffffff26;
   border-radius: .5rem;
   margin-bottom: .75rem;
@@ -148,22 +148,22 @@
   padding: .5rem .95rem;
   font-weight: 600;
 }
-#git-lab .gl-submit { flex: none; background: #dce5ff; color: #0b142a; }
+#git-lab .gl-submit { flex: none; background: #ecedf1; color: var(--base); }
 #git-lab .gl-submit:not(:disabled):hover { background: #fff; }
 
 #git-lab .lab-chat { display: flex; flex-direction: column; }
 #git-lab .lab-chat .gl-heading { gap: .55rem; font-size: .94rem; }
 #git-lab .gl-advice { margin: 1.5rem 0 auto; }
 #git-lab .gl-advice strong { display: block; color: white; font-size: .98rem; }
-#git-lab .gl-advice p { color: #bbc6df; margin-top: .8rem; line-height: 1.75; }
+#git-lab .gl-advice p { color: #caccd4; margin-top: .8rem; line-height: 1.75; }
 #git-lab .gl-advice code { color: var(--gl-accent); }
 #git-lab .gl-numbers { display: flex; align-items: center; gap: 1rem; margin: 1.15rem 0; }
 #git-lab .gl-numbers span { font-size: .8125rem; color: var(--gl-dim); }
 #git-lab .gl-numbers b { color: white; display: block; font-size: 1.22rem; font-weight: 600; }
 #git-lab .gl-numbers span:last-child b { color: #8ce5ce; }
 #git-lab .gl-numbers i { font-style: normal; color: var(--gl-dim); margin-top: 1.15rem; }
-#git-lab .gl-recommend { margin-top: .9rem; color: #c5d2ff; background: var(--gl-tint); border: 1px solid #93acff42; }
-#git-lab .gl-recommend:hover { background: #91a6ff30; }
+#git-lab .gl-recommend { margin-top: .9rem; color: var(--gl-accent); background: var(--raised); border: var(--gl-rule); }
+#git-lab .gl-recommend:hover { background: #ffffff12; color: white; }
 #git-lab .gl-advice .gl-aside { color: var(--gl-dim); font-size: .8125rem; }
 #git-lab .gl-reset { margin-top: 1.05rem; align-self: start; color: var(--gl-dim); min-height: 2rem; }
 #git-lab .gl-reset:hover { color: white; }
@@ -187,7 +187,7 @@
   #git-lab .gl-files { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .16rem; }
   #git-lab .gl-files > div { padding-left: .26rem; gap: .34rem; }
   #git-lab .gl-files input { width: 1.13rem; height: 1.13rem; }
-  #git-lab .gl-files button { padding-block: .3rem; min-height: 2.6rem; line-height: 1.3; }
+  #git-lab .gl-files button { padding-block: .3rem; min-height: 2.75rem; line-height: 1.3; }
   #git-lab .gl-toolbar { min-height: 2.75rem; padding-inline: .8rem; }
   #git-lab .gl-file-title { padding: .58rem .8rem; gap: .4rem; }
   #git-lab .gl-diff { font-size: .8125rem; line-height: 1.65; }
